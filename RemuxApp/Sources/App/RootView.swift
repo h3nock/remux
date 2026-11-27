@@ -2228,7 +2228,7 @@ private struct TerminalSettingsView: View {
 
             Section("Keyboard") {
                 NavigationLink {
-                    TerminalToolbarKeysSettingsView(toolbarKeys: toolbarKeysBinding)
+                    TerminalToolbarKeysSettingsView(toolbarKeys: toolbarKeysBinding, shortcutStore: shortcutStore)
                 } label: {
                     Label {
                         LabeledContent("Toolbar Keys") {
@@ -2378,84 +2378,6 @@ private struct TerminalSettingsView: View {
             set: { value in
                 settings.toolbarKeys = value
                 sourceSettings = settings
-            }
-        )
-    }
-}
-
-private struct TerminalToolbarKeysSettingsView: View {
-    @Binding var toolbarKeys: TerminalToolbarKeys
-
-    var body: some View {
-        Form {
-            ForEach(toolbarKeys.pages.indices, id: \.self) { page in
-                Section {
-                    toolbarKeyPicker("First Key", page: page, slot: \.first, index: 0)
-                    toolbarKeyPicker("Second Key", page: page, slot: \.second, index: 1)
-                    toolbarKeyPicker("Third Key", page: page, slot: \.third, index: 2)
-                } header: {
-                    Text(toolbarKeys.pages.count > 1 ? "Page \(page + 1)" : "Key Layout")
-                } footer: {
-                    if page == toolbarKeys.pages.count - 1 {
-                        Text(footer)
-                    }
-                }
-                .libraryHomeListRowSurface()
-            }
-
-            if toolbarKeys != .default {
-                Section {
-                    Button("Reset to Defaults") {
-                        toolbarKeys = .default
-                    }
-                    .accessibilityIdentifier("settings.toolbar-keys.reset")
-                }
-                .libraryHomeListRowSurface()
-            }
-        }
-        .libraryHomeGroupedScrollBackground()
-        .navigationTitle("Toolbar Keys")
-        .navigationBarTitleDisplayMode(.inline)
-        .accessibilityIdentifier("settings.toolbar-keys.form")
-    }
-
-    private var footer: String {
-        toolbarKeys.pages.count > 1
-            ? "Swipe the toolbar keys to switch pages. Touch and hold a page's first key to open Shortcuts."
-            : "Touch and hold the first key to open Shortcuts."
-    }
-
-    /// Slots are numbered across pages, so the first page keeps the identifiers it had alone.
-    private func toolbarKeyPicker(
-        _ title: String,
-        page: Int,
-        slot: WritableKeyPath<TerminalToolbarKeyPage, TerminalToolbarKey>,
-        index: Int
-    ) -> some View {
-        Picker(title, selection: binding(page: page, slot: slot)) {
-            Section("Modifiers") {
-                ForEach(TerminalToolbarKey.modifierKeys, id: \.self) { key in
-                    Text(key.spokenName).tag(key)
-                }
-            }
-            Section("Keys") {
-                ForEach(TerminalToolbarKey.sendingKeys, id: \.self) { key in
-                    Text(key.spokenName).tag(key)
-                }
-            }
-        }
-        .pickerStyle(.navigationLink)
-        .accessibilityIdentifier("settings.toolbar-keys.slot.\(page * 3 + index)")
-    }
-
-    private func binding(
-        page: Int,
-        slot: WritableKeyPath<TerminalToolbarKeyPage, TerminalToolbarKey>
-    ) -> Binding<TerminalToolbarKey> {
-        Binding(
-            get: { toolbarKeys[page: page][keyPath: slot] },
-            set: { value in
-                toolbarKeys[page: page][keyPath: slot] = value
             }
         )
     }
@@ -3946,29 +3868,6 @@ private extension View {
             buttonStyle(.glassProminent)
         } else {
             fontWeight(.semibold)
-        }
-    }
-
-    /// Before iOS 26, the subtitle goes in a two-line title view.
-    @ViewBuilder
-    func navigationTitle(_ title: String, withSubtitle subtitle: String) -> some View {
-        if #available(iOS 26.0, *) {
-            navigationTitle(title)
-                .navigationSubtitle(subtitle)
-        } else {
-            navigationTitle(title)
-                .toolbar {
-                    ToolbarItem(placement: .principal) {
-                        VStack(spacing: 0) {
-                            Text(title)
-                                .font(.headline)
-                            Text(subtitle)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .accessibilityElement(children: .combine)
-                    }
-                }
         }
     }
 }

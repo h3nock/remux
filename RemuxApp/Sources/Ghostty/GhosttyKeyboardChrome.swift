@@ -673,33 +673,13 @@ private extension View {
     }
 }
 
-private struct GhosttyKeyboardKeyButton: View {
-    /// How long a key is held to open Shortcuts: as long as iOS's own controls that act on a tap and open a menu on a
-    /// hold, such as a button with a menu.
-    static let holdDuration = 0.4
-
+/// A toolbar key as the toolbar draws it, shared by the toolbar and the Toolbar Keys settings. Names are text; symbols
+/// come from SF Symbols, as the toolbar's other buttons, and the ⇧ of ⇧tab sits inline on the name's baseline.
+struct TerminalToolbarKeyLabelView: View {
     let label: TerminalToolbarKeyLabel
-    let accessibilityLabel: String
-    let accessibilityHint: String?
-    let accessibilityIdentifier: String
-    let accessibilityValue: String?
-    var fontSize: CGFloat = 13
-    var width: CGFloat = GhosttyKeyboardChromeSizing.dockButtonWidth
-    var height: CGFloat = GhosttyKeyboardChromeSizing.dockButtonHeight
-    var isArmed = false
-    let isEnabled: Bool
-    var onLongPress: (() -> Void)?
-    let action: () -> Bool
+    let fontSize: CGFloat
 
-    @State private var isPressed = false
-    /// Set when the hold fired, so lifting the finger afterwards isn't also a tap.
-    @State private var didHold = false
-    private let discDiameter = GhosttyKeyboardChromeSizing.keyDiscDiameter
-
-    /// Names are text; symbols come from SF Symbols, as the toolbar's other buttons, and the ⇧ of ⇧tab sits inline on
-    /// the name's baseline.
-    @ViewBuilder
-    private var labelContent: some View {
+    var body: some View {
         switch label {
         case .name(let name):
             Text(name)
@@ -729,12 +709,38 @@ private struct GhosttyKeyboardKeyButton: View {
                 Image(systemName: symbol)
                     .font(.system(size: GhosttyKeyboardChromeSizing.comboSymbolPointSize, weight: .bold))
             }
+            // One element, as the key's other labels are, so the key reads and is found once.
+            .accessibilityElement(children: .combine)
             .fixedSize()
         }
     }
+}
+
+private struct GhosttyKeyboardKeyButton: View {
+    /// How long a key is held to open Shortcuts: as long as iOS's own controls that act on a tap and open a menu on a
+    /// hold, such as a button with a menu.
+    static let holdDuration = 0.4
+
+    let label: TerminalToolbarKeyLabel
+    let accessibilityLabel: String
+    let accessibilityHint: String?
+    let accessibilityIdentifier: String
+    let accessibilityValue: String?
+    var fontSize: CGFloat = 13
+    var width: CGFloat = GhosttyKeyboardChromeSizing.dockButtonWidth
+    var height: CGFloat = GhosttyKeyboardChromeSizing.dockButtonHeight
+    var isArmed = false
+    let isEnabled: Bool
+    var onLongPress: (() -> Void)?
+    let action: () -> Bool
+
+    @State private var isPressed = false
+    /// Set when the hold fired, so lifting the finger afterwards isn't also a tap.
+    @State private var didHold = false
+    private let discDiameter = GhosttyKeyboardChromeSizing.keyDiscDiameter
 
     var body: some View {
-        labelContent
+        TerminalToolbarKeyLabelView(label: label, fontSize: fontSize)
             .foregroundStyle(isArmed ? GhosttyPhoneChromePalette.armedKeyLabel : GhosttyPhoneChromePalette.chromeForeground)
             .frame(width: width, height: height)
             .background {

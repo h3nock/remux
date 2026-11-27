@@ -183,14 +183,6 @@ enum TerminalToolbarKey: Hashable, Sendable {
     static let pageUp = Self.key(.pageUp)
     static let pageDown = Self.key(.pageDown)
 
-    /// Control, Shift and Alt, which apply to the next key instead of sending anything.
-    static let modifierKeys: [Self] = [.control, .shift, .alt]
-    /// The keys that send themselves with one name: every named key, and Shift-Tab.
-    static let sendingKeys: [Self] = [
-        .escape, .tab, .shiftTab, .enter, .backspace, .delete,
-        .arrowUp, .arrowDown, .arrowLeft, .arrowRight, .home, .end, .pageUp, .pageDown,
-    ]
-
     /// The modifier this key arms for the next key. A key that holds a modifier sends it instead, so it has none.
     var modifier: ShortcutModifiers? {
         guard case .modifier(let modifier) = self else { return nil }

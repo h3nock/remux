@@ -44,7 +44,6 @@ final class TerminalToolbarKeyTests: XCTestCase {
     }
 
     func testModifierKeysArmAndShiftTabSendsTabWithShift() {
-        XCTAssertEqual(TerminalToolbarKey.modifierKeys, [.control, .shift, .alt])
         XCTAssertEqual(TerminalToolbarKey.control.action, .arm(.control))
         XCTAssertEqual(TerminalToolbarKey.shift.action, .arm(.shift))
         XCTAssertEqual(TerminalToolbarKey.alt.action, .arm(.option))

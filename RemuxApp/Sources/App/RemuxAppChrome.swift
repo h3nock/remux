@@ -111,3 +111,28 @@ private extension UIColor {
         }
     }
 }
+
+extension View {
+    /// Before iOS 26, the subtitle goes in a two-line title view.
+    @ViewBuilder
+    func navigationTitle(_ title: String, withSubtitle subtitle: String) -> some View {
+        if #available(iOS 26.0, *) {
+            navigationTitle(title)
+                .navigationSubtitle(subtitle)
+        } else {
+            navigationTitle(title)
+                .toolbar {
+                    ToolbarItem(placement: .principal) {
+                        VStack(spacing: 0) {
+                            Text(title)
+                                .font(.headline)
+                            Text(subtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+        }
+    }
+}
