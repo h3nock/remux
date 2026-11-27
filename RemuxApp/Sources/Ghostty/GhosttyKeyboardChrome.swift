@@ -171,6 +171,8 @@ struct GhosttyKeyboardChrome<ComposerContent: View>: View {
     let onToggleModifier: (ShortcutModifiers) -> Void
     let onShowShortcuts: () -> Void
     let sendKey: (GhosttySurfaceKeyEvent) -> Bool
+    /// Types a toolbar key's text with the modifiers the key holds.
+    let sendText: (String, ShortcutModifiers) -> Bool
     let composerContent: () -> ComposerContent
     var allowsTerminalKeys = true
 
@@ -508,8 +510,8 @@ struct GhosttyKeyboardChrome<ComposerContent: View>: View {
             return true
         case .key(let shortcutKey, let modifiers):
             return sendKey(.init(keyCode: shortcutKey.ghosttyKeyCode, mods: modifiers.ghosttyModifiers))
-        case .text:
-            return false
+        case .text(let text, let modifiers):
+            return sendText(text, modifiers)
         }
     }
 

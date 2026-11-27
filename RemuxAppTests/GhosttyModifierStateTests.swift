@@ -143,4 +143,23 @@ final class GhosttyModifierStateTests: XCTestCase {
             GhosttySurfaceKeyEvent(keyCode: .tab, mods: [.shift, .ctrl])
         )
     }
+
+    func testHeldModifiersApplyWithTheArmedOnesAndLeaveNothingArmed() {
+        var state = GhosttyModifierState()
+        XCTAssertEqual(state.apply(to: "c", holding: .control), "\u{03}")
+        XCTAssertEqual(state.apply(to: "p", holding: .option), "\u{1B}p")
+        XCTAssertEqual(state.apply(to: "p", holding: [.option, .shift]), "\u{1B}P")
+        XCTAssertTrue(state.armed.isEmpty)
+
+        // An armed Shift joins Alt + p, and an armed Ctrl that the key also holds counts once.
+        state.toggle(.shift)
+        XCTAssertEqual(state.apply(to: "p", holding: .option), "\u{1B}P")
+        state.toggle(.control)
+        XCTAssertEqual(state.apply(to: "c", holding: .control), "\u{03}")
+        XCTAssertTrue(state.armed.isEmpty)
+
+        state.toggle(.control)
+        XCTAssertEqual(state.apply(to: "/", holding: []), "/")
+        XCTAssertTrue(state.armed.isEmpty)
+    }
 }

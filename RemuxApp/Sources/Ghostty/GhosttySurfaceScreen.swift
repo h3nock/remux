@@ -522,6 +522,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                                     onToggleModifier: toggleModifier,
                                     onShowShortcuts: showShortcutPalette,
                                     sendKey: performToolbarKey,
+                                    sendText: performToolbarText,
                                     composerContent: { selectedComposerBar() },
                                     allowsTerminalKeys: !isReadingAfterFind
                                 )
@@ -1677,6 +1678,20 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
         return consumesDraft || sendTerminalKeyEvent(event)
     }
 
+    /// A toolbar key that types: a draft being composed is finished first, keeping armed modifiers for the key, which
+    /// then goes as typed text with its own modifiers.
+    private func performToolbarText(_ text: String, holding modifiers: ShortcutModifiers) -> Bool {
+        switch keyboardResponderHandoff.resolveTerminalComposition(for: .finish(preservingModifiers: true)) {
+        case .refused:
+            return false
+        case .canceled:
+            terminalInputController.clearModifiers()
+        case .noDraft, .finished, .kept:
+            break
+        }
+        return sendTerminalText(text, holding: modifiers)
+    }
+
     private func showWindows() {
         guard !composer.isSubmitting, model.terminalScreenPresentationProjection.viewport.popup == nil else { return }
         model.claimActiveTmuxViewportIfNeeded()
@@ -1739,12 +1754,18 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
         }
     }
 
-    private func sendTerminalText(_ text: String, appliesModifiers: Bool = true) -> Bool {
+    private func sendTerminalText(
+        _ text: String,
+        holding: ShortcutModifiers = [],
+        appliesModifiers: Bool = true
+    ) -> Bool {
         guard !isFindPresented, !isReadingAfterFind else { return false }
         if appliesModifiers, let returnKey = terminalInputController.armedReturnKeyEvent(for: text) {
             return sendTerminalKeyEvent(returnKey)
         }
-        return submitTerminalText(terminalInputController.receiveText(text, appliesModifiers: appliesModifiers))
+        return submitTerminalText(
+            terminalInputController.receiveText(text, holding: holding, appliesModifiers: appliesModifiers)
+        )
     }
 
     private func submitTerminalText(_ outbound: String) -> Bool {
