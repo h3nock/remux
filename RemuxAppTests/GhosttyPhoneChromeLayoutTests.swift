@@ -4,27 +4,37 @@ import XCTest
 @testable import Remux
 
 final class GhosttyPhoneChromeLayoutTests: XCTestCase {
-    func testEveryToolbarKeyLabelFitsACompactKeyWithoutShrinking() {
-        let font = UIFont.systemFont(ofSize: GhosttyKeyboardChromeSizing.keyLabelFontSize, weight: .semibold)
+    /// Every key a slot can hold, combinations and characters included, is no wider than ⇧tab, the widest default,
+    /// so each fits a compact key without shrinking.
+    func testEveryToolbarKeyLabelIsNoWiderThanShiftTab() {
+        let fontSize = GhosttyKeyboardChromeSizing.keyLabelFontSize
+        let font = UIFont.systemFont(ofSize: fontSize, weight: .bold)
         func nameWidth(_ name: String) -> CGFloat {
             (name as NSString).size(withAttributes: [.font: font]).width
         }
-        func symbolWidth(_ symbol: String, _ configuration: UIImage.SymbolConfiguration) -> CGFloat {
-            UIImage(systemName: symbol, withConfiguration: configuration)?.size.width ?? .infinity
+        func symbolWidth(_ symbol: String, pointSize: CGFloat, weight: UIImage.SymbolWeight) -> CGFloat {
+            UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: pointSize, weight: weight))?
+                .size.width ?? .infinity
         }
-        for key in TerminalToolbarKey.allCases {
-            let width = switch key.toolbarLabel {
+        func width(_ label: TerminalToolbarKeyLabel) -> CGFloat {
+            switch label {
             case .name(let name):
                 nameWidth(name)
             case .symbol(let symbol):
-                symbolWidth(symbol, UIImage.SymbolConfiguration(
-                    pointSize: GhosttyKeyboardChromeSizing.toolbarSymbolPointSize,
-                    weight: .semibold
-                ))
-            case .symbolThenName(let symbol, let name):
-                symbolWidth(symbol, UIImage.SymbolConfiguration(font: font)) + nameWidth(name)
+                symbolWidth(symbol, pointSize: GhosttyKeyboardChromeSizing.toolbarSymbolPointSize, weight: .semibold)
+            case .modifierThenName(let modifier, let name):
+                symbolWidth(modifier, pointSize: fontSize * GhosttyKeyboardChromeSizing.comboModifierScale, weight: .bold)
+                    + nameWidth(name)
+            case .modifierThenSymbol(let modifier, let symbol):
+                symbolWidth(modifier, pointSize: fontSize * GhosttyKeyboardChromeSizing.comboModifierScale, weight: .bold)
+                    + GhosttyKeyboardChromeSizing.comboSymbolSpacing
+                    + symbolWidth(symbol, pointSize: GhosttyKeyboardChromeSizing.comboSymbolPointSize, weight: .bold)
             }
-            XCTAssertLessThanOrEqual(width, GhosttyKeyboardChromeSizing.compactDockButtonWidth, "\(key)")
+        }
+        let shiftTab = width(TerminalToolbarKey.shiftTab.toolbarLabel)
+        XCTAssertLessThanOrEqual(shiftTab, GhosttyKeyboardChromeSizing.compactDockButtonWidth)
+        for key in TerminalToolbarKey.allCases {
+            XCTAssertLessThanOrEqual(width(key.toolbarLabel), shiftTab + 0.01, key.name)
         }
     }
 

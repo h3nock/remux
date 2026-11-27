@@ -1385,7 +1385,7 @@ final class RemuxAppUITests: XCTestCase {
 
         swipeToolbarKeys(from: keys[4], toLeft: true)
         XCTAssertTrue(waitUntilOnShownPage(keys[6]))
-        XCTAssertEqual(keys.suffix(3).map { $0.label }, ["Shift-Tab", "Alt", "Shift"])
+        XCTAssertEqual(keys.suffix(3).map { $0.label }, ["Shift + Tab", "Alt", "Shift"])
         XCTAssertFalse(isOnShownKeyPage(keys[3]))
         attachScreenshot(named: "toolbar-key-pages-3-keyboard-hidden")
 
@@ -1540,7 +1540,7 @@ final class RemuxAppUITests: XCTestCase {
         XCTAssertTrue(toolbarKeys.waitForExistence(timeout: 2))
         XCTAssertEqual(
             toolbarKeys.value as? String,
-            "Page 1: Control, Escape, Tab. Page 2: Enter, Up Arrow, Down Arrow. Page 3: Shift-Tab, Alt, Shift"
+            "Page 1: Control, Escape, Tab. Page 2: Enter, Up Arrow, Down Arrow. Page 3: Shift + Tab, Alt, Shift"
         )
         attachScreenshot(named: "settings-toolbar-keys-row-default")
         toolbarKeys.tap()

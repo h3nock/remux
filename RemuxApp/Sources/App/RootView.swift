@@ -2435,12 +2435,12 @@ private struct TerminalToolbarKeysSettingsView: View {
         Picker(title, selection: binding(page: page, slot: slot)) {
             Section("Modifiers") {
                 ForEach(TerminalToolbarKey.modifierKeys, id: \.self) { key in
-                    Text(key.settingsTitle).tag(key)
+                    Text(key.spokenName).tag(key)
                 }
             }
             Section("Keys") {
                 ForEach(TerminalToolbarKey.sendingKeys, id: \.self) { key in
-                    Text(key.settingsTitle).tag(key)
+                    Text(key.spokenName).tag(key)
                 }
             }
         }
