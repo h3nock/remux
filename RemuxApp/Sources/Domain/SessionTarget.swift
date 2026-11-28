@@ -366,24 +366,48 @@ struct TerminalDisconnectReason: Equatable, Sendable {
         }
     }
 
+    /// What caused it, when Remux knows more than the kind. The screen names it in Remux's own words; the kind still
+    /// decides what happens next.
+    enum Cause: Equatable, Sendable {
+        /// The server refused the connection, on at least one of the addresses tried.
+        case connectionRefused
+        /// Nothing answered: every attempt timed out or found no route.
+        case noAnswer
+        /// The server's name didn't resolve. `host` is the saved host.
+        case nameNotFound(host: String)
+        /// The server accepted the connection but didn't finish signing in.
+        case notResponding
+        /// The saved key can't sign in from this device: an imported key that couldn't be decoded, or a key made on
+        /// this device that no longer works on it. `message` says which.
+        case keyCantBeUsed
+        /// The connection stopped while the device was locked.
+        case deviceLocked
+        /// The saved port is out of range.
+        case invalidPort
+    }
+
     let kind: Kind
-    /// What went wrong. The session's screen shows it for a backend problem or an exit, whose words come from
-    /// where it happened; every other kind has the same words there each time, and this is for diagnostics.
+    /// What went wrong. The session's screen shows it for a backend problem, an exit, a key that can't be used or a
+    /// locked device, whose words come from where it happened; every other kind has the same words there each time,
+    /// and this is for diagnostics.
     let message: String
-    /// The server's own words, shown under `message`.
+    /// The server's own words, shown under the screen's message.
     let detail: String?
     let hostKeyChallenge: SSHHostKeyTrustChallenge?
+    let cause: Cause?
 
     init(
         kind: Kind,
         message: String,
         detail: String? = nil,
-        hostKeyChallenge: SSHHostKeyTrustChallenge? = nil
+        hostKeyChallenge: SSHHostKeyTrustChallenge? = nil,
+        cause: Cause? = nil
     ) {
         self.kind = kind
         self.message = message
         self.detail = detail
         self.hostKeyChallenge = hostKeyChallenge
+        self.cause = cause
     }
 
     var allowsAutomaticReconnect: Bool {
@@ -813,9 +837,9 @@ enum TmuxConnectionDraftValidator {
                     }
                 } catch {
                     if let error = error as? LocalizedError {
-                        validation.privateKey = error.errorDescription ?? "Private key could not be read."
+                        validation.privateKey = error.errorDescription ?? "Private key couldn't be read."
                     } else {
-                        validation.privateKey = "Private key could not be read."
+                        validation.privateKey = "Private key couldn't be read."
                     }
                 }
             }
