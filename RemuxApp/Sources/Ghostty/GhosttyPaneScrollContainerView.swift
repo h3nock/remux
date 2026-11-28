@@ -132,7 +132,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     /// mode comes next.
     private let physicsScrollView = GhosttyScrollPhysicsView()
     private var physicsForwardingGesture = GhosttyRouteForwardingScrollGesture(
-        preciseScale: GhosttyScrollTuning.routeForwardedGain
+        preciseScale: max(UIScreen.main.scale, 1)
     )
     private var physicsDeltaBudget = GhosttyScrollDeltaBudget(unitsPerSecond: 0)
     private var physicsTailCutoff = GhosttyScrollTailCutoff()
@@ -635,19 +635,15 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         )
         _ = submitRouteForwardedMousePosition?(surface.id, location, [])
 
-        // The terminal counts a row in pixels, so points of travel are scaled by the screen's pixels per point.
-        physicsForwardingGesture = GhosttyRouteForwardingScrollGesture(
-            preciseScale: GhosttyScrollTuning.routeForwardedGain * displayScale
-        )
-        let cellHeightPixels = max(cellHeight(for: surface), 1) * displayScale
+        physicsForwardingGesture = GhosttyRouteForwardingScrollGesture(preciseScale: displayScale)
+        // A row of travel sends one report, so the report cap is that many rows of travel a second.
+        let cellHeightPoints = max(cellHeight(for: surface), 1)
         let ticksPerSecond = surface.scrollRoute == .altScreenCursor
             ? Self.maxAltScreenTicksPerSecond
             : Self.maxMouseReportTicksPerSecond
-        let budgetUnitsPerSecond = ticksPerSecond
-            * cellHeightPixels
-            / physicsForwardingGesture.preciseScale
+        let budgetUnitsPerSecond = ticksPerSecond * cellHeightPoints
         GhosttyRuntimeTrace.diagnostics(
-            "scroll.physics budget cellPts=\(cellHeight(for: surface)) scale=\(displayScale) cellPx=\(cellHeightPixels) unitsPerSec=\(budgetUnitsPerSecond)"
+            "scroll.physics budget cellPts=\(cellHeightPoints) scale=\(displayScale) unitsPerSec=\(budgetUnitsPerSecond)"
         )
         physicsDeltaBudget.rearm(unitsPerSecond: budgetUnitsPerSecond)
         physicsTailCutoff.reset()

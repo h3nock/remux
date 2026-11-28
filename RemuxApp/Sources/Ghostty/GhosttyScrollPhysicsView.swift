@@ -1,28 +1,6 @@
 import QuartzCore
 import UIKit
 
-enum GhosttyScrollTuning {
-    /// Reports per row of finger travel on both forwarded scroll routes: one, so a program that moves a row per
-    /// report follows the finger.
-    static let routeForwardedDefaultGain: CGFloat = 1
-
-    /// Reports per row of finger travel on the mouse-report route. `REMUX_SCROLL_PRECISE_GAIN` overrides for
-    /// on-device feel experiments (clamped; same read-once pattern as
-    /// the REMUX_TRACE_* flags).
-    static let routeForwardedGain: CGFloat = {
-        let fallback = routeForwardedDefaultGain
-        guard
-            let raw = ProcessInfo.processInfo.environment["REMUX_SCROLL_PRECISE_GAIN"],
-            let value = Double(raw), value.isFinite
-        else {
-            return fallback
-        }
-        let clamped = CGFloat(min(max(value, 0.5), 4))
-        NSLog("Remux scrollTuning preciseGain=%.2f (env override)", clamped)
-        return clamped
-    }()
-}
-
 /// Scroll physics driver for route-forwarded scrolling.
 ///
 /// A hit-test transparent UIScrollView with a large virtual content area.

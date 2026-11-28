@@ -6463,7 +6463,6 @@ final class RemuxAppUITests: XCTestCase {
             "GHOSTTY_TRACE_FRAME_COMPLETION",
             "REMUX_DEBUG_LATENCY_PROBE",
             "REMUX_DEBUG_LATENCY_PROBE_DELAY_MS",
-            "REMUX_SCROLL_PRECISE_GAIN",
         ] {
             guard let value = processEnvironment[key] ?? harnessFields?[key] else {
                 continue

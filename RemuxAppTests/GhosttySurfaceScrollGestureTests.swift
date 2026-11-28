@@ -147,7 +147,7 @@ final class GhosttySurfaceScrollGestureTests: XCTestCase {
     }
 
     func testZeroTranslationProducesNoScrollEvent() {
-        var gesture = GhosttyRouteForwardingScrollGesture()
+        var gesture = GhosttyRouteForwardingScrollGesture(preciseScale: 2)
 
         XCTAssertTrue(
             gesture.events(
@@ -157,7 +157,7 @@ final class GhosttySurfaceScrollGestureTests: XCTestCase {
     }
 
     func testFirstVerticalDragStartsPreciseScrollSession() {
-        var gesture = GhosttyRouteForwardingScrollGesture()
+        var gesture = GhosttyRouteForwardingScrollGesture(preciseScale: 2)
 
         let events = gesture.events(
             forTranslation: CGPoint(x: 0, y: 12)
@@ -181,13 +181,8 @@ final class GhosttySurfaceScrollGestureTests: XCTestCase {
         XCTAssertEqual(events.first?.deltaY, 12)
     }
 
-    func testDefaultPreciseScaleMatchesLongStandingValue() {
-        XCTAssertEqual(GhosttyRouteForwardingScrollGesture().preciseScale, 2)
-        XCTAssertEqual(GhosttyRouteForwardingScrollGesture.defaultPreciseScale, 2)
-    }
-
     func testSecondVerticalDragContinuesPreciseScrollSession() {
-        var gesture = GhosttyRouteForwardingScrollGesture()
+        var gesture = GhosttyRouteForwardingScrollGesture(preciseScale: 2)
 
         _ = gesture.events(
             forTranslation: CGPoint(x: 0, y: 12)
@@ -202,7 +197,7 @@ final class GhosttySurfaceScrollGestureTests: XCTestCase {
     }
 
     func testTinyVerticalDeltasAreAccumulatedUntilDispatchable() {
-        var gesture = GhosttyRouteForwardingScrollGesture()
+        var gesture = GhosttyRouteForwardingScrollGesture(preciseScale: 2)
 
         XCTAssertTrue(
             gesture.events(
@@ -287,7 +282,7 @@ final class GhosttySurfaceScrollGestureTests: XCTestCase {
     }
 
     func testEndedPhaseClosesActiveScrollSessionEvenWithZeroFinalDelta() {
-        var gesture = GhosttyRouteForwardingScrollGesture()
+        var gesture = GhosttyRouteForwardingScrollGesture(preciseScale: 2)
 
         _ = gesture.events(
             forTranslation: CGPoint(x: 0, y: 4)
@@ -303,7 +298,7 @@ final class GhosttySurfaceScrollGestureTests: XCTestCase {
     }
 
     func testCancelledPhaseClosesActiveScrollSessionWithFinalDelta() {
-        var gesture = GhosttyRouteForwardingScrollGesture()
+        var gesture = GhosttyRouteForwardingScrollGesture(preciseScale: 2)
 
         _ = gesture.events(
             forTranslation: CGPoint(x: 0, y: 4)
@@ -319,7 +314,7 @@ final class GhosttySurfaceScrollGestureTests: XCTestCase {
     }
 
     func testResetStartsNextVerticalScrollSessionFresh() {
-        var gesture = GhosttyRouteForwardingScrollGesture()
+        var gesture = GhosttyRouteForwardingScrollGesture(preciseScale: 2)
 
         _ = gesture.events(
             forTranslation: CGPoint(x: 0, y: 4)
