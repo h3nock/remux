@@ -6399,15 +6399,11 @@ final class RemuxAppUITests: XCTestCase {
     }
 
     /// Picks a slot's key in Settings › Toolbar Keys: the slot's card opens the panel, or moves it to that slot, and the
-    /// key's tile applies it. `holding` opens that modifier's combinations first; `capitals` shows Alt's capitals.
+    /// key's tile applies it. `holding` shows that modifier's set first, the single keys otherwise; `capitals` shows
+    /// Alt's capitals.
     private func chooseToolbarKey(slot: Int, _ savedName: String, holding modifier: String? = nil, capitals: Bool = false) {
-        app.buttons["settings.toolbar-keys.slot.\(slot)"].tap()
-        XCTAssertTrue(app.descendants(matching: .any)["settings.toolbar-keys.panel"].waitForExistence(timeout: 5))
-        if let modifier {
-            let combinations = app.buttons["settings.toolbar-keys.combinations.\(modifier)"]
-            XCTAssertTrue(combinations.waitForExistence(timeout: 2))
-            combinations.tap()
-        }
+        openToolbarKeyPanel(slot: slot)
+        showToolbarKeySet(["control": "Ctrl +", "alt": "Alt +", "shift": "Shift +"][modifier ?? ""] ?? "Keys")
         if capitals {
             let capitalsTile = app.buttons["settings.toolbar-keys.capitals"]
             XCTAssertTrue(capitalsTile.waitForExistence(timeout: 2))
@@ -6422,10 +6418,8 @@ final class RemuxAppUITests: XCTestCase {
     /// it, so the next card wouldn't take a tap.
     /// `refused`, typed after the character, must be turned away with the reason shown, leaving the character.
     private func chooseToolbarCharacter(slot: Int, _ character: String, thenRefusing refused: String? = nil) {
-        app.buttons["settings.toolbar-keys.slot.\(slot)"].tap()
-        let tile = app.buttons["settings.toolbar-keys.choice.character"]
-        XCTAssertTrue(tile.waitForExistence(timeout: 5))
-        tile.tap()
+        openToolbarKeyPanel(slot: slot)
+        showToolbarKeySet("Character")
         let field = app.textFields["settings.toolbar-keys.character.field"]
         XCTAssertTrue(field.waitForExistence(timeout: 2))
         field.typeText(character)
@@ -6435,6 +6429,24 @@ final class RemuxAppUITests: XCTestCase {
             XCTAssertEqual(field.value as? String, character)
         }
         closeToolbarKeyPanel()
+    }
+
+    /// Opens the panel on a slot, or moves it there, and waits until it shows that slot: it then opens at the set the
+    /// slot's key is in, which a set picked sooner would be replaced by.
+    private func openToolbarKeyPanel(slot: Int) {
+        app.buttons["settings.toolbar-keys.slot.\(slot)"].tap()
+        let title = ["First Key", "Second Key", "Third Key"][slot % 3]
+        let subtitle = "Page \(slot / 3 + 1)"
+        let panelBar = app.navigationBars.matching(NSPredicate(format: "identifier == %@", title)).firstMatch
+        XCTAssertTrue(panelBar.waitForExistence(timeout: 5), title)
+        XCTAssertTrue(panelBar.staticTexts[subtitle].waitForExistence(timeout: 5), subtitle)
+    }
+
+    /// Picks the panel's set of keys by its segment's title.
+    private func showToolbarKeySet(_ title: String) {
+        let segment = app.segmentedControls["settings.toolbar-keys.sets"].buttons[title]
+        XCTAssertTrue(segment.waitForExistence(timeout: 2), title)
+        if !segment.isSelected { segment.tap() }
     }
 
     private func closeToolbarKeyPanel() {

@@ -11,19 +11,32 @@ struct TerminalToolbarKeysSettingsView: View {
     @State private var isConfirmingReset = false
     @State private var showsShortcuts = false
     @State private var panelHeight: CGFloat = 0
+    /// Where each page's row and the panel's top edge sit on screen, to keep the page being edited clear of the panel.
+    @State private var pageBottoms: [Int: CGFloat] = [:]
+    @State private var panelTop: CGFloat = .infinity
 
     var body: some View {
+        ScrollViewReader { proxy in
+            form
+                .onChange(of: editingSlot) { revealEditedPage(proxy) }
+                .onChange(of: panelTop) { revealEditedPage(proxy) }
+        }
+    }
+
+    private var form: some View {
         Form {
             ForEach(toolbarKeys.pages.indices, id: \.self) { page in
                 Section {
                     pageRow(page)
+                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { pageBottoms[page] = $0 }
                 } header: {
-                    pageHeader(page)
+                    Text("Page \(page + 1)")
                 } footer: {
                     if page == toolbarKeys.pages.count - 1 {
                         Text("Tap a key to change it. On the toolbar, swipe the keys to switch pages, and touch and hold a page’s first key to open Shortcuts.")
                     }
                 }
+                .id(page)
             }
 
             if toolbarKeys != .default {
@@ -54,7 +67,8 @@ struct TerminalToolbarKeysSettingsView: View {
                     slot: editingSlot,
                     key: binding(for: editingSlot),
                     onShowShortcuts: showShortcuts,
-                    onHeightChange: { panelHeight = $0 }
+                    onHeightChange: { panelHeight = $0 },
+                    onTopChange: { panelTop = $0 }
                 )
                 .presentationDetents([.height(max(panelHeight, 1))])
                 .presentationBackgroundInteraction(.enabled)
@@ -74,25 +88,16 @@ struct TerminalToolbarKeysSettingsView: View {
         )
     }
 
-    private func pageHeader(_ page: Int) -> some View {
-        HStack {
-            Text("Page \(page + 1)")
-            Spacer()
-            TerminalToolbarPageDots(count: toolbarKeys.pages.count, current: page)
-        }
-    }
-
+    /// The page's three keys share the row as a segmented control's segments share its track: each takes an equal
+    /// cell set in by the same gap from the row's edges and from its neighbours, so the cell being edited is outlined
+    /// clear of everything around it.
     private func pageRow(_ page: Int) -> some View {
-        HStack(spacing: 0) {
+        HStack(alignment: .top, spacing: TerminalToolbarKeyCardMetrics.inset) {
             ForEach(TerminalToolbarKeySlot.Position.allCases, id: \.self) { position in
                 let slot = TerminalToolbarKeySlot(page: page, position: position)
-                if position != .first {
-                    Divider()
-                        .padding(.vertical, 10)
-                }
                 TerminalToolbarKeyCard(
                     key: toolbarKeys[page: page][keyPath: position.keyPath],
-                    isSelected: editingSlot == slot
+                    isEditing: editingSlot == slot
                 ) {
                     editingSlot = slot
                 }
@@ -100,7 +105,8 @@ struct TerminalToolbarKeysSettingsView: View {
                 .accessibilityIdentifier("settings.toolbar-keys.slot.\(slot.index)")
             }
         }
-        .listRowInsets(EdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6))
+        .padding(TerminalToolbarKeyCardMetrics.inset)
+        .listRowInsets(EdgeInsets())
     }
 
     private func binding(for slot: TerminalToolbarKeySlot) -> Binding<TerminalToolbarKey> {
@@ -113,6 +119,14 @@ struct TerminalToolbarKeysSettingsView: View {
     private func showShortcuts() {
         editingSlot = nil
         showsShortcuts = true
+    }
+
+    /// A page the panel would cover scrolls up to the top, as a form scrolls a field clear of the keyboard.
+    private func revealEditedPage(_ proxy: ScrollViewProxy) {
+        guard let editingSlot, let bottom = pageBottoms[editingSlot.page], bottom > panelTop else { return }
+        withAnimation {
+            proxy.scrollTo(editingSlot.page, anchor: .top)
+        }
     }
 }
 
@@ -147,256 +161,257 @@ struct TerminalToolbarKeySlot: Hashable {
     }
 }
 
+/// A page row's cells. A grouped row's corners measure 26 pt on iOS 26 and are 10 pt before it; a cell's corners are
+/// that less the inset, so a cell against the row's end follows its corner at an even distance.
+private enum TerminalToolbarKeyCardMetrics {
+    static let inset: CGFloat = 4
+
+    static var cornerRadius: CGFloat {
+        if #available(iOS 26.0, *) {
+            26 - inset
+        } else {
+            10 - inset
+        }
+    }
+
+    static var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+    }
+
+    /// The key drawn as on the toolbar, a quarter larger so it reads at Settings' scale.
+    static let label = TerminalToolbarKeyLabelMetrics.toolbar(scaledBy: 1.25)
+    /// Room for the tallest label, so every key's drawing sits on the same line.
+    static let labelHeight: CGFloat = 26
+}
+
 /// A key as the toolbar draws it, over its name.
 private struct TerminalToolbarKeyCard: View {
     let key: TerminalToolbarKey
-    let isSelected: Bool
+    let isEditing: Bool
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 4) {
-                TerminalToolbarKeyLabelView(label: key.toolbarLabel, fontSize: GhosttyKeyboardChromeSizing.keyLabelFontSize)
+            VStack(spacing: 6) {
+                TerminalToolbarKeyLabelView(label: key.toolbarLabel, metrics: TerminalToolbarKeyCardMetrics.label)
                     .foregroundStyle(.primary)
-                    .frame(height: 22)
+                    .frame(height: TerminalToolbarKeyCardMetrics.labelHeight)
                 Text(key.name)
-                    .font(.caption)
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
             }
-            .frame(maxWidth: .infinity, minHeight: 56)
-            .contentShape(Rectangle())
-            .overlay {
-                if isSelected {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(Color.accentColor, lineWidth: 2)
-                        .padding(.horizontal, 2)
-                }
-            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(TerminalToolbarKeyCardStyle(isEditing: isEditing))
         .accessibilityValue(key.spokenName)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityAddTraits(isEditing ? .isSelected : [])
         .accessibilityHint("Opens the keys this key can be.")
     }
 }
 
-/// Which page a row is, as the toolbar's own page dots show it.
-private struct TerminalToolbarPageDots: View {
-    let count: Int
-    let current: Int
+/// A pressed cell takes the fill a pressed list row takes; the cell being edited is outlined on its own edge.
+private struct TerminalToolbarKeyCardStyle: ButtonStyle {
+    let isEditing: Bool
 
-    var body: some View {
-        HStack(spacing: GhosttyKeyboardChromeSizing.pageDotSpacing) {
-            ForEach(0 ..< count, id: \.self) { index in
-                Circle()
-                    .fill(index == current ? Color.primary : Color.secondary.opacity(0.5))
-                    .frame(width: GhosttyKeyboardChromeSizing.pageDotSize, height: GhosttyKeyboardChromeSizing.pageDotSize)
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background {
+                if configuration.isPressed {
+                    TerminalToolbarKeyCardMetrics.shape.fill(.fill)
+                }
             }
-        }
-        .accessibilityHidden(true)
+            .overlay {
+                if isEditing {
+                    TerminalToolbarKeyCardMetrics.shape.strokeBorder(Color.accentColor, lineWidth: 2)
+                }
+            }
+            .contentShape(TerminalToolbarKeyCardMetrics.shape)
     }
 }
 
-/// The keys one slot can hold: single keys, a modifier held with a key, and one typed character. A choice applies at
-/// once and stays shown, so the slot can be changed again.
+/// The keys one slot can hold, a set at a time as a segmented control picks: single keys, Ctrl, Alt or Shift held with
+/// a second key, or one typed character. A choice applies at once and stays shown, so the slot can be changed again.
 private struct TerminalToolbarKeyPanel: View {
-    enum Page: Hashable {
-        case combinations(TerminalToolbarModifier)
+    enum KeySet: Hashable, CaseIterable {
+        case keys
+        case control
+        case alt
+        case shift
         case character
+
+        var title: String {
+            switch self {
+            case .keys: "Keys"
+            case .control: "Ctrl +"
+            case .alt: "Alt +"
+            case .shift: "Shift +"
+            case .character: "Character"
+            }
+        }
+
+        var modifier: TerminalToolbarModifier? {
+            switch self {
+            case .control: .control
+            case .alt: .alt
+            case .shift: .shift
+            case .keys, .character: nil
+            }
+        }
+
+        /// The set a key is found in.
+        init(holding key: TerminalToolbarKey) {
+            switch key {
+            case .combo(.shift, .tab), .modifier, .key: self = .keys
+            case .combo(.control, _), .letter(.control, _): self = .control
+            case .combo(.alt, _), .letter(.alt, _), .letter(.altShift, _): self = .alt
+            case .combo(.shift, _): self = .shift
+            case .character: self = .character
+            }
+        }
     }
 
     let slot: TerminalToolbarKeySlot
     @Binding var key: TerminalToolbarKey
     let onShowShortcuts: () -> Void
     let onHeightChange: (CGFloat) -> Void
+    let onTopChange: (CGFloat) -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var path: [Page] = []
+    @State private var keySet: KeySet = .keys
+    @State private var capitals = false
 
     var body: some View {
-        NavigationStack(path: $path) {
+        NavigationStack {
             TerminalToolbarKeyPanelPage(onHeightChange: onHeightChange) {
-                VStack(alignment: .leading, spacing: 16) {
-                    Grid(horizontalSpacing: TerminalToolbarKeyTileMetrics.spacing, verticalSpacing: TerminalToolbarKeyTileMetrics.spacing) {
-                        ForEach(TerminalToolbarKey.panelRows, id: \.self) { row in
-                            GridRow {
-                                ForEach(row, id: \.self) { choice in
-                                    tile(choice)
-                                }
-                                if row == TerminalToolbarKey.panelRows.last {
-                                    characterTile
-                                }
-                            }
+                VStack(alignment: .leading, spacing: 14) {
+                    Picker("Keys to choose from", selection: $keySet) {
+                        ForEach(KeySet.allCases, id: \.self) { set in
+                            Text(set.title).tag(set)
                         }
                     }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("settings.toolbar-keys.sets")
 
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(alignment: .firstTextBaseline) {
-                            Text("Combinations")
-                                .font(.subheadline.weight(.semibold))
-                            Spacer()
-                            Text("Two keys, one tap")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                        HStack(spacing: 8) {
-                            ForEach(TerminalToolbarModifier.allCases, id: \.self) { modifier in
-                                NavigationLink(value: Page.combinations(modifier)) {
-                                    TerminalToolbarKeyTileLabel(isSelected: key.heldModifier == modifier) {
-                                        HStack(spacing: 4) {
-                                            Text("\(modifier.name) + …")
-                                            Image(systemName: "chevron.right")
-                                                .font(.footnote.weight(.semibold))
-                                                .foregroundStyle(.tertiary)
-                                        }
-                                        .font(.body)
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("\(modifier.spokenName) with another key")
-                                .accessibilityIdentifier("settings.toolbar-keys.combinations.\(modifier.rawValue)")
-                            }
-                        }
+                    // Every set takes the tallest set's room, so the panel keeps its height as the sets change.
+                    ZStack(alignment: .topLeading) {
+                        TerminalToolbarCombinationGrid(modifier: .alt, capitals: .constant(false), key: .constant(key))
+                            .hidden()
+                            .accessibilityHidden(true)
+                        keySetContent
                     }
 
-                    shortcutsFooter
+                    Text("For longer combinations or text, use [Shortcuts](remux-settings:shortcuts).")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .environment(\.openURL, OpenURLAction { _ in
+                            onShowShortcuts()
+                            return .handled
+                        })
                 }
             }
             .navigationTitle(slot.position.title, withSubtitle: "Page \(slot.page + 1)")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { closeButton }
-            .navigationDestination(for: Page.self) { page in
-                switch page {
-                case .combinations(let modifier):
-                    TerminalToolbarCombinationPage(
-                        modifier: modifier,
-                        slot: slot,
-                        key: $key,
-                        onShowShortcuts: onShowShortcuts,
-                        onHeightChange: onHeightChange
-                    )
-                    .toolbar { closeButton }
-                case .character:
-                    TerminalToolbarCharacterPage(slot: slot, key: $key, onHeightChange: onHeightChange)
-                        .toolbar { closeButton }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    TerminalToolbarKeyPanelCloseButton { dismiss() }
                 }
             }
         }
         .accessibilityIdentifier("settings.toolbar-keys.panel")
-        // Another key picked behind the panel starts at the panel's first page, titled for that key.
-        .onChange(of: slot) { path = [] }
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { onTopChange($0) }
+        .onAppear(perform: showSetHoldingKey)
+        // Another key picked behind the panel opens at the set that key is in.
+        .onChange(of: slot) { showSetHoldingKey() }
     }
 
-    private var characterTile: some View {
-        NavigationLink(value: Page.character) {
-            TerminalToolbarKeyTileLabel(isSelected: key.isCharacter) {
-                Text(key.characterText.map { "\($0)…" } ?? "abc…")
-                    .font(.system(size: GhosttyKeyboardChromeSizing.keyLabelFontSize, weight: .bold))
+    @ViewBuilder
+    private var keySetContent: some View {
+        switch keySet {
+        case .keys:
+            TerminalToolbarKeyGrid(rows: TerminalToolbarKey.panelRows, key: $key)
+        case .control, .alt, .shift:
+            if let modifier = keySet.modifier {
+                TerminalToolbarCombinationGrid(modifier: modifier, capitals: $capitals, key: $key)
             }
+        case .character:
+            TerminalToolbarCharacterField(key: $key)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Character")
-        .accessibilityValue(key.characterText ?? "")
-        .accessibilityHint("Opens a field to type the character this key types.")
-        .accessibilityIdentifier("settings.toolbar-keys.choice.character")
     }
 
-    private func tile(_ choice: TerminalToolbarKey) -> some View {
-        Button {
-            key = choice
-        } label: {
-            TerminalToolbarKeyTileLabel(isSelected: key == choice) {
-                TerminalToolbarKeyLabelView(label: choice.toolbarLabel, fontSize: GhosttyKeyboardChromeSizing.keyLabelFontSize)
+    private func showSetHoldingKey() {
+        keySet = KeySet(holding: key)
+        if case .letter(.altShift, _) = key {
+            capitals = true
+        } else {
+            capitals = false
+        }
+    }
+}
+
+/// Single keys, as keyboard rows.
+private struct TerminalToolbarKeyGrid: View {
+    let rows: [[TerminalToolbarKey]]
+    @Binding var key: TerminalToolbarKey
+
+    var body: some View {
+        Grid(horizontalSpacing: TerminalToolbarKeyTileMetrics.spacing, verticalSpacing: TerminalToolbarKeyTileMetrics.spacing) {
+            ForEach(rows, id: \.self) { row in
+                GridRow {
+                    ForEach(row, id: \.self) { choice in
+                        TerminalToolbarKeyTile(choice: choice, label: choice.toolbarLabel, key: $key)
+                    }
+                }
             }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(choice.spokenName)
-        .accessibilityAddTraits(key == choice ? .isSelected : [])
-        .accessibilityShowsLargeContentViewer {
-            Text(choice.name)
-        }
-        .accessibilityIdentifier("settings.toolbar-keys.choice.\(choice.savedName)")
-    }
-
-    private var shortcutsFooter: some View {
-        Text("For longer combinations or text, use [Shortcuts](remux-settings:shortcuts).")
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity)
-            .multilineTextAlignment(.center)
-            .environment(\.openURL, OpenURLAction { _ in
-                onShowShortcuts()
-                return .handled
-            })
-    }
-
-    @ToolbarContentBuilder
-    private var closeButton: some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) {
-            TerminalToolbarKeyPanelCloseButton { dismiss() }
         }
     }
 }
 
 /// A modifier held with a second key: Ctrl or Alt with Tab, Return, Delete, an arrow or a letter, Shift with the
-/// first five. Tiles show only the second key; the title names the modifier. Alt's letters can be capitals, which add
-/// Shift, as the keyboard's Shift key does.
-private struct TerminalToolbarCombinationPage: View {
+/// first five. Tiles show only the second key; the set's name says the modifier. Alt's letters can be capitals, which
+/// add Shift, as the keyboard's Shift key does.
+private struct TerminalToolbarCombinationGrid: View {
     let modifier: TerminalToolbarModifier
-    let slot: TerminalToolbarKeySlot
+    @Binding var capitals: Bool
     @Binding var key: TerminalToolbarKey
-    let onShowShortcuts: () -> Void
-    let onHeightChange: (CGFloat) -> Void
-
-    @State private var capitals = false
-
-    var body: some View {
-        TerminalToolbarKeyPanelPage(onHeightChange: onHeightChange) {
-            VStack(spacing: 16) {
-                Grid(horizontalSpacing: TerminalToolbarKeyTileMetrics.spacing, verticalSpacing: TerminalToolbarKeyTileMetrics.spacing) {
-                    GridRow {
-                        ForEach(TerminalToolbarComboKey.allCases, id: \.self) { comboKey in
-                            tile(.combo(modifier, comboKey), shows: comboKey.secondKeyLabel)
-                        }
-                    }
-                    if let letterModifiers {
-                        ForEach(Self.letterRows, id: \.self) { row in
-                            GridRow {
-                                ForEach(row, id: \.self) { letter in
-                                    tile(.letter(letterModifiers, letter), shows: .name(capitals ? letter.capital : letter.text))
-                                }
-                                if row == Self.letterRows.last, modifier == .alt {
-                                    capitalsTile
-                                        .gridCellColumns(2)
-                                }
-                            }
-                        }
-                    }
-                }
-                Text("For longer combinations or text, use [Shortcuts](remux-settings:shortcuts).")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity)
-                    .multilineTextAlignment(.center)
-                    .environment(\.openURL, OpenURLAction { _ in
-                        onShowShortcuts()
-                        return .handled
-                    })
-            }
-        }
-        .navigationTitle("\(modifier.name) + …", withSubtitle: "Page \(slot.page + 1) · \(slot.position.title)")
-        .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            if case .letter(.altShift, _) = key { capitals = true }
-        }
-    }
 
     /// The letters seven across, as wide as the row of keys above them.
     private static let letterRows: [[TerminalToolbarLetter]] = stride(from: 0, to: TerminalToolbarLetter.all.count, by: 7).map {
         Array(TerminalToolbarLetter.all[$0 ..< min($0 + 7, TerminalToolbarLetter.all.count)])
+    }
+
+    var body: some View {
+        Grid(horizontalSpacing: TerminalToolbarKeyTileMetrics.spacing, verticalSpacing: TerminalToolbarKeyTileMetrics.spacing) {
+            GridRow {
+                ForEach(TerminalToolbarComboKey.allCases, id: \.self) { comboKey in
+                    TerminalToolbarKeyTile(
+                        choice: .combo(modifier, comboKey),
+                        label: TerminalToolbarKey.key(comboKey.shortcutKey).toolbarLabel,
+                        key: $key
+                    )
+                }
+            }
+            if let letterModifiers {
+                ForEach(Self.letterRows, id: \.self) { row in
+                    GridRow {
+                        ForEach(row, id: \.self) { letter in
+                            TerminalToolbarKeyTile(
+                                choice: .letter(letterModifiers, letter),
+                                label: .name(capitals ? letter.capital : letter.text),
+                                key: $key
+                            )
+                        }
+                        if row == Self.letterRows.last, modifier == .alt {
+                            capitalsTile
+                                .gridCellColumns(2)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private var letterModifiers: TerminalToolbarLetterModifiers? {
@@ -411,27 +426,30 @@ private struct TerminalToolbarCombinationPage: View {
         Button {
             capitals.toggle()
         } label: {
-            TerminalToolbarKeyTileLabel(isSelected: false) {
-                Image(systemName: capitals ? "shift.fill" : "shift")
-                    .font(.system(size: GhosttyKeyboardChromeSizing.toolbarSymbolPointSize, weight: .semibold))
-            }
+            Image(systemName: capitals ? "shift.fill" : "shift")
+                .font(.system(size: TerminalToolbarKeyLabelMetrics.keyboardKey.symbolSize, weight: .regular))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(TerminalToolbarKeyTileStyle(isCurrent: false))
         .accessibilityLabel("Shift")
         .accessibilityValue(capitals ? "On" : "Off")
         .accessibilityHint("Shows the letters with Shift.")
         .accessibilityIdentifier("settings.toolbar-keys.capitals")
     }
+}
 
-    private func tile(_ choice: TerminalToolbarKey, shows label: TerminalToolbarKeyLabel) -> some View {
+/// One choice in a grid, drawn as a keyboard key.
+private struct TerminalToolbarKeyTile: View {
+    let choice: TerminalToolbarKey
+    let label: TerminalToolbarKeyLabel
+    @Binding var key: TerminalToolbarKey
+
+    var body: some View {
         Button {
             key = choice
         } label: {
-            TerminalToolbarKeyTileLabel(isSelected: key == choice) {
-                TerminalToolbarKeyLabelView(label: label, fontSize: GhosttyKeyboardChromeSizing.keyLabelFontSize)
-            }
+            TerminalToolbarKeyLabelView(label: label, metrics: .keyboardKey)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(TerminalToolbarKeyTileStyle(isCurrent: key == choice))
         .accessibilityLabel(choice.spokenName)
         .accessibilityAddTraits(key == choice ? .isSelected : [])
         .accessibilityShowsLargeContentViewer {
@@ -442,34 +460,25 @@ private struct TerminalToolbarCombinationPage: View {
 }
 
 /// One character the key types: a letter, digit or symbol, entered with the keyboard.
-private struct TerminalToolbarCharacterPage: View {
-    let slot: TerminalToolbarKeySlot
+private struct TerminalToolbarCharacterField: View {
     @Binding var key: TerminalToolbarKey
-    let onHeightChange: (CGFloat) -> Void
 
     @State private var text = ""
     @State private var rejected = false
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        TerminalToolbarKeyPanelPage(onHeightChange: onHeightChange) {
-            VStack(alignment: .leading, spacing: 10) {
-                TextField("Type a character", text: $text)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .font(.title3)
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: 48)
-                    .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .focused($isFocused)
-                    .accessibilityIdentifier("settings.toolbar-keys.character.field")
-                Text(rejected ? "A key types one letter, digit or symbol. For other text, use Shortcuts." : "The key types this character, as the keyboard would.")
-                    .font(.footnote)
-                    .foregroundStyle(rejected ? Color(uiColor: .systemRed) : .secondary)
-            }
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("Type a character", text: $text)
+                .textFieldStyle(.roundedBorder)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .focused($isFocused)
+                .accessibilityIdentifier("settings.toolbar-keys.character.field")
+            Text(rejected ? "A key types one letter, digit or symbol. For other text, use Shortcuts." : "The key types this character, as the keyboard would.")
+                .font(.footnote)
+                .foregroundStyle(rejected ? Color(uiColor: .systemRed) : .secondary)
         }
-        .navigationTitle("Character", withSubtitle: "Page \(slot.page + 1) · \(slot.position.title)")
-        .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             text = key.characterText ?? ""
             isFocused = true
@@ -531,22 +540,33 @@ private enum TerminalToolbarKeyTileMetrics {
     static let height: CGFloat = 45
     static let spacing: CGFloat = 6
     static let cornerRadius: CGFloat = 8.5
+
+    static var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+    }
 }
 
-/// A tile shaped and sized as a keyboard key; the current choice is filled with the accent.
-private struct TerminalToolbarKeyTileLabel<Label: View>: View {
-    let isSelected: Bool
-    @ViewBuilder let label: Label
+/// A keyboard key: the secondary system fill, which stands off the panel about as the keyboard's keys stand off the
+/// keyboard, with the system fill laid over it while pressed. The current choice is outlined on the key's own edge.
+private struct TerminalToolbarKeyTileStyle: ButtonStyle {
+    let isCurrent: Bool
 
-    var body: some View {
-        label
-            .foregroundStyle(isSelected ? Color.white : Color.primary)
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(.primary)
             .frame(maxWidth: .infinity, minHeight: TerminalToolbarKeyTileMetrics.height)
-            .background(
-                isSelected ? Color.accentColor : Color(uiColor: .tertiarySystemFill),
-                in: RoundedRectangle(cornerRadius: TerminalToolbarKeyTileMetrics.cornerRadius, style: .continuous)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: TerminalToolbarKeyTileMetrics.cornerRadius, style: .continuous))
+            .background(TerminalToolbarKeyTileMetrics.shape.fill(.fill.secondary))
+            .overlay {
+                if configuration.isPressed {
+                    TerminalToolbarKeyTileMetrics.shape.fill(.fill)
+                }
+            }
+            .overlay {
+                if isCurrent {
+                    TerminalToolbarKeyTileMetrics.shape.strokeBorder(Color.accentColor, lineWidth: 2)
+                }
+            }
+            .contentShape(TerminalToolbarKeyTileMetrics.shape)
     }
 }
 
@@ -566,37 +586,15 @@ private struct TerminalToolbarKeyPanelCloseButton: View {
 
 private extension TerminalToolbarKey {
     /// The panel's single keys, six to a row: the modifiers and the keys beside Escape, then Return, Delete and the
-    /// arrows, then the rest. The Character tile ends the last row.
+    /// arrows, then the rest.
     static let panelRows: [[Self]] = [
         [.control, .alt, .shift, .escape, .tab, .shiftTab],
         [.enter, .backspace, .arrowUp, .arrowDown, .arrowLeft, .arrowRight],
         [.delete, .home, .end, .pageUp, .pageDown],
     ]
 
-    var isCharacter: Bool {
-        if case .character = self { return true }
-        return false
-    }
-
     var characterText: String? {
         if case .character(let character) = self { return character.text }
         return nil
-    }
-
-    /// The modifier this key holds with another key, if it holds one. Shift-Tab is a single key in the panel.
-    var heldModifier: TerminalToolbarModifier? {
-        switch self {
-        case .combo(.shift, .tab): nil
-        case .combo(let modifier, _): modifier
-        case .letter(let modifiers, _): modifiers.modifier
-        case .modifier, .key, .character: nil
-        }
-    }
-}
-
-private extension TerminalToolbarComboKey {
-    /// The second key alone, as a combination tile shows it.
-    var secondKeyLabel: TerminalToolbarKeyLabel {
-        TerminalToolbarKey.key(shortcutKey).toolbarLabel
     }
 }
