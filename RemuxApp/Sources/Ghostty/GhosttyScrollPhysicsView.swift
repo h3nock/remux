@@ -38,15 +38,15 @@ final class GhosttyScrollPhysicsView: UIScrollView {
 /// Velocity-mapped gain for forwarded scrolling — the standard input
 /// acceleration shape (macOS scroll/pointer acceleration works the
 /// same way): a pure, monotonic function of smoothed instantaneous
-/// velocity. Below `slowVelocity` the multiplier is exactly 1 so the
-/// device-tuned slow-drag feel is untouched; above it the multiplier
+/// velocity. Below `slowVelocity` the multiplier is exactly 1, so a slow
+/// drag sends one report per row of finger travel; above it the multiplier
 /// ramps linearly to `maxMultiplier` at `fastVelocity`, giving hard
 /// flicks real reach on routes where one tick is a single line.
 /// Deterministic: the same gesture at the same speed always scrolls
 /// the same amount (the EMA only suppresses single-frame spikes).
 struct GhosttyScrollVelocityGain {
-    /// Below this speed (points/s) the multiplier is 1, so slow drags keep
-    /// the base gain.
+    /// Below this speed (points/s) the multiplier is 1, so slow drags follow
+    /// the finger.
     static let slowVelocity: Double = 900
     /// Speed at which the ramp reaches `maxMultiplier`.
     static let fastVelocity: Double = 3_500

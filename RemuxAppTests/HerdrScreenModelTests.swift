@@ -5261,7 +5261,7 @@ final class HerdrScreenModelTests: XCTestCase {
 
     /// A scroll gesture's travel becomes Herdr wheel steps as Ghostty makes lines of it for tmux: one
     /// per cell height, the rest kept for the next, up or down with the travel, at the cell where the
-    /// gesture is, each carrying Herdr's three history lines.
+    /// gesture is, each carrying the history lines Herdr's history moves per step.
     func testAScrollGestureSendsWheelStepsToItsPane() async throws {
         let harness = await makeHarness()
         let session = try await shownSession(harness)
