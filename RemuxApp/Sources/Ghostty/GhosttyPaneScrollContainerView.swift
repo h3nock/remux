@@ -635,6 +635,10 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         )
         _ = submitRouteForwardedMousePosition?(surface.id, location, [])
 
+        // The terminal counts a row in pixels, so points of travel are scaled by the screen's pixels per point.
+        physicsForwardingGesture = GhosttyRouteForwardingScrollGesture(
+            preciseScale: GhosttyScrollTuning.routeForwardedGain * displayScale
+        )
         let cellHeightPixels = max(cellHeight(for: surface), 1) * displayScale
         let ticksPerSecond = surface.scrollRoute == .altScreenCursor
             ? Self.maxAltScreenTicksPerSecond

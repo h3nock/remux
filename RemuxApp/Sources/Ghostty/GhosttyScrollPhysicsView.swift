@@ -2,13 +2,11 @@ import QuartzCore
 import UIKit
 
 enum GhosttyScrollTuning {
-    /// Gain for both forwarded scroll routes, chosen on device: at 2.0
-    /// slow drags run ahead of the finger; 1.5 stays controlled and keeps
-    /// flick reach.
-    static let routeForwardedDefaultGain: CGFloat = 1.5
+    /// Reports per row of finger travel on both forwarded scroll routes: one, so a program that moves a row per
+    /// report follows the finger.
+    static let routeForwardedDefaultGain: CGFloat = 1
 
-    /// Gain from finger travel to precise scroll units on the
-    /// mouse-report route. `REMUX_SCROLL_PRECISE_GAIN` overrides for
+    /// Reports per row of finger travel on the mouse-report route. `REMUX_SCROLL_PRECISE_GAIN` overrides for
     /// on-device feel experiments (clamped; same read-once pattern as
     /// the REMUX_TRACE_* flags).
     static let routeForwardedGain: CGFloat = {

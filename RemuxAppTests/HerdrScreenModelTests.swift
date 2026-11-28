@@ -5035,9 +5035,10 @@ final class HerdrScreenModelTests: XCTestCase {
             let physics = try XCTUnwrap(container.subviews.compactMap { $0 as? GhosttyScrollPhysicsView }.first)
 
             container.scrollViewWillBeginDragging(physics)
-            physics.contentOffset.y += 120
+            // Both swipes land at once, so together they stay within the gesture's opening burst of reports.
+            physics.contentOffset.y += 30
             XCTAssertEqual(scrollBacks, 0, "a swipe toward newer content was reported as one back on \(route)")
-            physics.contentOffset.y -= 240
+            physics.contentOffset.y -= 60
             XCTAssertGreaterThan(scrollBacks, 0, "a swipe back wasn't reported on \(route)")
             container.detachCurrentSurfaceForRemoval()
         }
