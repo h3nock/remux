@@ -3959,7 +3959,7 @@ final class HerdrScreenModelTests: XCTestCase {
 
         await session.bridge.serve(try harness.shownSurface(projection: 3, revision: 3, lines: ["th fo"], panes: Self.secondTabNarrowed))
         try await harness.waitUntil("the tab reached wasn't drawn at the new grid") { self.drawnPanes(harness) == Self.secondTab }
-        let viewportSize = try XCTUnwrap(harness.model.measurement?.viewportSize.columns)
+        let grid = try XCTUnwrap(harness.model.measurement?.viewportSize.columns)
         XCTAssertEqual(Set(shownColumns), [grid], "the tab reached came on screen at another grid: \(shownColumns)")
     }
 
@@ -4047,7 +4047,7 @@ final class HerdrScreenModelTests: XCTestCase {
 
         await session.bridge.serve(try harness.shownSurface(projection: 4, revision: 4, lines: ["th fo"], panes: Self.secondTabNarrowed))
         try await harness.waitUntil("the tab reached wasn't drawn at the new grid") { self.drawnPanes(harness) == Self.secondTab }
-        let viewportSize = try XCTUnwrap(harness.model.measurement?.viewportSize.columns)
+        let grid = try XCTUnwrap(harness.model.measurement?.viewportSize.columns)
         XCTAssertEqual(Set(shownColumns), [grid], "the tab reached came on screen at another grid: \(shownColumns)")
     }
 
