@@ -1555,12 +1555,24 @@ final class RemuxAppUITests: XCTestCase {
         attachScreenshot(named: "settings-toolbar-keys-panel")
         chooseToolbarKey(slot: 1, "control+c", holding: "control")
         XCTAssertEqual(slots[1].value as? String, "Control + c")
+        XCTAssertTrue(app.navigationBars["Ctrl + Key"].staticTexts["Page 1 · Second Key"].exists)
         chooseToolbarKey(slot: 2, "alt+shift+p", holding: "alt", capitals: true)
         XCTAssertEqual(slots[2].value as? String, "Alt + Shift + P")
         chooseToolbarKey(slot: 3, "shift+arrowUp", holding: "shift")
         XCTAssertEqual(slots[3].value as? String, "Shift + Up Arrow")
+        // A slot holding a combination opens on all the keys, with its modifier's way into the combinations lit.
+        openToolbarKeyPanel(slot: 1)
+        let combinations = ["control", "alt", "shift"].map { app.buttons["settings.toolbar-keys.combinations.\($0)"] }
+        XCTAssertTrue(combinations[0].waitForExistence(timeout: 2))
+        XCTAssertEqual(combinations.map { $0.value as? String }, ["Control + c", "", ""])
+        XCTAssertEqual(combinations.map { $0.isSelected }, [true, false, false])
+        attachScreenshot(named: "settings-toolbar-keys-panel-combination")
         chooseToolbarCharacter(slot: 4, "/", thenRefusing: " ")
         XCTAssertEqual(slots[4].value as? String, "/")
+        // The last page's card sits lowest, where on a small phone the panel opens over it.
+        chooseToolbarKey(slot: 8, "home")
+        XCTAssertEqual(slots[8].value as? String, "Home")
+        closeToolbarKeyPanel()
         attachScreenshot(named: "settings-toolbar-keys-customized")
 
         let reset = app.buttons["settings.toolbar-keys.reset"]
@@ -6398,12 +6410,15 @@ final class RemuxAppUITests: XCTestCase {
         )
     }
 
-    /// Picks a slot's key in Settings › Toolbar Keys: the slot's row opens the panel, or moves it to that slot, and the
-    /// key's tile applies it. `holding` shows that modifier's set first, the single keys otherwise; `capitals` shows
-    /// Alt's capitals.
+    /// Picks a slot's key in Settings › Toolbar Keys: the slot's card opens the panel, or moves it to that slot, and the
+    /// key's tile applies it. `holding` opens that modifier's combinations first; `capitals` shows Alt's capitals.
     private func chooseToolbarKey(slot: Int, _ savedName: String, holding modifier: String? = nil, capitals: Bool = false) {
         openToolbarKeyPanel(slot: slot)
-        showToolbarKeySet(["control": "Ctrl +", "alt": "Alt +", "shift": "Shift +"][modifier ?? ""] ?? "Keys")
+        if let modifier {
+            let combinations = app.buttons["settings.toolbar-keys.combinations.\(modifier)"]
+            XCTAssertTrue(combinations.waitForExistence(timeout: 2), modifier)
+            combinations.tap()
+        }
         if capitals {
             let capitalsTile = app.buttons["settings.toolbar-keys.capitals"]
             XCTAssertTrue(capitalsTile.waitForExistence(timeout: 2))
@@ -6415,11 +6430,13 @@ final class RemuxAppUITests: XCTestCase {
     }
 
     /// Types a slot's character in the panel, then closes the panel: with the keyboard up the sheet dims what's behind
-    /// it, so the next row wouldn't take a tap.
+    /// it, so the next card wouldn't take a tap.
     /// `refused`, typed after the character, must be turned away with the reason shown, leaving the character.
     private func chooseToolbarCharacter(slot: Int, _ character: String, thenRefusing refused: String? = nil) {
         openToolbarKeyPanel(slot: slot)
-        showToolbarKeySet("Character")
+        let tile = app.buttons["settings.toolbar-keys.choice.character"]
+        XCTAssertTrue(tile.waitForExistence(timeout: 2))
+        tile.tap()
         let field = app.textFields["settings.toolbar-keys.character.field"]
         XCTAssertTrue(field.waitForExistence(timeout: 2))
         field.typeText(character)
@@ -6431,30 +6448,30 @@ final class RemuxAppUITests: XCTestCase {
         closeToolbarKeyPanel()
     }
 
-    /// Opens the panel on a slot, or moves it there, and waits until it shows that slot: it then opens at the set the
-    /// slot's key is in, which a set picked sooner would be replaced by. A row the open panel covers is first scrolled
-    /// clear of it, from the rows still showing above the panel.
+    /// Opens the panel on a slot, or moves it there, and waits until it shows that slot's first page: a page pushed
+    /// for the slot before is left as the panel moves, and its tiles would still be found until then. A card the open
+    /// panel covers is first scrolled clear of it, from the cards still showing above the panel; a card the panel
+    /// opens over must come to rest clear of it by itself.
     private func openToolbarKeyPanel(slot: Int) {
-        let row = app.buttons["settings.toolbar-keys.slot.\(slot)"]
+        let card = app.buttons["settings.toolbar-keys.slot.\(slot)"]
+        let panel = app.descendants(matching: .any)["settings.toolbar-keys.panel"]
         let panelClose = app.buttons["settings.toolbar-keys.panel.close"]
-        for _ in 0..<4 where panelClose.exists && row.frame.maxY > panelClose.frame.minY {
+        for _ in 0..<4 where panelClose.exists && card.frame.maxY > panelClose.frame.minY {
             let grip = app.coordinate(withNormalizedOffset: .zero)
                 .withOffset(CGVector(dx: app.frame.midX, dy: panelClose.frame.minY - 60))
             grip.press(forDuration: 0.1, thenDragTo: grip.withOffset(CGVector(dx: 0, dy: -160)))
         }
-        row.tap()
+        card.tap()
         let title = ["First Key", "Second Key", "Third Key"][slot % 3]
         let subtitle = "Page \(slot / 3 + 1)"
         let panelBar = app.navigationBars.matching(NSPredicate(format: "identifier == %@", title)).firstMatch
         XCTAssertTrue(panelBar.waitForExistence(timeout: 5), title)
         XCTAssertTrue(panelBar.staticTexts[subtitle].waitForExistence(timeout: 5), subtitle)
-    }
-
-    /// Picks the panel's set of keys by its segment's title.
-    private func showToolbarKeySet(_ title: String) {
-        let segment = app.segmentedControls["settings.toolbar-keys.sets"].buttons[title]
-        XCTAssertTrue(segment.waitForExistence(timeout: 2), title)
-        if !segment.isSelected { segment.tap() }
+        let deadline = Date().addingTimeInterval(3)
+        while card.frame.maxY > panel.frame.minY, Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        XCTAssertLessThanOrEqual(card.frame.maxY, panel.frame.minY, "slot \(slot) rests under the panel")
     }
 
     private func closeToolbarKeyPanel() {

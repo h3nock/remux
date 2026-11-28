@@ -4,6 +4,7 @@ import UIKit
 enum RemuxAppPalette {
     static let background = Color(uiColor: .remuxAppBackground)
     static let rowSurface = Color(uiColor: .remuxAppRowSurface)
+    static let selectedRowSurface = Color(uiColor: .remuxAppSelectedRowSurface)
     static let separator = Color(uiColor: .remuxAppSeparator)
     static let sectionHeader = Color(uiColor: .remuxAppSectionHeader)
     static let rowIconForeground = Color(uiColor: .remuxAppRowIconForeground)
@@ -72,6 +73,17 @@ private extension UIColor {
             UIColor(red: 0.21, green: 0.23, blue: 0.28, alpha: 1.0)
         default:
             .secondarySystemGroupedBackground
+        }
+    }
+
+    /// A row while selected, as iOS fills one: its grey in light, and in dark the same lightening it gives its own
+    /// rows, laid over this row surface.
+    static let remuxAppSelectedRowSurface = UIColor { traits in
+        switch traits.userInterfaceStyle {
+        case .dark:
+            UIColor(red: 0.318, green: 0.333, blue: 0.373, alpha: 1.0)
+        default:
+            .systemGray4
         }
     }
 
