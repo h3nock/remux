@@ -330,6 +330,9 @@ final class GhosttyKitControlSurface {
     @discardableResult
     func sendMouseScroll(_ event: GhosttySurfaceMouseScrollEvent) -> Bool {
         guard !invalidated else { return false }
+        if event.mods.momentum == .began {
+            ghostty_terminal_surface_mouse_scroll_begin(handle)
+        }
         return Self.accepted(ghostty_terminal_surface_mouse_scroll(
             handle,
             event.deltaX,
