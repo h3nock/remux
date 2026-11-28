@@ -10,18 +10,18 @@ struct SSHPublicKeyInstallSheet: View {
     @State private var didComplete = false
 
     init(
-        draft: TmuxConnectionDraft,
+        draft: ConnectionDraft,
         target: SSHPublicKeyInstallTarget,
         setupSessionID: UUID,
         onPreflight: @escaping @MainActor (
-            TmuxConnectionDraft
+            ConnectionDraft
         ) async throws -> SSHPublicKeyPreflightOutcome,
         onAppend: @escaping @MainActor (
-            TmuxConnectionDraft,
+            ConnectionDraft,
             String
         ) async throws -> Void,
         onVerify: @escaping @MainActor (
-            TmuxConnectionDraft
+            ConnectionDraft
         ) async throws -> Void,
         onTrustHostKey: @escaping @MainActor (
             SSHHostKeyTrustChallenge

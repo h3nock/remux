@@ -409,7 +409,7 @@ private struct RemuxWorkspaceShell: View {
         setup.hasChanges && discardMessage(for: setup.mode) != nil
     }
 
-    private func holdsSecretText(_ draft: TmuxConnectionDraft) -> Bool {
+    private func holdsSecretText(_ draft: ConnectionDraft) -> Bool {
         !draft.password.isEmpty || !draft.privateKeyPassphrase.isEmpty
     }
 
@@ -2549,7 +2549,7 @@ private struct TerminalThemePreviewSurface: View {
 
 private struct SSHPublicKeyInstallRequest: Identifiable {
     let id = UUID()
-    let draft: TmuxConnectionDraft
+    let draft: ConnectionDraft
     let target: SSHPublicKeyInstallTarget
     let setupSessionID: UUID
 }
@@ -2563,8 +2563,8 @@ private struct PrivateKeyActionOutcome {
 }
 
 struct ConnectionSetupView: View {
-    let draft: TmuxConnectionDraft
-    let validation: TmuxConnectionDraftValidation
+    let draft: ConnectionDraft
+    let validation: ConnectionDraftValidation
     let mode: RemuxRootModel.SetupMode
     let setupSessionID: UUID?
     let isActionInProgress: Bool
@@ -2582,16 +2582,16 @@ struct ConnectionSetupView: View {
     /// save the password in a secure field that is still filled when its
     /// sheet closes, and Remux keeps server secrets in its own Keychain only.
     let isClosing: Bool
-    let onChange: ((inout TmuxConnectionDraft) -> Void) -> Void
+    let onChange: ((inout ConnectionDraft) -> Void) -> Void
     let onConnect: () -> Void
     let publicKeyInstallTarget: (
-        TmuxConnectionDraft
+        ConnectionDraft
     ) throws -> SSHPublicKeyInstallTarget
     let preflightPublicKeyInstallation: @MainActor (
-        TmuxConnectionDraft
+        ConnectionDraft
     ) async throws -> SSHPublicKeyPreflightOutcome
-    let appendPublicKey: @MainActor (TmuxConnectionDraft, String) async throws -> Void
-    let verifyPublicKeyInstallation: @MainActor (TmuxConnectionDraft) async throws -> Void
+    let appendPublicKey: @MainActor (ConnectionDraft, String) async throws -> Void
+    let verifyPublicKeyInstallation: @MainActor (ConnectionDraft) async throws -> Void
     let trustSetupHostKey: @MainActor (SSHHostKeyTrustChallenge) throws -> Void
 
     enum Field: Hashable {
@@ -2846,12 +2846,12 @@ struct ConnectionSetupView: View {
     /// they are typed and Advanced can't hide a problem.
     private var tmuxExecutablePathMessage: String? {
         validation.tmuxExecutablePath
-            ?? TmuxConnectionDraftValidator.executablePathProblem(draft.tmuxExecutablePath)
+            ?? ConnectionDraftValidator.executablePathProblem(draft.tmuxExecutablePath)
     }
 
     private var herdrExecutablePathMessage: String? {
         validation.herdrExecutablePath
-            ?? TmuxConnectionDraftValidator.executablePathProblem(draft.herdrExecutablePath)
+            ?? ConnectionDraftValidator.executablePathProblem(draft.herdrExecutablePath)
     }
 
     /// Save stays disabled while the name is invalid, so a Herdr name is checked by Herdr's rule as it
@@ -2860,7 +2860,7 @@ struct ConnectionSetupView: View {
         if let message = validation.sessionName { return message }
         let name = draft.sessionName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard draft.backend == .herdr, !name.isEmpty else { return nil }
-        return TmuxConnectionDraftValidator.herdrSessionNameProblem(name)
+        return ConnectionDraftValidator.herdrSessionNameProblem(name)
     }
 
     private var hasExecutablePathProblem: Bool {
@@ -2924,7 +2924,7 @@ struct ConnectionSetupView: View {
     private var canSubmit: Bool {
         switch mode {
         case .newServer:
-            if case .valid = TmuxConnectionDraftValidator.validateServer(
+            if case .valid = ConnectionDraftValidator.validateServer(
                 draft,
                 existingServerID: nil
             ) {
@@ -2933,7 +2933,7 @@ struct ConnectionSetupView: View {
             return false
 
         case .newWorkspace(let serverID):
-            if case .valid = TmuxConnectionDraftValidator.validateWorkspace(
+            if case .valid = ConnectionDraftValidator.validateWorkspace(
                 draft,
                 serverID: serverID,
                 existingWorkspaceID: nil
@@ -2943,7 +2943,7 @@ struct ConnectionSetupView: View {
             return false
 
         case .editServer(let serverID, _):
-            if case .valid = TmuxConnectionDraftValidator.validateServer(
+            if case .valid = ConnectionDraftValidator.validateServer(
                 draft,
                 existingServerID: serverID
             ) {
@@ -2952,7 +2952,7 @@ struct ConnectionSetupView: View {
             return false
 
         case .editWorkspace(let serverID, let workspaceID):
-            if case .valid = TmuxConnectionDraftValidator.validateWorkspace(
+            if case .valid = ConnectionDraftValidator.validateWorkspace(
                 draft,
                 serverID: serverID,
                 existingWorkspaceID: workspaceID
@@ -3085,7 +3085,7 @@ struct ConnectionSetupView: View {
     private func textInputRow(
         title: String,
         placeholder: String,
-        keyPath: WritableKeyPath<TmuxConnectionDraft, String>,
+        keyPath: WritableKeyPath<ConnectionDraft, String>,
         field: Field,
         validationMessage: String?,
         textStyle: ConnectionFieldTextStyle = .standard,
@@ -3272,7 +3272,7 @@ struct ConnectionSetupView: View {
         }
     }
 
-    private func binding(for keyPath: WritableKeyPath<TmuxConnectionDraft, String>) -> Binding<String> {
+    private func binding(for keyPath: WritableKeyPath<ConnectionDraft, String>) -> Binding<String> {
         Binding(
             get: { draft[keyPath: keyPath] },
             set: { newValue in
@@ -3284,7 +3284,7 @@ struct ConnectionSetupView: View {
     }
 
     private func secureBinding(
-        for keyPath: WritableKeyPath<TmuxConnectionDraft, String>
+        for keyPath: WritableKeyPath<ConnectionDraft, String>
     ) -> Binding<String> {
         isClosing ? .constant("") : binding(for: keyPath)
     }
@@ -3820,7 +3820,7 @@ private extension ConnectionSetupView {
 }
 
 private struct ConnectionServerSummaryRow: View {
-    let draft: TmuxConnectionDraft
+    let draft: ConnectionDraft
 
     var body: some View {
         HStack(spacing: 12) {

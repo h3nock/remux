@@ -316,7 +316,7 @@ private actor LinkTestTransport: TmuxControlTransport {
         continuation = capturedContinuation!
     }
 
-    func start(initialViewport: TmuxControlViewport?) async throws {
+    func start(initialViewport: TerminalGridSize?) async throws {
         _ = initialViewport
         continuation.yield(
             Data("%begin 1 1 0\n%end 1 1 0\n%session-changed $42 main\n".utf8)
@@ -384,7 +384,7 @@ private actor StalledLinkTestTransport: TmuxControlTransport {
         inputContinuation = capturedContinuation!
     }
 
-    func start(initialViewport: TmuxControlViewport?) async throws {
+    func start(initialViewport: TerminalGridSize?) async throws {
         _ = initialViewport
         inputContinuation.yield(
             Data("%begin 1 1 0\n%end 1 1 0\n%session-changed $42 main\n".utf8)

@@ -527,7 +527,7 @@ struct TerminalRuntimeStateReportTracker: Equatable, Sendable {
     }
 }
 
-struct TmuxConnectionDraft: Equatable, Sendable {
+struct ConnectionDraft: Equatable, Sendable {
     let serverID: SavedServer.ID
     var displayName: String = ""
     var host: String = ""
@@ -606,7 +606,7 @@ struct TmuxConnectionDraft: Equatable, Sendable {
     }
 }
 
-struct TmuxConnectionDraftValidation: Equatable, Sendable {
+struct ConnectionDraftValidation: Equatable, Sendable {
     var displayName: String?
     var host: String?
     var port: String?
@@ -618,7 +618,7 @@ struct TmuxConnectionDraftValidation: Equatable, Sendable {
     var privateKeyPassphrase: String?
     var sessionName: String?
 
-    static let empty = TmuxConnectionDraftValidation()
+    static let empty = ConnectionDraftValidation()
 
     var isValid: Bool {
         displayName == nil &&
@@ -634,12 +634,12 @@ struct TmuxConnectionDraftValidation: Equatable, Sendable {
     }
 }
 
-struct ValidatedTmuxConnectionDraft: Equatable, Sendable {
-    let server: ValidatedTmuxServerDraft
+struct ValidatedConnectionDraft: Equatable, Sendable {
+    let server: ValidatedServerDraft
     let workspace: SavedWorkspace
 }
 
-struct ValidatedTmuxServerDraft: Equatable, Sendable {
+struct ValidatedServerDraft: Equatable, Sendable {
     enum Credential: Equatable, Sendable {
         case password(String)
         case privateKey(SSHPrivateKeyCredential)
@@ -680,34 +680,34 @@ struct ValidatedTmuxServerDraft: Equatable, Sendable {
     }
 }
 
-struct ValidatedTmuxWorkspaceDraft: Equatable, Sendable {
+struct ValidatedWorkspaceDraft: Equatable, Sendable {
     let workspace: SavedWorkspace
 }
 
-enum TmuxConnectionDraftValidationResult: Equatable, Sendable {
-    case valid(ValidatedTmuxConnectionDraft)
-    case invalid(TmuxConnectionDraftValidation)
+enum ConnectionDraftValidationResult: Equatable, Sendable {
+    case valid(ValidatedConnectionDraft)
+    case invalid(ConnectionDraftValidation)
 }
 
-enum TmuxServerDraftValidationResult: Equatable, Sendable {
-    case valid(ValidatedTmuxServerDraft)
-    case invalid(TmuxConnectionDraftValidation)
+enum ServerDraftValidationResult: Equatable, Sendable {
+    case valid(ValidatedServerDraft)
+    case invalid(ConnectionDraftValidation)
 }
 
-enum TmuxWorkspaceDraftValidationResult: Equatable, Sendable {
-    case valid(ValidatedTmuxWorkspaceDraft)
-    case invalid(TmuxConnectionDraftValidation)
+enum WorkspaceDraftValidationResult: Equatable, Sendable {
+    case valid(ValidatedWorkspaceDraft)
+    case invalid(ConnectionDraftValidation)
 }
 
-enum TmuxConnectionDraftValidator {
+enum ConnectionDraftValidator {
     static let validPorts = 1...65_535
     static let portRangeMessage = "Port must be between 1 and 65535."
 
     static func validate(
-        _ draft: TmuxConnectionDraft,
+        _ draft: ConnectionDraft,
         existingServerID: SavedServer.ID?,
         existingWorkspaceID: SavedWorkspace.ID?
-    ) -> TmuxConnectionDraftValidationResult {
+    ) -> ConnectionDraftValidationResult {
         let serverResult = validateServer(draft, existingServerID: existingServerID)
         let workspaceServerID: SavedServer.ID
         if case .valid(let serverSubmission) = serverResult {
@@ -725,14 +725,14 @@ enum TmuxConnectionDraftValidator {
         if case .valid(let serverSubmission) = serverResult,
            case .valid(let workspaceSubmission) = workspaceResult {
             return .valid(
-                ValidatedTmuxConnectionDraft(
+                ValidatedConnectionDraft(
                     server: serverSubmission,
                     workspace: workspaceSubmission.workspace
                 )
             )
         }
 
-        var validation = TmuxConnectionDraftValidation.empty
+        var validation = ConnectionDraftValidation.empty
         if case .invalid(let serverValidation) = serverResult {
             validation.merge(serverValidation)
         }
@@ -756,10 +756,10 @@ enum TmuxConnectionDraftValidator {
     }
 
     static func validateServer(
-        _ draft: TmuxConnectionDraft,
+        _ draft: ConnectionDraft,
         existingServerID: SavedServer.ID?
-    ) -> TmuxServerDraftValidationResult {
-        var validation = TmuxConnectionDraftValidation.empty
+    ) -> ServerDraftValidationResult {
+        var validation = ConnectionDraftValidation.empty
         let displayName = draft.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         let host = draft.host.trimmingCharacters(in: .whitespacesAndNewlines)
         let username = draft.username.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -794,7 +794,7 @@ enum TmuxConnectionDraftValidator {
         let trimmedHerdrExecutablePath = draft.herdrExecutablePath
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let credential: ValidatedTmuxServerDraft.Credential
+        let credential: ValidatedServerDraft.Credential
         switch draft.authenticationKind {
         case .password:
             if password.isEmpty {
@@ -830,7 +830,7 @@ enum TmuxConnectionDraftValidator {
         }
 
         return .valid(
-            ValidatedTmuxServerDraft(
+            ValidatedServerDraft(
                 serverID: serverID,
                 displayName: displayName,
                 host: host,
@@ -864,11 +864,11 @@ enum TmuxConnectionDraftValidator {
     }
 
     static func validateWorkspace(
-        _ draft: TmuxConnectionDraft,
+        _ draft: ConnectionDraft,
         serverID: SavedServer.ID,
         existingWorkspaceID: SavedWorkspace.ID?
-    ) -> TmuxWorkspaceDraftValidationResult {
-        var validation = TmuxConnectionDraftValidation.empty
+    ) -> WorkspaceDraftValidationResult {
+        var validation = ConnectionDraftValidation.empty
         let sessionName = draft.sessionName.trimmingCharacters(in: .whitespacesAndNewlines)
 
         let savedName: String
@@ -888,7 +888,7 @@ enum TmuxConnectionDraftValidator {
         }
 
         return .valid(
-            ValidatedTmuxWorkspaceDraft(
+            ValidatedWorkspaceDraft(
                 workspace: SavedWorkspace(
                     id: existingWorkspaceID ?? UUID(),
                     serverID: serverID,
@@ -909,8 +909,8 @@ enum TmuxSessionName {
     }
 }
 
-private extension TmuxConnectionDraftValidation {
-    mutating func merge(_ other: TmuxConnectionDraftValidation) {
+private extension ConnectionDraftValidation {
+    mutating func merge(_ other: ConnectionDraftValidation) {
         displayName = displayName ?? other.displayName
         host = host ?? other.host
         port = port ?? other.port

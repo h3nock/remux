@@ -15,7 +15,7 @@ final class HerdrTerminalEngineTests: XCTestCase {
 
     override func setUp() async throws {
         runtime = try GhosttyKitRuntime(terminalSettings: .default)
-        measurement = try XCTUnwrap(runtime.measureTmuxViewportLayout(size: CGSize(width: 390, height: 844), scale: 3))
+        measurement = try XCTUnwrap(runtime.measureViewport(size: CGSize(width: 390, height: 844), scale: 3))
     }
 
     override func tearDown() async throws {
@@ -2478,7 +2478,7 @@ final class HerdrTerminalEngineTests: XCTestCase {
                 terminal: terminal,
                 fence: fence,
                 writeInput: nil,
-                baseConfig: runtime.makeTmuxBaseSurfaceConfig(),
+                baseConfig: runtime.makeBaseSurfaceConfig(),
                 metrics: metrics,
                 theme: .ghosttyDefault,
                 diagnosticName: "test pane=\(paneID)",

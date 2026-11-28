@@ -249,7 +249,7 @@ final class GhosttyKitRuntime {
 
     var appHandle: ghostty_app_t { state.app }
 
-    func makeTmuxBaseSurfaceConfig() -> ghostty_terminal_surface_config_s {
+    func makeBaseSurfaceConfig() -> ghostty_terminal_surface_config_s {
         ghostty_terminal_surface_config_new()
     }
 
@@ -263,7 +263,7 @@ final class GhosttyKitRuntime {
 
         do {
             let runtime = try GhosttyKitRuntime(terminalSettings: terminalSettings)
-            _ = try runtime.measureTmuxViewport(
+            _ = try runtime.measureGrid(
                 size: CGSize(width: 96, height: 96),
                 scale: UIScreen.main.scale
             )
@@ -275,11 +275,11 @@ final class GhosttyKitRuntime {
         }
     }
 
-    func measureTmuxViewport(size: CGSize, scale: CGFloat) throws -> TmuxControlViewport? {
-        try measureTmuxViewportLayout(size: size, scale: scale)?.controlViewport
+    func measureGrid(size: CGSize, scale: CGFloat) throws -> TerminalGridSize? {
+        try measureViewport(size: size, scale: scale)?.grid
     }
 
-    func measureTmuxViewportLayout(
+    func measureViewport(
         size: CGSize,
         scale: CGFloat
     ) throws -> GhosttyTerminalViewportMeasurement? {
@@ -287,7 +287,7 @@ final class GhosttyKitRuntime {
         guard size.width > 1, size.height > 1 else { return nil }
 
         let metrics = GhosttySurfaceDisplayMetrics(size: size, scale: scale)
-        var config = makeTmuxBaseSurfaceConfig()
+        var config = makeBaseSurfaceConfig()
         config.scale_factor = metrics.contentScale
         config.width_px = metrics.pixelWidth
         config.height_px = metrics.pixelHeight

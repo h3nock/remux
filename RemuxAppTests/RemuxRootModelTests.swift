@@ -870,7 +870,7 @@ final class RemuxRootModelTests: XCTestCase {
 
     func testConnectionSetupFormDisablesTextInputDuringAction() async {
         let view = connectionSetupForm(
-            draft: TmuxConnectionDraft(),
+            draft: ConnectionDraft(),
             isActionInProgress: true,
             isClosing: false
         )
@@ -902,9 +902,9 @@ final class RemuxRootModelTests: XCTestCase {
     }
 
     func testClosingConnectionSetupFormEmptiesSecureFields() async {
-        var passwordDraft = TmuxConnectionDraft()
+        var passwordDraft = ConnectionDraft()
         passwordDraft.password = "secret"
-        var passphraseDraft = TmuxConnectionDraft()
+        var passphraseDraft = ConnectionDraft()
         passphraseDraft.authenticationKind = .privateKey
         passphraseDraft.privateKeyPassphrase = "secret"
 
@@ -914,7 +914,7 @@ final class RemuxRootModelTests: XCTestCase {
     }
 
     private func assertClosingFormEmptiesSecureField(
-        draft: TmuxConnectionDraft,
+        draft: ConnectionDraft,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
@@ -954,7 +954,7 @@ final class RemuxRootModelTests: XCTestCase {
     }
 
     private func connectionSetupForm(
-        draft: TmuxConnectionDraft,
+        draft: ConnectionDraft,
         isActionInProgress: Bool,
         isClosing: Bool
     ) -> some View {
@@ -1175,7 +1175,7 @@ final class RemuxRootModelTests: XCTestCase {
         harness.model.beginNewServer()
         let serverID = try setupDraft(from: harness.model).serverID
         let generatedKey = SSHPrivateKeyInspector.generateEd25519()
-        var draft = TmuxConnectionDraft(serverID: serverID)
+        var draft = ConnectionDraft(serverID: serverID)
         draft.host = "server.example.test"
         draft.port = "22"
         draft.username = "remux"
@@ -2199,7 +2199,7 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertEqual(identity.publicFingerprint, try key.inspect().publicFingerprint)
         XCTAssertEqual(savedCredential, .privateKey(credential))
         XCTAssertEqual(verifiedTarget.sshAuth.credential, .privateKey(credential))
-        let draft = TmuxConnectionDraft(server: verifiedTarget.server, workspace: verifiedTarget.workspace, identity: identity, credential: savedCredential)
+        let draft = ConnectionDraft(server: verifiedTarget.server, workspace: verifiedTarget.workspace, identity: identity, credential: savedCredential)
         let installTarget = try harness.model.publicKeyInstallTarget(for: draft)
         XCTAssertEqual(installTarget.privateKey, credential)
         XCTAssertEqual(installTarget.publicKeyLine, try key.inspect().publicKeyLine)
@@ -4897,9 +4897,9 @@ final class RemuxRootModelTests: XCTestCase {
         return try JSONDecoder().decode([TrustedHostIdentity].self, from: data)
     }
 
-    private func makePublicKeyInstallDraft() -> TmuxConnectionDraft {
+    private func makePublicKeyInstallDraft() -> ConnectionDraft {
         let generatedKey = SSHPrivateKeyInspector.generateEd25519()
-        var draft = TmuxConnectionDraft(
+        var draft = ConnectionDraft(
             serverID: UUID(uuidString: "1B42C2B6-BE4B-4FA6-A637-641071273214")!
         )
         draft.host = "server.example.test"
@@ -4912,7 +4912,7 @@ final class RemuxRootModelTests: XCTestCase {
     private func assertPublicKeyInstallTargetError(
         _ expected: SSHPublicKeyInstallDraftError,
         model: RemuxRootModel,
-        mutation: (inout TmuxConnectionDraft) -> Void,
+        mutation: (inout ConnectionDraft) -> Void,
         file: StaticString = #filePath,
         line: UInt = #line
     ) {
@@ -4924,7 +4924,7 @@ final class RemuxRootModelTests: XCTestCase {
         }
     }
 
-    private func setupDraft(from model: RemuxRootModel) throws -> TmuxConnectionDraft {
+    private func setupDraft(from model: RemuxRootModel) throws -> ConnectionDraft {
         guard let setup = model.connectionSetup else {
             throw RootModelSetupTestError.expectedSetup
         }
@@ -6283,7 +6283,7 @@ private actor RecordingRootTmuxControlTransport: TmuxControlTransport {
         factory.record(.prepared(id))
     }
 
-    func start(initialViewport: TmuxControlViewport?) async throws {
+    func start(initialViewport: TerminalGridSize?) async throws {
         _ = initialViewport
     }
 

@@ -764,7 +764,7 @@ final class HerdrScreenModel {
         lastViewport = (size, scale)
         let measured: GhosttyTerminalViewportMeasurement?
         do {
-            measured = try runtime.measureTmuxViewportLayout(size: size, scale: scale)
+            measured = try runtime.measureViewport(size: size, scale: scale)
         } catch {
             if let attempt { end(attempt, Self.viewportFailure, recovery: .none) }
             return
@@ -772,7 +772,7 @@ final class HerdrScreenModel {
         guard let measured, measured != measurement else { return }
         if measurement == nil { sizeKnownSince = .now }
         measurement = measured
-        popup.setViewport(cell: measured.cellMetrics, columns: measured.controlViewport.columns, rows: measured.controlViewport.rows)
+        popup.setViewport(cell: measured.cellMetrics, columns: measured.grid.columns, rows: measured.grid.rows)
         reconcileShellGeometry()
         // The panes of a frame held off screen take a new cell size there, and the frame on screen keeps its
         // picture until they have drawn at it.
@@ -2018,8 +2018,8 @@ final class HerdrScreenModel {
         let next = HerdrSurfaceGeometry(
             cellWidthPx: measurement.cellMetrics.pixelWidth,
             cellHeightPx: measurement.cellMetrics.pixelHeight,
-            cols: measurement.controlViewport.columns,
-            rows: measurement.controlViewport.rows
+            cols: measurement.grid.columns,
+            rows: measurement.grid.rows
         )
         guard next != geometry else { return }
         geometry = next
@@ -2605,7 +2605,7 @@ final class HerdrScreenModel {
             terminal: terminal,
             fence: makeRendererFence(engine, paneID, terminal),
             writeInput: nil,
-            baseConfig: runtime.makeTmuxBaseSurfaceConfig(),
+            baseConfig: runtime.makeBaseSurfaceConfig(),
             metrics: metrics,
             theme: currentTerminalSettings.theme,
             diagnosticName: "herdr pane=\(paneID)",

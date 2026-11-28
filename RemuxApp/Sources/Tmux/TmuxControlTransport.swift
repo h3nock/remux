@@ -8,7 +8,7 @@ protocol TmuxControlTransport: Sendable {
     /// Implementations must keep this idempotent; `start()` remains the point
     /// where the transport becomes usable and queued writes may flush.
     func prepare() async
-    func start(initialViewport: TmuxControlViewport?) async throws
+    func start(initialViewport: TerminalGridSize?) async throws
     func send(_ data: Data) async throws
     func close(disposition: TmuxControlTransportCloseDisposition) async
 }

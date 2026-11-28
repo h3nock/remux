@@ -64,7 +64,7 @@ final class TmuxTerminalScreenAdapterTests: XCTestCase {
         TmuxTerminalSession(
             app: runtime.appHandleForTesting,
             transport: DeterministicTmuxControlTransport(chunks: []),
-            baseSurfaceConfig: { runtime.makeTmuxBaseSurfaceConfig() },
+            baseSurfaceConfig: { runtime.makeBaseSurfaceConfig() },
             paneViewTheme: { .remuxDark },
             createPaneSurface: { _, _, _, _, _, _, _, completion in
                 completion(.failure(.surfaceCreationFailed(
@@ -580,7 +580,7 @@ final class TmuxTerminalScreenAdapterTests: XCTestCase {
         let session = TmuxTerminalSession(
             app: runtime.appHandleForTesting,
             transport: DeterministicTmuxControlTransport(chunks: []),
-            baseSurfaceConfig: { runtime.makeTmuxBaseSurfaceConfig() },
+            baseSurfaceConfig: { runtime.makeBaseSurfaceConfig() },
             paneViewTheme: { .remuxDark }
         )
         let adapter = TmuxTerminalScreenAdapter()
@@ -588,7 +588,7 @@ final class TmuxTerminalScreenAdapterTests: XCTestCase {
             session: session,
             initialViewportHandler: { _, _, _ in }
         )
-        let measurement = try XCTUnwrap(runtime.measureTmuxViewportLayout(
+        let measurement = try XCTUnwrap(runtime.measureViewport(
             size: CGSize(width: 390, height: 600), scale: UIScreen.main.scale
         ))
         session.updateViewportMeasurement(measurement)
@@ -658,7 +658,7 @@ final class TmuxTerminalScreenAdapterTests: XCTestCase {
         let session = TmuxTerminalSession(
             app: runtime.appHandleForTesting,
             transport: DeterministicTmuxControlTransport(chunks: []),
-            baseSurfaceConfig: { runtime.makeTmuxBaseSurfaceConfig() },
+            baseSurfaceConfig: { runtime.makeBaseSurfaceConfig() },
             paneViewTheme: { .remuxDark }
         )
         let written = PasteWriteRecorder()
@@ -668,7 +668,7 @@ final class TmuxTerminalScreenAdapterTests: XCTestCase {
             session: session,
             initialViewportHandler: { _, _, _ in }
         )
-        let measurement = try XCTUnwrap(runtime.measureTmuxViewportLayout(
+        let measurement = try XCTUnwrap(runtime.measureViewport(
             size: CGSize(width: 390, height: 600), scale: UIScreen.main.scale
         ))
         session.updateViewportMeasurement(measurement)
@@ -802,16 +802,16 @@ final class TmuxTerminalScreenAdapterTests: XCTestCase {
         let session = TmuxTerminalSession(
             app: runtime.appHandleForTesting,
             transport: DeterministicTmuxControlTransport(chunks: [RemuxAppDependencies.uiTestingTmuxTranscript()]),
-            baseSurfaceConfig: { runtime.makeTmuxBaseSurfaceConfig() },
+            baseSurfaceConfig: { runtime.makeBaseSurfaceConfig() },
             paneViewTheme: { .remuxDark },
             zoomOwner: TmuxZoomOwner(serverID: UUID())
         )
         let adapter = TmuxTerminalScreenAdapter()
         adapter.activate(session: session, initialViewportHandler: { _, _, _ in })
-        session.updateViewportMeasurement(try XCTUnwrap(runtime.measureTmuxViewportLayout(
+        session.updateViewportMeasurement(try XCTUnwrap(runtime.measureViewport(
             size: CGSize(width: 390, height: 600), scale: UIScreen.main.scale
         )))
-        session.connect(viewport: TmuxControlViewport(columns: 83, rows: 44, pixelWidth: 0, pixelHeight: 0))
+        session.connect(viewport: TerminalGridSize(columns: 83, rows: 44, pixelWidth: 0, pixelHeight: 0))
         for _ in 0..<100 where session.surfacesByPaneID[0] == nil {
             try await Task.sleep(for: .milliseconds(20))
         }

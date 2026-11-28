@@ -67,10 +67,10 @@ final class GhosttyKitRuntimeTests: XCTestCase {
         XCTAssertNil(fontSize)
     }
 
-    func testTmuxBaseSurfaceConfigDoesNotOverrideAppOwnedFontSize() throws {
+    func testBaseSurfaceConfigDoesNotOverrideAppOwnedFontSize() throws {
         let runtime = try GhosttyKitRuntime()
 
-        XCTAssertEqual(runtime.makeTmuxBaseSurfaceConfig().font_size, 0)
+        XCTAssertEqual(runtime.makeBaseSurfaceConfig().font_size, 0)
     }
 
     func testTerminalSurfaceReplacementLeavesOneRendererLayerAndDetachesFreedLayers() throws {
@@ -356,7 +356,7 @@ private final class NativeTerminalSurfaceFixture {
     func createSurface() throws -> CALayer {
         precondition(surface == nil)
         let scale = max(window.screen.scale, 1)
-        var config = runtime.makeTmuxBaseSurfaceConfig()
+        var config = runtime.makeBaseSurfaceConfig()
         config.font_size = surfaceFontSizeOverride
         config.platform_tag = GHOSTTY_PLATFORM_IOS
         config.platform = ghostty_platform_u(ios: ghostty_platform_ios_s(

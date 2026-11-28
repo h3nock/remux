@@ -259,8 +259,8 @@ private final class GhosttyCompositeViewportHostView: UIView {
         let previousPan = slide?.pan
         let next = GhosttyKeyboardSlide.next(after: slide, inputs: inputs)
         slide = next
-        if GhosttyRuntimeTrace.tmuxViewportEnabled {
-            GhosttyRuntimeTrace.tmuxViewport(
+        if GhosttyRuntimeTrace.viewportEnabled {
+            GhosttyRuntimeTrace.viewport(
                 "viewport.slide reason=\(reason) area=\(inputs.areaHeight) canvas=\(inputs.canvasHeight) "
                     + "surface=\(inputs.surface.map { String(UInt(bitPattern: $0.hashValue), radix: 16) } ?? "none") "
                     + "held=\(inputs.isScrolledBack) line=\(inputs.keptLine.map { "\($0)" } ?? "nil") "

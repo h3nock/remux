@@ -43,7 +43,7 @@ final class TmuxTerminalSessionExitTests: XCTestCase {
         let session = TmuxTerminalSession(
             app: runtime.appHandleForTesting,
             transport: transport,
-            baseSurfaceConfig: { runtime.makeTmuxBaseSurfaceConfig() },
+            baseSurfaceConfig: { runtime.makeBaseSurfaceConfig() },
             paneViewTheme: { .remuxDark }
         )
         session.connect(viewport: .default)
@@ -78,7 +78,7 @@ private actor ExitTestTransport: TmuxControlTransport {
         continuation = capturedContinuation!
     }
 
-    func start(initialViewport: TmuxControlViewport?) async throws {
+    func start(initialViewport: TerminalGridSize?) async throws {
         hasStarted = true
         continuation.yield(Data(greeting.utf8))
     }

@@ -16,7 +16,7 @@ struct SSHTmuxControlConfiguration: Sendable {
     let tmuxExecutable: String
     let sessionName: String
     let sessionOpening: SessionOpening
-    let initialViewport: TmuxControlViewport
+    let initialViewport: TerminalGridSize
     let traceFlowID: String?
     let sshRootKey: RemuxSSHRootKey?
 
@@ -32,7 +32,7 @@ struct SSHTmuxControlConfiguration: Sendable {
         tmuxExecutable: String = "tmux",
         sessionName: String,
         sessionOpening: SessionOpening = .attach,
-        initialViewport: TmuxControlViewport = .default,
+        initialViewport: TerminalGridSize = .default,
         traceFlowID: String? = nil,
         sshRootKey: RemuxSSHRootKey? = nil
     ) {
@@ -271,7 +271,7 @@ actor SSHTmuxControlTransport: TmuxControlTransport, TmuxControlTransportLivenes
         preparedRoot = prepared
     }
 
-    func start(initialViewport: TmuxControlViewport?) async throws {
+    func start(initialViewport: TerminalGridSize?) async throws {
         guard !isClosed else { throw SSHTmuxControlTransportError.closed }
         guard !hasStarted else { throw SSHTmuxControlTransportError.alreadyStarted }
         hasStarted = true
@@ -297,7 +297,7 @@ actor SSHTmuxControlTransport: TmuxControlTransport, TmuxControlTransportLivenes
         do {
             let claimedConnection = try await claimStartupRoot(startingWith: preparedRoot)
             let startupViewport = initialViewport ?? configuration.initialViewport
-            GhosttyRuntimeTrace.tmuxViewport(
+            GhosttyRuntimeTrace.viewport(
                 "startup.attach session=\(configuration.sessionName) viewport=\(GhosttyRuntimeTrace.viewportDescription(startupViewport)) initialProvided=\(initialViewport != nil)"
             )
             establishedConnection = try await SSHTmuxControlBootstrap.openControlSession(
@@ -510,7 +510,7 @@ actor SSHTmuxControlTransport: TmuxControlTransport, TmuxControlTransportLivenes
         )
     }
 
-    private func tmuxAttachCommand(viewport: TmuxControlViewport) -> String {
+    private func tmuxAttachCommand(viewport: TerminalGridSize) -> String {
         SSHTmuxControlCommandBuilder.controlSessionCommand(
             tmuxExecutable: configuration.tmuxExecutable,
             sessionName: configuration.sessionName,
@@ -522,9 +522,9 @@ actor SSHTmuxControlTransport: TmuxControlTransport, TmuxControlTransportLivenes
 
 private final class SSHTmuxControlViewportTraceState: @unchecked Sendable {
     private let lock = NIOLock()
-    private var viewport: TmuxControlViewport
+    private var viewport: TerminalGridSize
 
-    init(viewport: TmuxControlViewport) {
+    init(viewport: TerminalGridSize) {
         self.viewport = viewport
     }
 
@@ -541,9 +541,9 @@ private func traceControlByteChunk(
     source: String,
     viewportDescription: String
 ) {
-    guard GhosttyRuntimeTrace.tmuxViewportEnabled, !data.isEmpty else { return }
+    guard GhosttyRuntimeTrace.viewportEnabled, !data.isEmpty else { return }
 
-    GhosttyRuntimeTrace.tmuxViewport(
+    GhosttyRuntimeTrace.viewport(
         "io.chunk dir=\(direction) source=\(source) chunkBytes=\(data.count) viewport=\(viewportDescription) preview=\(GhosttyRuntimeTrace.preview(data, limit: 220))"
     )
 }
@@ -620,7 +620,7 @@ private final class SSHTmuxControlConnection: @unchecked Sendable {
 private enum SSHTmuxControlBootstrap {
     static func activateControlSession(
         using claimedConnection: RemuxSSHClaimedRoot,
-        viewport: TmuxControlViewport,
+        viewport: TerminalGridSize,
         command: String,
         controlNoResponseTimeout: TimeAmount,
         trace: RemuxTransportStartupTrace,
@@ -635,7 +635,7 @@ private enum SSHTmuxControlBootstrap {
         let router = SSHTmuxControlChannelDataRouter()
         let completionState = SSHTmuxControlChannelCompletionState()
 
-        GhosttyRuntimeTrace.tmuxViewport(
+        GhosttyRuntimeTrace.viewport(
             "startup.exec.request viewport=\(GhosttyRuntimeTrace.viewportDescription(viewport)) commandBytes=\(command.lengthOfBytes(using: .utf8)) preview=\(GhosttyRuntimeTrace.preview(Data(command.utf8), limit: 220))"
         )
 
@@ -739,7 +739,7 @@ private enum SSHTmuxControlBootstrap {
 
     static func openControlSession(
         using claimedConnection: RemuxSSHClaimedRoot,
-        viewport: TmuxControlViewport,
+        viewport: TerminalGridSize,
         command: String,
         controlNoResponseTimeout: TimeAmount,
         trace: RemuxTransportStartupTrace,

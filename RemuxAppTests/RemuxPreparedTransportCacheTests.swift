@@ -204,7 +204,7 @@ private final class CacheTransport: @unchecked Sendable, TmuxControlTransport {
 
     func prepare() async {}
 
-    func start(initialViewport: TmuxControlViewport?) async throws {
+    func start(initialViewport: TerminalGridSize?) async throws {
         _ = initialViewport
     }
 

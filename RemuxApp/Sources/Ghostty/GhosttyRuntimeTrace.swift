@@ -9,7 +9,7 @@ enum GhosttyRuntimeTrace {
     static let diagnosticsEnabled = isEnabled ||
         ProcessInfo.processInfo.environment["REMUX_TRACE_GHOSTTY_DIAGNOSTICS"] == "1"
     static let perfEnabled = ProcessInfo.processInfo.environment["REMUX_TRACE_PERF"] == "1"
-    static let tmuxViewportEnabled = ProcessInfo.processInfo.environment["REMUX_TRACE_TMUX_VIEWPORT"] == "1"
+    static let viewportEnabled = ProcessInfo.processInfo.environment["REMUX_TRACE_TMUX_VIEWPORT"] == "1"
 
     private static let latencyProbeStore = GhosttyLatencyProbeStore()
     private static let latencyMarkerAccumulator = GhosttyLatencyMarkerAccumulator()
@@ -67,12 +67,12 @@ enum GhosttyRuntimeTrace {
         NSLog("Remux latency t=%llu %@", nowNanos(), resolvedMessage)
     }
 
-    static func tmuxViewport(_ message: @autoclosure () -> String) {
-        guard tmuxViewportEnabled else { return }
+    static func viewport(_ message: @autoclosure () -> String) {
+        guard viewportEnabled else { return }
         NSLog("Remux tmuxViewport t=%llu %@", nowNanos(), message())
     }
 
-    static func viewportDescription(_ viewport: TmuxControlViewport) -> String {
+    static func viewportDescription(_ viewport: TerminalGridSize) -> String {
         "\(viewport.columns)x\(viewport.rows) px=\(viewport.pixelWidth)x\(viewport.pixelHeight)"
     }
 

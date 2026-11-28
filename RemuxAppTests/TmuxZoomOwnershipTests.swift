@@ -1056,7 +1056,7 @@ private final class ZoomTranscript {
         let session = TmuxTerminalSession(
             app: runtime.appHandleForTesting,
             transport: DeterministicTmuxControlTransport(chunks: []),
-            baseSurfaceConfig: { runtime.makeTmuxBaseSurfaceConfig() },
+            baseSurfaceConfig: { runtime.makeBaseSurfaceConfig() },
             paneViewTheme: { .remuxDark },
             zoomOwner: TmuxZoomOwner(serverID: UUID(uuidString: ownerID)!)
         )

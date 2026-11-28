@@ -89,7 +89,7 @@ final class TmuxTerminalSessionShutdownDrainTests: XCTestCase {
         let session = TmuxTerminalSession(
             app: runtime.appHandleForTesting,
             transport: DeterministicTmuxControlTransport(chunks: []),
-            baseSurfaceConfig: { runtime.makeTmuxBaseSurfaceConfig() },
+            baseSurfaceConfig: { runtime.makeBaseSurfaceConfig() },
             paneViewTheme: { .remuxDark },
             createPaneSurface: { _, _, terminal, _, _, _, _, completion in
                 creations += 1
@@ -97,7 +97,7 @@ final class TmuxTerminalSessionShutdownDrainTests: XCTestCase {
                 complete = completion
             }
         )
-        let measurement = try XCTUnwrap(runtime.measureTmuxViewportLayout(
+        let measurement = try XCTUnwrap(runtime.measureViewport(
             size: CGSize(width: 390, height: 600), scale: UIScreen.main.scale
         ))
         session.updateViewportMeasurement(measurement)
@@ -143,10 +143,10 @@ final class TmuxTerminalSessionShutdownDrainTests: XCTestCase {
         let session = TmuxTerminalSession(
             app: runtime.appHandleForTesting,
             transport: DeterministicTmuxControlTransport(chunks: []),
-            baseSurfaceConfig: { runtime.makeTmuxBaseSurfaceConfig() },
+            baseSurfaceConfig: { runtime.makeBaseSurfaceConfig() },
             paneViewTheme: { .remuxDark }
         )
-        let measurement = try XCTUnwrap(runtime.measureTmuxViewportLayout(
+        let measurement = try XCTUnwrap(runtime.measureViewport(
             size: CGSize(width: 390, height: 600), scale: UIScreen.main.scale
         ))
         session.updateViewportMeasurement(measurement)
@@ -186,7 +186,7 @@ final class TmuxTerminalSessionShutdownDrainTests: XCTestCase {
         let metrics = try XCTUnwrap(measurement.displayMetrics(columns: 83, rows: 44))
         let recovered = await withCheckedContinuation { continuation in
             surface.renderer.replaceRenderer(
-                baseConfig: runtime.makeTmuxBaseSurfaceConfig(), metrics: metrics, theme: .remuxDark
+                baseConfig: runtime.makeBaseSurfaceConfig(), metrics: metrics, theme: .remuxDark
             ) { continuation.resume(returning: $0) }
         }
         XCTAssertEqual(recovered, .replaced, "expected \(metrics), actual \(managed.controlSurface.currentSize())")
@@ -198,7 +198,7 @@ final class TmuxTerminalSessionShutdownDrainTests: XCTestCase {
         var recoveryImage: CGImage?
         let result = await withCheckedContinuation { continuation in
             surface.renderer.replaceRenderer(
-                baseConfig: runtime.makeTmuxBaseSurfaceConfig(), metrics: metrics, theme: .remuxDark
+                baseConfig: runtime.makeBaseSurfaceConfig(), metrics: metrics, theme: .remuxDark
             ) { continuation.resume(returning: $0) }
             recoveryImage = managed.rendererRecoverySnapshot
         }
@@ -307,7 +307,7 @@ final class TmuxTerminalSessionShutdownDrainTests: XCTestCase {
         XCTAssertEqual(beforeReplacement, "send-keys -H -t %0 1b")
         var results: [TerminalPaneRenderer.RendererReplacementResult] = []
         fixture.surface.replaceRenderer(
-            baseConfig: fixture.runtime.makeTmuxBaseSurfaceConfig(),
+            baseConfig: fixture.runtime.makeBaseSurfaceConfig(),
             metrics: fixture.metrics, theme: .remuxDark
         ) { results.append($0) }
         try await waitUntil { results == [.replaced] && fixture.surface.renderer.presentation == .ready }
@@ -321,7 +321,7 @@ final class TmuxTerminalSessionShutdownDrainTests: XCTestCase {
         defer { fixture.window.isHidden = true }
         var results: [TerminalPaneRenderer.RendererReplacementResult] = []
         fixture.surface.renderer.replaceRenderer(
-            baseConfig: fixture.runtime.makeTmuxBaseSurfaceConfig(),
+            baseConfig: fixture.runtime.makeBaseSurfaceConfig(),
             metrics: fixture.metrics, theme: .remuxDark
         ) { results.append($0) }
         let resized = try XCTUnwrap(fixture.measurement.displayMetrics(columns: 80, rows: 30))
@@ -347,7 +347,7 @@ final class TmuxTerminalSessionShutdownDrainTests: XCTestCase {
         fixture.surface.renderer.suppressReplacementPublicationForTesting = true
         var results: [TerminalPaneRenderer.RendererReplacementResult] = []
         fixture.surface.renderer.replaceRenderer(
-            baseConfig: fixture.runtime.makeTmuxBaseSurfaceConfig(),
+            baseConfig: fixture.runtime.makeBaseSurfaceConfig(),
             metrics: fixture.metrics, theme: .remuxDark
         ) { results.append($0) }
         try await waitUntil { fixture.surface.renderer.isAwaitingReplacementFrameForTesting }
@@ -373,7 +373,7 @@ final class TmuxTerminalSessionShutdownDrainTests: XCTestCase {
         fixture.surface.renderer.suppressReplacementPublicationForTesting = true
         var results: [TerminalPaneRenderer.RendererReplacementResult] = []
         fixture.surface.renderer.replaceRenderer(
-            baseConfig: fixture.runtime.makeTmuxBaseSurfaceConfig(),
+            baseConfig: fixture.runtime.makeBaseSurfaceConfig(),
             metrics: fixture.metrics, theme: .remuxDark
         ) { results.append($0) }
         try await waitUntil { fixture.surface.renderer.isAwaitingReplacementFrameForTesting }
@@ -403,7 +403,7 @@ final class TmuxTerminalSessionShutdownDrainTests: XCTestCase {
         fixture.surface.renderer.suppressReplacementPublicationForTesting = true
         var results: [TerminalPaneRenderer.RendererReplacementResult] = []
         fixture.surface.renderer.replaceRenderer(
-            baseConfig: fixture.runtime.makeTmuxBaseSurfaceConfig(),
+            baseConfig: fixture.runtime.makeBaseSurfaceConfig(),
             metrics: fixture.metrics, theme: .remuxDark
         ) { results.append($0) }
         try await waitUntil { fixture.surface.renderer.isAwaitingReplacementFrameForTesting }
@@ -431,7 +431,7 @@ final class TmuxTerminalSessionShutdownDrainTests: XCTestCase {
         fixture.surface.renderer.suppressReplacementPublicationForTesting = true
         var results: [TerminalPaneRenderer.RendererReplacementResult] = []
         fixture.surface.renderer.replaceRenderer(
-            baseConfig: fixture.runtime.makeTmuxBaseSurfaceConfig(),
+            baseConfig: fixture.runtime.makeBaseSurfaceConfig(),
             metrics: fixture.metrics, theme: .remuxDark
         ) { results.append($0) }
         try await waitUntil { fixture.surface.renderer.isAwaitingReplacementFrameForTesting }
@@ -646,7 +646,7 @@ final class TmuxTerminalSessionShutdownDrainTests: XCTestCase {
         let session = TmuxTerminalSession(
             app: runtime.appHandleForTesting,
             transport: DeterministicTmuxControlTransport(chunks: []),
-            baseSurfaceConfig: { runtime.makeTmuxBaseSurfaceConfig() },
+            baseSurfaceConfig: { runtime.makeBaseSurfaceConfig() },
             paneViewTheme: { theme.value },
             createPaneSurface: { app, controller, terminal, config, metrics, paneTheme, failure, completion in
                 TmuxPaneSurface.create(
@@ -659,7 +659,7 @@ final class TmuxTerminalSessionShutdownDrainTests: XCTestCase {
                 }
             }
         )
-        let measurement = try XCTUnwrap(runtime.measureTmuxViewportLayout(
+        let measurement = try XCTUnwrap(runtime.measureViewport(
             size: CGSize(width: 390, height: 600), scale: UIScreen.main.scale
         ))
         session.updateViewportMeasurement(measurement)
@@ -688,7 +688,7 @@ final class TmuxTerminalSessionShutdownDrainTests: XCTestCase {
         let session = TmuxTerminalSession(
             app: runtime.appHandleForTesting,
             transport: DeterministicTmuxControlTransport(chunks: []),
-            baseSurfaceConfig: { runtime.makeTmuxBaseSurfaceConfig() },
+            baseSurfaceConfig: { runtime.makeBaseSurfaceConfig() },
             paneViewTheme: { .remuxDark },
             createPaneSurface: { app, controller, terminal, config, metrics, paneTheme, failure, completion in
                 TmuxPaneSurface.create(
@@ -699,7 +699,7 @@ final class TmuxTerminalSessionShutdownDrainTests: XCTestCase {
                 )
             }
         )
-        let measurement = try XCTUnwrap(runtime.measureTmuxViewportLayout(
+        let measurement = try XCTUnwrap(runtime.measureViewport(
             size: CGSize(width: 390, height: 600), scale: UIScreen.main.scale
         ))
         session.updateViewportMeasurement(measurement)
@@ -765,7 +765,7 @@ final class TmuxTerminalSessionShutdownDrainTests: XCTestCase {
         TmuxTerminalSession(
             app: runtime.appHandleForTesting,
             transport: DeterministicTmuxControlTransport(chunks: []),
-            baseSurfaceConfig: { runtime.makeTmuxBaseSurfaceConfig() },
+            baseSurfaceConfig: { runtime.makeBaseSurfaceConfig() },
             paneViewTheme: { .remuxDark },
             createPaneSurface: { _, _, _, _, _, _, _, _ in
                 XCTFail("topology alone must not create a pane renderer")

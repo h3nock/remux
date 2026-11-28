@@ -202,9 +202,9 @@ enum GhosttyLongPressSelection: Equatable, Sendable {
 
 @MainActor
 protocol GhosttyTerminalActionModeling: ObservableObject {
-    func reclaimActiveTmuxViewport()
+    func reclaimActiveViewport()
 
-    func claimActiveTmuxViewportIfNeeded()
+    func claimActiveViewportIfNeeded()
 
     func refreshPaneMetadata(inTopLevel id: UUID)
 

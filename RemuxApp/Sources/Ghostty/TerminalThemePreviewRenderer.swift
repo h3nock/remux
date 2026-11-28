@@ -104,7 +104,7 @@ final class TerminalThemePreviewContent {
 
     init(request: TerminalThemePreviewRenderRequest) throws {
         let runtime = try GhosttyKitRuntime(terminalSettings: request.settings)
-        guard let viewport = try runtime.measureTmuxViewport(
+        guard let viewport = try runtime.measureGrid(
             size: request.pointSize,
             scale: request.scale
         ) else { throw CreationError.invalidGrid }
@@ -149,7 +149,7 @@ final class TerminalThemePreviewContent {
         let view = GhosttyKitSurfaceView(frame: CGRect(origin: .zero, size: request.pointSize))
         view.contentScaleFactor = request.scale
         view.applyTerminalTheme(request.settings.theme)
-        var surfaceConfig = runtime.makeTmuxBaseSurfaceConfig()
+        var surfaceConfig = runtime.makeBaseSurfaceConfig()
         surfaceConfig.platform_tag = GHOSTTY_PLATFORM_IOS
         surfaceConfig.platform = ghostty_platform_u(ios: ghostty_platform_ios_s(
             uiview: Unmanaged.passUnretained(view).toOpaque()

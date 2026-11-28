@@ -216,8 +216,8 @@ final class HerdrTerminalScreenAdapter: ObservableObject {
             popup: model.popup.popup.map { popup in
                 let displayed = model.popup.surface?.terminalID == popup.terminalID ? model.popup.displayed : nil
                 let colors = model.terminalColors
-                let columns = model.measurement?.controlViewport.columns ?? layout.columns
-                let rows = model.measurement?.controlViewport.rows ?? layout.rows
+                let columns = model.measurement?.grid.columns ?? layout.columns
+                let rows = model.measurement?.grid.rows ?? layout.rows
                 return GhosttyTerminalViewportPresentationProjection.Popup(
                     id: surfaceID(forPopup: popup.terminalID),
                     title: popup.title,
@@ -566,9 +566,9 @@ extension HerdrTerminalScreenAdapter: GhosttyTerminalScreenModeling {
 
     // MARK: Topology actions
 
-    func reclaimActiveTmuxViewport() {}
+    func reclaimActiveViewport() {}
 
-    func claimActiveTmuxViewportIfNeeded() {}
+    func claimActiveViewportIfNeeded() {}
 
     /// The pane sheet is opening over the tab: a zoomed tab's map may lack places Herdr can report.
     func refreshPaneMetadata(inTopLevel id: UUID) {

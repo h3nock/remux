@@ -128,7 +128,7 @@ final class TmuxTerminalSession: ObservableObject {
 
     // MARK: Connection
 
-    func connect(viewport: TmuxControlViewport?) {
+    func connect(viewport: TerminalGridSize?) {
         guard !isShutDown, !didStartLink, let viewport else { return }
         didStartLink = true
         linkIsActive = true

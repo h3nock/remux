@@ -19,7 +19,7 @@ final class GhosttyKitControlSurfaceTests: XCTestCase {
         )
 
         XCTAssertEqual(
-            TmuxControlViewport(
+            TerminalGridSize(
                 ghosttySurfaceSize: ghostty_surface_size_s(
                     columns: 41,
                     rows: 28,
@@ -29,7 +29,7 @@ final class GhosttyKitControlSurfaceTests: XCTestCase {
                     cell_height_px: 68
                 )
             ),
-            TmuxControlViewport(
+            TerminalGridSize(
                 columns: 41,
                 rows: 28,
                 pixelWidth: 1170,
@@ -37,7 +37,7 @@ final class GhosttyKitControlSurfaceTests: XCTestCase {
             )
         )
         XCTAssertNil(
-            TmuxControlViewport(
+            TerminalGridSize(
                 ghosttySurfaceSize: ghostty_surface_size_s(
                     columns: 0,
                     rows: 28,
@@ -49,7 +49,7 @@ final class GhosttyKitControlSurfaceTests: XCTestCase {
             )
         )
         XCTAssertNil(
-            TmuxControlViewport(
+            TerminalGridSize(
                 ghosttySurfaceSize: ghostty_surface_size_s(
                     columns: 41,
                     rows: 0,

@@ -478,16 +478,16 @@ final class RemuxRootModel: ObservableObject {
             case saveFailed
         }
 
-        var draft: TmuxConnectionDraft
-        var validation: TmuxConnectionDraftValidation
+        var draft: ConnectionDraft
+        var validation: ConnectionDraftValidation
         var submissionIssue: SubmissionIssue?
         let mode: SetupMode
         /// The draft as the setup began.
-        let initialDraft: TmuxConnectionDraft
+        let initialDraft: ConnectionDraft
 
         init(
-            draft: TmuxConnectionDraft,
-            validation: TmuxConnectionDraftValidation = .empty,
+            draft: ConnectionDraft,
+            validation: ConnectionDraftValidation = .empty,
             submissionIssue: SubmissionIssue? = nil,
             mode: SetupMode
         ) {
@@ -694,7 +694,7 @@ final class RemuxRootModel: ObservableObject {
         editServerTrustSnapshot = nil
         cancelLibrarySSHPrewarm()
         connectionSetup = ConnectionSetupState(
-            draft: TmuxConnectionDraft(),
+            draft: ConnectionDraft(),
             mode: .newServer
         )
     }
@@ -714,7 +714,7 @@ final class RemuxRootModel: ObservableObject {
             sessionName: backend.defaultSessionName
         )
         connectionSetup = ConnectionSetupState(
-            draft: TmuxConnectionDraft(server: server, workspace: workspace),
+            draft: ConnectionDraft(server: server, workspace: workspace),
             mode: .newWorkspace(serverID)
         )
         return true
@@ -785,7 +785,7 @@ final class RemuxRootModel: ObservableObject {
         }
         cancelLibrarySSHPrewarm()
         connectionSetup = ConnectionSetupState(
-            draft: TmuxConnectionDraft(
+            draft: ConnectionDraft(
                 server: server,
                 workspace: workspace,
                 identity: identity,
@@ -808,12 +808,12 @@ final class RemuxRootModel: ObservableObject {
         editServerTrustSnapshot = nil
         cancelLibrarySSHPrewarm()
         connectionSetup = ConnectionSetupState(
-            draft: TmuxConnectionDraft(server: server, workspace: workspace),
+            draft: ConnectionDraft(server: server, workspace: workspace),
             mode: .editWorkspace(serverID, workspaceID)
         )
     }
 
-    func updateDraft(_ mutation: (inout TmuxConnectionDraft) -> Void) {
+    func updateDraft(_ mutation: (inout ConnectionDraft) -> Void) {
         guard activeSetupAction == nil else { return }
         guard var setup = connectionSetup else { return }
         mutation(&setup.draft)
@@ -861,7 +861,7 @@ final class RemuxRootModel: ObservableObject {
     }
 
     func publicKeyInstallTarget(
-        for draft: TmuxConnectionDraft
+        for draft: ConnectionDraft
     ) throws -> SSHPublicKeyInstallTarget {
         let host = draft.host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !host.isEmpty else {
@@ -890,7 +890,7 @@ final class RemuxRootModel: ObservableObject {
     }
 
     func preflightPublicKeyInstallation(
-        _ draft: TmuxConnectionDraft,
+        _ draft: ConnectionDraft,
         setupSessionID: UUID?
     ) async throws -> SSHPublicKeyPreflightOutcome {
         try requireSetupInstallerAccess(setupSessionID)
@@ -900,7 +900,7 @@ final class RemuxRootModel: ObservableObject {
     }
 
     func appendPublicKey(
-        _ draft: TmuxConnectionDraft,
+        _ draft: ConnectionDraft,
         password: String,
         setupSessionID: UUID?
     ) async throws {
@@ -912,7 +912,7 @@ final class RemuxRootModel: ObservableObject {
     }
 
     func verifyPublicKeyInstallation(
-        _ draft: TmuxConnectionDraft,
+        _ draft: ConnectionDraft,
         setupSessionID: UUID?
     ) async throws {
         try requireSetupInstallerAccess(setupSessionID)
@@ -1014,7 +1014,7 @@ final class RemuxRootModel: ObservableObject {
         _ setup: ConnectionSetupState,
         action: SetupAction
     ) async -> SavedServer.ID? {
-        switch TmuxConnectionDraftValidator.validateServer(
+        switch ConnectionDraftValidator.validateServer(
             setup.draft,
             existingServerID: nil
         ) {
@@ -1137,7 +1137,7 @@ final class RemuxRootModel: ObservableObject {
         action: SetupAction
     ) async {
         guard isCurrentSetupAction(action) else { return }
-        switch TmuxConnectionDraftValidator.validateServer(
+        switch ConnectionDraftValidator.validateServer(
             setup.draft,
             existingServerID: serverID
         ) {
@@ -1356,7 +1356,7 @@ final class RemuxRootModel: ObservableObject {
         action: SetupAction
     ) async {
         guard isCurrentSetupAction(action) else { return }
-        switch TmuxConnectionDraftValidator.validateWorkspace(
+        switch ConnectionDraftValidator.validateWorkspace(
             setup.draft,
             serverID: serverID,
             existingWorkspaceID: nil
@@ -1400,7 +1400,7 @@ final class RemuxRootModel: ObservableObject {
         action: SetupAction
     ) async {
         guard isCurrentSetupAction(action) else { return }
-        switch TmuxConnectionDraftValidator.validateWorkspace(
+        switch ConnectionDraftValidator.validateWorkspace(
             setup.draft,
             serverID: serverID,
             existingWorkspaceID: workspaceID
@@ -1432,7 +1432,7 @@ final class RemuxRootModel: ObservableObject {
     }
 
     private func setupWithValidation(
-        _ validation: TmuxConnectionDraftValidation,
+        _ validation: ConnectionDraftValidation,
         from setup: ConnectionSetupState
     ) -> ConnectionSetupState {
         var updated = setup
@@ -1981,7 +1981,7 @@ final class RemuxRootModel: ObservableObject {
               ),
               case .tmux(let model)? = terminalRuntimes[TerminalRuntimeAttemptKey(session: session)]
         else { return }
-        model.terminalScreenAdapter.reclaimActiveTmuxViewport()
+        model.terminalScreenAdapter.reclaimActiveViewport()
     }
 
     private func claimActiveTmuxViewportIfSelectedAndActive(
@@ -1992,7 +1992,7 @@ final class RemuxRootModel: ObservableObject {
               connectionSetup == nil,
               state == .terminal(session.id)
         else { return }
-        model.terminalScreenAdapter.claimActiveTmuxViewportIfNeeded()
+        model.terminalScreenAdapter.claimActiveViewportIfNeeded()
     }
 
     func disconnectActiveSession(_ id: SavedWorkspace.ID) {
@@ -2194,7 +2194,7 @@ final class RemuxRootModel: ObservableObject {
     }
 
     private func resolvedSSHAuth(
-        from draft: ValidatedTmuxServerDraft,
+        from draft: ValidatedServerDraft,
         identityCredential: SSHIdentityCredentialPair
     ) throws -> ResolvedSSHAuth {
         switch identityCredential.credential {
@@ -2254,7 +2254,7 @@ final class RemuxRootModel: ObservableObject {
     }
 
     private func makeIdentityCredentialPair(
-        from draft: ValidatedTmuxServerDraft
+        from draft: ValidatedServerDraft
     ) throws -> SSHIdentityCredentialPair {
         switch draft.credential {
         case .password(let password):
@@ -2292,7 +2292,7 @@ final class RemuxRootModel: ObservableObject {
     }
 
     private func makeUpdatedIdentityCredentialPair(
-        from draft: ValidatedTmuxServerDraft,
+        from draft: ValidatedServerDraft,
         existingIdentity: SSHIdentity
     ) throws -> SSHIdentityCredentialPair {
         switch draft.credential {
@@ -2333,8 +2333,8 @@ final class RemuxRootModel: ObservableObject {
         }
     }
 
-    private func privateKeyValidation(from error: Error) -> TmuxConnectionDraftValidation {
-        var validation = TmuxConnectionDraftValidation.empty
+    private func privateKeyValidation(from error: Error) -> ConnectionDraftValidation {
+        var validation = ConnectionDraftValidation.empty
         if let error = error as? SSHPrivateKeyInspectionError {
             validation.privateKey = error.localizedDescription
         } else {

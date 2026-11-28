@@ -597,11 +597,11 @@ extension TmuxTerminalScreenAdapter: GhosttyTerminalScreenModeling {
 
     // MARK: tmux topology actions
 
-    func reclaimActiveTmuxViewport() {
+    func reclaimActiveViewport() {
         controller?.reclaimActiveViewport()
     }
 
-    func claimActiveTmuxViewportIfNeeded() {
+    func claimActiveViewportIfNeeded() {
         controller?.claimActiveViewportIfNeeded()
     }
 

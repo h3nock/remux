@@ -364,7 +364,7 @@ enum RemuxSSHConfigurationError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .invalidPort:
-            TmuxConnectionDraftValidator.portRangeMessage
+            ConnectionDraftValidator.portRangeMessage
         }
     }
 }
@@ -1788,7 +1788,7 @@ enum RemuxSSHHostAddress {
             || (first == 192 && second == 168)
             || (first == 100 && (64...127).contains(second))
         // The bootstrap turns an out-of-range port down first; SocketAddress would trap on one.
-        guard isInRange, TmuxConnectionDraftValidator.validPorts.contains(port) else { return nil }
+        guard isInRange, ConnectionDraftValidator.validPorts.contains(port) else { return nil }
         return try? SocketAddress(ipAddress: host, port: port)
     }
 }
@@ -1806,7 +1806,7 @@ enum RemuxSSHRootBootstrap {
         var rootChannel: Channel?
 
         do {
-            guard TmuxConnectionDraftValidator.validPorts.contains(configuration.port) else {
+            guard ConnectionDraftValidator.validPorts.contains(configuration.port) else {
                 throw RemuxSSHConfigurationError.invalidPort(configuration.port)
             }
             // Before any network work: a key that can't be used is reported as itself, not as a connection that

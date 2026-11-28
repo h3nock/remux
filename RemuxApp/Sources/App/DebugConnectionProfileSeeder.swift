@@ -2,7 +2,7 @@ import Foundation
 
 #if DEBUG || REMUX_LIVE_UI_TESTING
 enum DebugConnectionProfileSeederError: LocalizedError, Sendable {
-    case invalidEnvironment(TmuxConnectionDraftValidation)
+    case invalidEnvironment(ConnectionDraftValidation)
 
     var errorDescription: String? {
         switch self {
@@ -87,7 +87,7 @@ enum DebugConnectionProfileSeeder {
             )
         } ?? CredentialsFile(password: environment[Key.password])
         let existingProfile = try await profileRepository.loadProfile()
-        let draft = TmuxConnectionDraft(
+        let draft = ConnectionDraft(
             displayName: environment[Key.displayName] ?? "Example Server",
             host: environment[Key.host] ?? "",
             port: environment[Key.port] ?? "22",
@@ -100,7 +100,7 @@ enum DebugConnectionProfileSeeder {
             herdrExecutablePath: environment[Key.herdrExecutablePath]
         )
 
-        switch TmuxConnectionDraftValidator.validate(
+        switch ConnectionDraftValidator.validate(
             draft,
             existingServerID: existingProfile?.0.id,
             existingWorkspaceID: existingProfile?.1.id
@@ -154,7 +154,7 @@ enum DebugConnectionProfileSeeder {
     }
 }
 
-private extension TmuxConnectionDraft {
+private extension ConnectionDraft {
     init(
         displayName: String,
         host: String,

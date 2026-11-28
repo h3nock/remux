@@ -53,13 +53,13 @@ final class SSHPrivateKeyInspectorTests: XCTestCase {
 
     func testEnclaveDraftSurvivesValidationAndEditingWithoutPEM() throws {
         let (key, _) = enclaveFixture()
-        var draft = TmuxConnectionDraft()
+        var draft = ConnectionDraft()
         draft.host = "server.example.test"
         draft.username = "test"
         draft.displayName = "Test"
         draft.authenticationKind = .privateKey
         draft.secureEnclaveKey = key
-        guard case .valid(let submission) = TmuxConnectionDraftValidator.validateServer(draft, existingServerID: nil) else {
+        guard case .valid(let submission) = ConnectionDraftValidator.validateServer(draft, existingServerID: nil) else {
             return XCTFail("Expected a valid Secure Enclave credential without PEM")
         }
         let credential = SSHPrivateKeyCredential(privateKeyPEM: "", secureEnclaveKey: key)
@@ -67,7 +67,7 @@ final class SSHPrivateKeyInspectorTests: XCTestCase {
         let identity = SSHIdentity(name: "Test", authenticationKind: .privateKey)
         let server = SavedServer(displayName: "Test", host: draft.host, username: draft.username, identityID: identity.id)
         let workspace = SavedWorkspace(serverID: server.id, sessionName: "test")
-        let edited = TmuxConnectionDraft(server: server, workspace: workspace, identity: identity, credential: .privateKey(credential))
+        let edited = ConnectionDraft(server: server, workspace: workspace, identity: identity, credential: .privateKey(credential))
         XCTAssertEqual(edited.secureEnclaveKey, key)
         XCTAssertTrue(edited.privateKeyPEM.isEmpty)
     }

@@ -47,7 +47,7 @@ final class TmuxScreenModel: ObservableObject {
     private var transportFailureObservation: AnyCancellable?
     private var presentationObservation: AnyCancellable?
     private var stopped = false
-    private var initialViewport: TmuxControlViewport?
+    private var initialViewport: TerminalGridSize?
     private var lastSubmittedClientSize: TmuxSessionController.ClientSize?
     private var lastViewportPointSize: CGSize?
     private var lastViewportScale: CGFloat?
@@ -88,7 +88,7 @@ final class TmuxScreenModel: ObservableObject {
             app: runtime.appHandle,
             transport: transport,
             baseSurfaceConfig: { [runtime] in
-                runtime.makeTmuxBaseSurfaceConfig()
+                runtime.makeBaseSurfaceConfig()
             },
             paneViewTheme: { [weak self, target] in
                 self?.currentTerminalSettings.theme ?? target.terminalSettings.theme
@@ -110,7 +110,7 @@ final class TmuxScreenModel: ObservableObject {
         )
 
         if let size = initialClientSize {
-            initialViewport = TmuxControlViewport(clientSize: size)
+            initialViewport = TerminalGridSize(clientSize: size)
         }
 
         stateObservation = session.$state
@@ -156,7 +156,7 @@ final class TmuxScreenModel: ObservableObject {
         return { try await controller.paneCurrentDirectory(for: paneID) }
     }
 
-    private func connect(viewport: TmuxControlViewport) {
+    private func connect(viewport: TerminalGridSize) {
         initialViewport = viewport
         let initialSize = TmuxSessionController.ClientSize(
             cols: UInt32(viewport.columns),
@@ -178,7 +178,7 @@ final class TmuxScreenModel: ObservableObject {
         lastViewportScale = scale
 
         do {
-            guard let measurement = try runtime.measureTmuxViewportLayout(
+            guard let measurement = try runtime.measureViewport(
                 size: size,
                 scale: scale
             ) else {
@@ -186,12 +186,12 @@ final class TmuxScreenModel: ObservableObject {
             }
             session?.updateViewportMeasurement(measurement)
             if initialViewport == nil {
-                connect(viewport: measurement.controlViewport)
+                connect(viewport: measurement.grid)
             } else {
                 _ = submitClientSizeIfChanged(
                     TmuxSessionController.ClientSize(
-                        cols: UInt32(measurement.controlViewport.columns),
-                        rows: UInt32(measurement.controlViewport.rows)
+                        cols: UInt32(measurement.grid.columns),
+                        rows: UInt32(measurement.grid.rows)
                     ),
                     claimActiveViewport: claimActiveViewport
                 )

@@ -71,7 +71,7 @@ final class SSHPublicKeyInstallCoordinatorTests: XCTestCase {
 
     func testCancelledAppendIgnoresLateHostKeyFailure() async {
         let gate = AsyncGate()
-        let draft = TmuxConnectionDraft()
+        let draft = ConnectionDraft()
         let challenge = hostKeyChallenge(serverID: draft.serverID)
         let coordinator = makeCoordinator(
             draft: draft,
@@ -223,7 +223,7 @@ final class SSHPublicKeyInstallCoordinatorTests: XCTestCase {
     }
 
     func testRejectingAppendHostKeyClearsPasswordAndDoesNotRetry() async {
-        let draft = TmuxConnectionDraft()
+        let draft = ConnectionDraft()
         let challenge = hostKeyChallenge(serverID: draft.serverID)
         var appendCount = 0
         var verificationCount = 0
@@ -254,7 +254,7 @@ final class SSHPublicKeyInstallCoordinatorTests: XCTestCase {
     }
 
     func testTrustingPreflightHostKeyRetriesPreflightOnly() async {
-        let draft = TmuxConnectionDraft()
+        let draft = ConnectionDraft()
         let challenge = hostKeyChallenge(serverID: draft.serverID)
         var preflightCount = 0
         var appendCount = 0
@@ -291,7 +291,7 @@ final class SSHPublicKeyInstallCoordinatorTests: XCTestCase {
     }
 
     func testTrustingAppendHostKeyRetriesAppendThenVerifies() async {
-        let draft = TmuxConnectionDraft()
+        let draft = ConnectionDraft()
         let challenge = hostKeyChallenge(serverID: draft.serverID)
         var appendCount = 0
         var verificationCount = 0
@@ -332,7 +332,7 @@ final class SSHPublicKeyInstallCoordinatorTests: XCTestCase {
     }
 
     func testTrustingVerifyHostKeyRetriesVerifyOnly() async {
-        let draft = TmuxConnectionDraft()
+        let draft = ConnectionDraft()
         let challenge = hostKeyChallenge(serverID: draft.serverID)
         var appendCount = 0
         var verificationCount = 0
@@ -369,8 +369,8 @@ final class SSHPublicKeyInstallCoordinatorTests: XCTestCase {
 
     func testInstallSucceedsOnlyAfterFreshVerification() async {
         let gate = AsyncGate()
-        let draft = TmuxConnectionDraft()
-        var appendedDraft: TmuxConnectionDraft?
+        let draft = ConnectionDraft()
+        var appendedDraft: ConnectionDraft?
         var appendedPassword: String?
         let coordinator = makeCoordinator(
             draft: draft,
@@ -404,16 +404,16 @@ final class SSHPublicKeyInstallCoordinatorTests: XCTestCase {
     }
 
     private func makeCoordinator(
-        draft: TmuxConnectionDraft = TmuxConnectionDraft(),
+        draft: ConnectionDraft = ConnectionDraft(),
         preflight: @escaping @MainActor (
-            TmuxConnectionDraft
+            ConnectionDraft
         ) async throws -> SSHPublicKeyPreflightOutcome = { _ in .passwordRequired },
         append: @escaping @MainActor (
-            TmuxConnectionDraft,
+            ConnectionDraft,
             String
         ) async throws -> Void = { _, _ in },
         verify: @escaping @MainActor (
-            TmuxConnectionDraft
+            ConnectionDraft
         ) async throws -> Void = { _ in },
         trust: @escaping @MainActor (
             SSHHostKeyTrustChallenge

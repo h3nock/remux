@@ -45,7 +45,7 @@ struct GhosttyTerminalCellDisplayMetrics: Equatable, Sendable {
 }
 
 struct GhosttyTerminalViewportMeasurement: Equatable, Sendable {
-    let controlViewport: TmuxControlViewport
+    let grid: TerminalGridSize
     let displayMetrics: GhosttySurfaceDisplayMetrics
     let cellMetrics: GhosttyTerminalCellDisplayMetrics
 
@@ -53,11 +53,11 @@ struct GhosttyTerminalViewportMeasurement: Equatable, Sendable {
         measuredSize: ghostty_surface_size_s,
         displayMetrics: GhosttySurfaceDisplayMetrics
     ) {
-        guard let controlViewport = TmuxControlViewport(ghosttySurfaceSize: measuredSize),
+        guard let grid = TerminalGridSize(ghosttySurfaceSize: measuredSize),
               measuredSize.cell_width_px > 0,
               measuredSize.cell_height_px > 0
         else { return nil }
-        self.controlViewport = controlViewport
+        self.grid = grid
         self.displayMetrics = displayMetrics
         cellMetrics = GhosttyTerminalCellDisplayMetrics(
             pixelWidth: measuredSize.cell_width_px,
@@ -235,7 +235,7 @@ enum GhosttyLocalLinkSelectionOutcome: Equatable {
     case unavailable
 }
 
-extension TmuxControlViewport {
+extension TerminalGridSize {
     init?(ghosttySurfaceSize size: ghostty_surface_size_s) {
         guard size.columns > 0, size.rows > 0 else { return nil }
         self.init(

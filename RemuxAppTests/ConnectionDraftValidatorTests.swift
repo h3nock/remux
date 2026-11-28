@@ -1,17 +1,17 @@
 import XCTest
 @testable import Remux
 
-final class TmuxConnectionDraftValidatorTests: XCTestCase {
+final class ConnectionDraftValidatorTests: XCTestCase {
     func testNewDraftKeepsServerIDAcrossValidation() {
         var draft = validServerDraft()
         let expectedID = draft.serverID
 
-        let first = TmuxConnectionDraftValidator.validateServer(
+        let first = ConnectionDraftValidator.validateServer(
             draft,
             existingServerID: nil
         )
         draft.displayName = "Renamed"
-        let second = TmuxConnectionDraftValidator.validateServer(
+        let second = ConnectionDraftValidator.validateServer(
             draft,
             existingServerID: nil
         )
@@ -35,7 +35,7 @@ final class TmuxConnectionDraftValidatorTests: XCTestCase {
             identityID: UUID(),
             herdrExecutablePath: "/opt/herdr/bin/herdr"
         )
-        let unchanged = TmuxConnectionDraft(
+        let unchanged = ConnectionDraft(
             server: server,
             workspace: SavedWorkspace(serverID: server.id, backend: .tmux, sessionName: "main")
         )
@@ -64,9 +64,9 @@ final class TmuxConnectionDraftValidatorTests: XCTestCase {
         XCTAssertTrue(edited.checksSameExecutable(as: server, for: .herdr))
 
         for change in [
-            { (draft: inout TmuxConnectionDraft) in draft.host = "other.local" },
-            { (draft: inout TmuxConnectionDraft) in draft.port = "22" },
-            { (draft: inout TmuxConnectionDraft) in draft.username = "you" },
+            { (draft: inout ConnectionDraft) in draft.host = "other.local" },
+            { (draft: inout ConnectionDraft) in draft.port = "22" },
+            { (draft: inout ConnectionDraft) in draft.username = "you" },
         ] {
             edited = unchanged
             change(&edited)
@@ -81,25 +81,25 @@ final class TmuxConnectionDraftValidatorTests: XCTestCase {
     }
 
     func testTmuxExecutablePathProblem() {
-        XCTAssertNil(TmuxConnectionDraftValidator.executablePathProblem(""))
-        XCTAssertNil(TmuxConnectionDraftValidator.executablePathProblem("   "))
-        XCTAssertNil(TmuxConnectionDraftValidator.executablePathProblem(" /opt/homebrew/bin/tmux "))
+        XCTAssertNil(ConnectionDraftValidator.executablePathProblem(""))
+        XCTAssertNil(ConnectionDraftValidator.executablePathProblem("   "))
+        XCTAssertNil(ConnectionDraftValidator.executablePathProblem(" /opt/homebrew/bin/tmux "))
         XCTAssertEqual(
-            TmuxConnectionDraftValidator.executablePathProblem("tmux"),
+            ConnectionDraftValidator.executablePathProblem("tmux"),
             "Enter an absolute path beginning with /."
         )
         XCTAssertEqual(
-            TmuxConnectionDraftValidator.executablePathProblem("~/bin/tmux"),
+            ConnectionDraftValidator.executablePathProblem("~/bin/tmux"),
             "Enter an absolute path beginning with /."
         )
         XCTAssertEqual(
-            TmuxConnectionDraftValidator.executablePathProblem("/usr/bin/\ntmux"),
+            ConnectionDraftValidator.executablePathProblem("/usr/bin/\ntmux"),
             "Executable path contains invalid characters."
         )
 
         var draft = validServerDraft()
         draft.tmuxExecutablePath = "~/bin/tmux"
-        guard case .invalid(let validation) = TmuxConnectionDraftValidator.validateServer(
+        guard case .invalid(let validation) = ConnectionDraftValidator.validateServer(
             draft,
             existingServerID: nil
         ) else {
@@ -111,23 +111,23 @@ final class TmuxConnectionDraftValidatorTests: XCTestCase {
     /// Herdr's own rule (`session::validate_name`), with its rejected cases from `invalid_names_are_rejected`.
     func testHerdrSessionNameProblem() {
         for name in ["default", "work.2_x-Y", String(repeating: "a", count: 64)] {
-            XCTAssertNil(TmuxConnectionDraftValidator.herdrSessionNameProblem(name), name)
+            XCTAssertNil(ConnectionDraftValidator.herdrSessionNameProblem(name), name)
         }
-        XCTAssertEqual(TmuxConnectionDraftValidator.herdrSessionNameProblem(""), "Herdr session name is required.")
+        XCTAssertEqual(ConnectionDraftValidator.herdrSessionNameProblem(""), "Herdr session name is required.")
         XCTAssertEqual(
-            TmuxConnectionDraftValidator.herdrSessionNameProblem(String(repeating: "a", count: 65)),
+            ConnectionDraftValidator.herdrSessionNameProblem(String(repeating: "a", count: 65)),
             "Use 64 characters or fewer."
         )
         for name in [".", ".."] {
             XCTAssertEqual(
-                TmuxConnectionDraftValidator.herdrSessionNameProblem(name),
+                ConnectionDraftValidator.herdrSessionNameProblem(name),
                 "A Herdr session can't be named . or ..",
                 name
             )
         }
         for name in ["../prod", "work session", "café", "a/b"] {
             XCTAssertEqual(
-                TmuxConnectionDraftValidator.herdrSessionNameProblem(name),
+                ConnectionDraftValidator.herdrSessionNameProblem(name),
                 "Use only letters, numbers, dots, underscores and hyphens.",
                 name
             )
@@ -139,7 +139,7 @@ final class TmuxConnectionDraftValidatorTests: XCTestCase {
         let serverID = UUID()
         var draft = validServerDraft()
         draft.sessionName = "work session"
-        guard case .valid = TmuxConnectionDraftValidator.validateWorkspace(
+        guard case .valid = ConnectionDraftValidator.validateWorkspace(
             draft,
             serverID: serverID,
             existingWorkspaceID: nil
@@ -148,7 +148,7 @@ final class TmuxConnectionDraftValidatorTests: XCTestCase {
         }
 
         draft.backend = .herdr
-        guard case .invalid(let validation) = TmuxConnectionDraftValidator.validateWorkspace(
+        guard case .invalid(let validation) = ConnectionDraftValidator.validateWorkspace(
             draft,
             serverID: serverID,
             existingWorkspaceID: nil
@@ -158,7 +158,7 @@ final class TmuxConnectionDraftValidatorTests: XCTestCase {
         XCTAssertEqual(validation.sessionName, "Use only letters, numbers, dots, underscores and hyphens.")
 
         draft.sessionName = "default"
-        guard case .valid(let submission) = TmuxConnectionDraftValidator.validateWorkspace(
+        guard case .valid(let submission) = ConnectionDraftValidator.validateWorkspace(
             draft,
             serverID: serverID,
             existingWorkspaceID: nil
@@ -173,7 +173,7 @@ final class TmuxConnectionDraftValidatorTests: XCTestCase {
     func testATmuxSessionIsSavedByTheNameTmuxKeeps() {
         var draft = validServerDraft()
         draft.sessionName = "work.api:2"
-        guard case .valid(let submission) = TmuxConnectionDraftValidator.validateWorkspace(
+        guard case .valid(let submission) = ConnectionDraftValidator.validateWorkspace(
             draft,
             serverID: UUID(),
             existingWorkspaceID: nil
@@ -184,7 +184,7 @@ final class TmuxConnectionDraftValidatorTests: XCTestCase {
 
         draft.backend = .herdr
         draft.sessionName = "work.2"
-        guard case .valid(let herdr) = TmuxConnectionDraftValidator.validateWorkspace(
+        guard case .valid(let herdr) = ConnectionDraftValidator.validateWorkspace(
             draft,
             serverID: UUID(),
             existingWorkspaceID: nil
@@ -198,7 +198,7 @@ final class TmuxConnectionDraftValidatorTests: XCTestCase {
     func testHerdrExecutablePathIsCheckedAndTrimmed() {
         var draft = validServerDraft()
         draft.herdrExecutablePath = "~/.cargo/bin/herdr"
-        guard case .invalid(let validation) = TmuxConnectionDraftValidator.validateServer(
+        guard case .invalid(let validation) = ConnectionDraftValidator.validateServer(
             draft,
             existingServerID: nil
         ) else {
@@ -207,13 +207,13 @@ final class TmuxConnectionDraftValidatorTests: XCTestCase {
         XCTAssertEqual(validation.herdrExecutablePath, "Enter an absolute path beginning with /.")
 
         draft.herdrExecutablePath = "  /home/demo/.cargo/bin/herdr  "
-        guard case .valid(let server) = TmuxConnectionDraftValidator.validateServer(draft, existingServerID: nil) else {
+        guard case .valid(let server) = ConnectionDraftValidator.validateServer(draft, existingServerID: nil) else {
             return XCTFail("an absolute Herdr path should be valid")
         }
         XCTAssertEqual(server.herdrExecutablePath, "/home/demo/.cargo/bin/herdr")
 
         draft.herdrExecutablePath = "   "
-        guard case .valid(let automatic) = TmuxConnectionDraftValidator.validateServer(draft, existingServerID: nil) else {
+        guard case .valid(let automatic) = ConnectionDraftValidator.validateServer(draft, existingServerID: nil) else {
             return XCTFail("an empty Herdr path should be valid")
         }
         XCTAssertNil(automatic.herdrExecutablePath)
@@ -228,13 +228,13 @@ final class TmuxConnectionDraftValidatorTests: XCTestCase {
         )
         let workspace = SavedWorkspace(serverID: server.id, sessionName: "main")
 
-        let draft = TmuxConnectionDraft(server: server, workspace: workspace)
+        let draft = ConnectionDraft(server: server, workspace: workspace)
 
         XCTAssertEqual(draft.serverID, server.id)
     }
 
     func testValidDraftProducesServerDraftWorkspaceAndPassword() {
-        var draft = TmuxConnectionDraft()
+        var draft = ConnectionDraft()
         draft.displayName = "Example Server"
         draft.host = "server.example.com"
         draft.port = "22"
@@ -243,7 +243,7 @@ final class TmuxConnectionDraftValidatorTests: XCTestCase {
         draft.tmuxExecutablePath = "  /home/demo/.local/share/mise/shims/tmux  "
         draft.sessionName = "base"
 
-        let result = TmuxConnectionDraftValidator.validate(
+        let result = ConnectionDraftValidator.validate(
             draft,
             existingServerID: nil,
             existingWorkspaceID: nil
@@ -274,7 +274,7 @@ final class TmuxConnectionDraftValidatorTests: XCTestCase {
     func testValidDraftReusesExistingIDs() throws {
         let serverID = UUID()
         let workspaceID = UUID()
-        var draft = TmuxConnectionDraft()
+        var draft = ConnectionDraft()
         draft.displayName = "Build Host"
         draft.host = "build.example.test"
         draft.port = "2222"
@@ -282,7 +282,7 @@ final class TmuxConnectionDraftValidatorTests: XCTestCase {
         draft.password = "demo-password"
         draft.sessionName = "work"
 
-        let result = TmuxConnectionDraftValidator.validate(
+        let result = ConnectionDraftValidator.validate(
             draft,
             existingServerID: serverID,
             existingWorkspaceID: workspaceID
@@ -299,8 +299,8 @@ final class TmuxConnectionDraftValidatorTests: XCTestCase {
     }
 
     func testInvalidDraftReportsFieldFailures() {
-        let result = TmuxConnectionDraftValidator.validate(
-            TmuxConnectionDraft(),
+        let result = ConnectionDraftValidator.validate(
+            ConnectionDraft(),
             existingServerID: nil,
             existingWorkspaceID: nil
         )
@@ -318,10 +318,10 @@ final class TmuxConnectionDraftValidatorTests: XCTestCase {
     }
 
     func testInvalidConnectionDraftReportsServerAndSessionFailuresTogether() {
-        var draft = TmuxConnectionDraft()
+        var draft = ConnectionDraft()
         draft.sessionName = ""
 
-        let result = TmuxConnectionDraftValidator.validate(
+        let result = ConnectionDraftValidator.validate(
             draft,
             existingServerID: nil,
             existingWorkspaceID: nil
@@ -341,7 +341,7 @@ final class TmuxConnectionDraftValidatorTests: XCTestCase {
 
     func testServerDraftValidationDoesNotRequireSessionName() {
         let serverID = UUID()
-        var draft = TmuxConnectionDraft()
+        var draft = ConnectionDraft()
         draft.displayName = "Laptop"
         draft.host = "laptop.example.com"
         draft.port = "22"
@@ -349,7 +349,7 @@ final class TmuxConnectionDraftValidatorTests: XCTestCase {
         draft.password = "demo-password"
         draft.sessionName = ""
 
-        let result = TmuxConnectionDraftValidator.validateServer(
+        let result = ConnectionDraftValidator.validateServer(
             draft,
             existingServerID: serverID
         )
@@ -374,7 +374,7 @@ final class TmuxConnectionDraftValidatorTests: XCTestCase {
             var draft = validServerDraft()
             draft.tmuxExecutablePath = path
 
-            let result = TmuxConnectionDraftValidator.validateServer(
+            let result = ConnectionDraftValidator.validateServer(
                 draft,
                 existingServerID: nil
             )
@@ -398,7 +398,7 @@ final class TmuxConnectionDraftValidatorTests: XCTestCase {
         )
         let workspace = SavedWorkspace(serverID: server.id, sessionName: "ops")
 
-        let draft = TmuxConnectionDraft(server: server, workspace: workspace)
+        let draft = ConnectionDraft(server: server, workspace: workspace)
 
         XCTAssertEqual(draft.tmuxExecutablePath, "/opt/tmux/bin/tmux")
     }
@@ -413,10 +413,10 @@ final class TmuxConnectionDraftValidatorTests: XCTestCase {
             herdrExecutablePath: "/opt/herdr/bin/herdr"
         )
         let workspace = SavedWorkspace(serverID: server.id, backend: .herdr, sessionName: "ops")
-        var draft = TmuxConnectionDraft(server: server, workspace: workspace)
+        var draft = ConnectionDraft(server: server, workspace: workspace)
         draft.password = "demo-password"
 
-        let result = TmuxConnectionDraftValidator.validate(
+        let result = ConnectionDraftValidator.validate(
             draft,
             existingServerID: server.id,
             existingWorkspaceID: workspace.id
@@ -438,7 +438,7 @@ final class TmuxConnectionDraftValidatorTests: XCTestCase {
         draft.privateKeyPEM = Self.ed25519Key
         draft.password = ""
 
-        let result = TmuxConnectionDraftValidator.validateServer(
+        let result = ConnectionDraftValidator.validateServer(
             draft,
             existingServerID: nil
         )
@@ -459,7 +459,7 @@ final class TmuxConnectionDraftValidatorTests: XCTestCase {
         draft.authenticationKind = .none
         draft.password = ""
 
-        let result = TmuxConnectionDraftValidator.validateServer(
+        let result = ConnectionDraftValidator.validateServer(
             draft,
             existingServerID: nil
         )
@@ -478,7 +478,7 @@ final class TmuxConnectionDraftValidatorTests: XCTestCase {
         draft.privateKeyPEM = "not a private key"
         draft.password = ""
 
-        let result = TmuxConnectionDraftValidator.validateServer(
+        let result = ConnectionDraftValidator.validateServer(
             draft,
             existingServerID: nil
         )
@@ -497,7 +497,7 @@ final class TmuxConnectionDraftValidatorTests: XCTestCase {
         draft.privateKeyPEM = Self.encryptedEd25519Key
         draft.password = ""
 
-        let result = TmuxConnectionDraftValidator.validateServer(
+        let result = ConnectionDraftValidator.validateServer(
             draft,
             existingServerID: nil
         )
@@ -517,7 +517,7 @@ final class TmuxConnectionDraftValidatorTests: XCTestCase {
         draft.privateKeyPassphrase = "secret"
         draft.password = ""
 
-        let result = TmuxConnectionDraftValidator.validateServer(
+        let result = ConnectionDraftValidator.validateServer(
             draft,
             existingServerID: nil
         )
@@ -541,10 +541,10 @@ final class TmuxConnectionDraftValidatorTests: XCTestCase {
     func testWorkspaceDraftValidationOnlyRequiresSessionName() {
         let serverID = UUID()
         let workspaceID = UUID()
-        var draft = TmuxConnectionDraft()
+        var draft = ConnectionDraft()
         draft.sessionName = "ops"
 
-        let result = TmuxConnectionDraftValidator.validateWorkspace(
+        let result = ConnectionDraftValidator.validateWorkspace(
             draft,
             serverID: serverID,
             existingWorkspaceID: workspaceID
@@ -560,8 +560,8 @@ final class TmuxConnectionDraftValidatorTests: XCTestCase {
         XCTAssertEqual(submission.workspace.sessionName, "ops")
     }
 
-    private func validServerDraft() -> TmuxConnectionDraft {
-        var draft = TmuxConnectionDraft()
+    private func validServerDraft() -> ConnectionDraft {
+        var draft = ConnectionDraft()
         draft.displayName = "Laptop"
         draft.host = "laptop.example.com"
         draft.port = "22"

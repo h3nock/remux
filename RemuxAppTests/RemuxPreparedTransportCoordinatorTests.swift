@@ -274,7 +274,7 @@ private final class PreparedCoordinatorTransport: @unchecked Sendable, TmuxContr
         factory.recordPrepared(index: index)
     }
 
-    func start(initialViewport: TmuxControlViewport?) async throws {
+    func start(initialViewport: TerminalGridSize?) async throws {
         _ = initialViewport
     }
 

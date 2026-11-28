@@ -88,16 +88,16 @@ final class SSHPublicKeyInstallCoordinator: ObservableObject {
     @Published private(set) var pendingTrust: PendingTrust?
     @Published private(set) var passwordError: String?
 
-    private let draft: TmuxConnectionDraft
+    private let draft: ConnectionDraft
     private let onPreflight: @MainActor (
-        TmuxConnectionDraft
+        ConnectionDraft
     ) async throws -> SSHPublicKeyPreflightOutcome
     private let onAppend: @MainActor (
-        TmuxConnectionDraft,
+        ConnectionDraft,
         String
     ) async throws -> Void
     private let onVerify: @MainActor (
-        TmuxConnectionDraft
+        ConnectionDraft
     ) async throws -> Void
     private let onTrustHostKey: @MainActor (
         SSHHostKeyTrustChallenge
@@ -106,16 +106,16 @@ final class SSHPublicKeyInstallCoordinator: ObservableObject {
     private var isActive = true
 
     init(
-        draft: TmuxConnectionDraft,
+        draft: ConnectionDraft,
         onPreflight: @escaping @MainActor (
-            TmuxConnectionDraft
+            ConnectionDraft
         ) async throws -> SSHPublicKeyPreflightOutcome,
         onAppend: @escaping @MainActor (
-            TmuxConnectionDraft,
+            ConnectionDraft,
             String
         ) async throws -> Void,
         onVerify: @escaping @MainActor (
-            TmuxConnectionDraft
+            ConnectionDraft
         ) async throws -> Void,
         onTrustHostKey: @escaping @MainActor (
             SSHHostKeyTrustChallenge

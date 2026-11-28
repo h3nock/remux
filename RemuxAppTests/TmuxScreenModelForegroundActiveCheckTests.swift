@@ -202,7 +202,7 @@ final class TmuxScreenModelForegroundActiveCheckTests: XCTestCase {
         let session = TmuxTerminalSession(
             app: runtime.appHandleForTesting,
             transport: transport,
-            baseSurfaceConfig: { runtime.makeTmuxBaseSurfaceConfig() },
+            baseSurfaceConfig: { runtime.makeBaseSurfaceConfig() },
             paneViewTheme: { .remuxDark },
             createPaneSurface: { _, _, _, _, _, _, _, completion in
                 completion(.failure(.surfaceCreationFailed(
@@ -289,7 +289,7 @@ private actor ForegroundInactiveTransport: TmuxControlTransport, TmuxControlTran
     private let isActive: Bool
     private let continuation: AsyncThrowingStream<Data, Error>.Continuation
     private var started = false
-    private var recordedInitialViewport: TmuxControlViewport?
+    private var recordedInitialViewport: TerminalGridSize?
     private var recordedActiveCheckCount = 0
     private var recordedCloseDispositions: [TmuxControlTransportCloseDisposition] = []
 
@@ -303,7 +303,7 @@ private actor ForegroundInactiveTransport: TmuxControlTransport, TmuxControlTran
         continuation = capturedContinuation!
     }
 
-    func start(initialViewport: TmuxControlViewport?) async throws {
+    func start(initialViewport: TerminalGridSize?) async throws {
         recordedInitialViewport = initialViewport
         started = true
     }
@@ -328,7 +328,7 @@ private actor ForegroundInactiveTransport: TmuxControlTransport, TmuxControlTran
         started
     }
 
-    func startedViewport() -> TmuxControlViewport? {
+    func startedViewport() -> TerminalGridSize? {
         recordedInitialViewport
     }
 
@@ -361,7 +361,7 @@ private actor ForegroundSuspendingTransport: TmuxControlTransport, TmuxControlTr
         continuation = capturedContinuation!
     }
 
-    func start(initialViewport: TmuxControlViewport?) async throws {
+    func start(initialViewport: TerminalGridSize?) async throws {
         _ = initialViewport
         started = true
     }

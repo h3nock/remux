@@ -548,7 +548,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                     renderedHeight: renderedHeight,
                     isTransient: isComposerChromeHeightTransient
                 ) else { return }
-                GhosttyRuntimeTrace.tmuxViewport(
+                GhosttyRuntimeTrace.viewport(
                     "viewport.bottomChrome old=\(previousHeight.traceLabel) new=\(bottomChromeReservation.settledHeight.traceLabel) rendered=\(renderedHeight.traceLabel) keyboardMode=\(inputCoordinator.keyboardMode.traceLabel) renderedMode=\(renderedKeyboardMode.traceLabel) softwareKeyboardVisible=\(inputCoordinator.isSoftwareKeyboardVisible) overlap=\(softwareKeyboardOverlapHeight.traceLabel)"
                 )
             }
@@ -1273,7 +1273,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
 
     private func handleTerminalCoverSelectionChange(_ selected: Bool) {
         if selected, scenePhase == .active {
-            model.reclaimActiveTmuxViewport()
+            model.reclaimActiveViewport()
         }
         guard terminalCoverPhase.isRestoringKeyboard else { return }
         guard selected else {
@@ -1679,7 +1679,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
 
     private func showWindows() {
         guard !composer.isSubmitting, model.terminalScreenPresentationProjection.viewport.popup == nil else { return }
-        model.claimActiveTmuxViewportIfNeeded()
+        model.claimActiveViewportIfNeeded()
         guard let projection = model.windowSheetPresentationProjection() else { return }
         GhosttyRuntimeTrace.flowEventIfActive("tmux.newWindow", event: "ui.showWindows")
         shownWindowGroupID = nil
@@ -1711,7 +1711,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
 
     private func showPanes() {
         guard !composer.isSubmitting, model.terminalScreenPresentationProjection.viewport.popup == nil else { return }
-        model.claimActiveTmuxViewportIfNeeded()
+        model.claimActiveViewportIfNeeded()
         guard let projection = model.selectedPaneSheetPresentationProjection() else { return }
         GhosttyRuntimeTrace.flowEventIfActive("tmux.splitPane", event: "ui.showPanes")
 
@@ -2021,7 +2021,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
         context: GhosttyTerminalViewportTraceLayoutContext,
         extra: [String: String] = [:]
     ) {
-        guard GhosttyRuntimeTrace.tmuxViewportEnabled else { return }
+        guard GhosttyRuntimeTrace.viewportEnabled else { return }
 
         var fields = context.traceFields()
         fields["live"] = liveSize.traceLabel
@@ -2029,7 +2029,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
         for (key, value) in extra {
             fields[key] = value
         }
-        GhosttyRuntimeTrace.tmuxViewport(
+        GhosttyRuntimeTrace.viewport(
             "viewport.snapshot event=\(event) \(GhosttyRuntimeTrace.formatTraceFields(fields))"
         )
     }
