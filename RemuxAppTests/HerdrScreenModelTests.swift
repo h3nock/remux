@@ -4820,7 +4820,7 @@ final class HerdrScreenModelTests: XCTestCase {
         let scroll = GhosttySurfaceMouseScrollEvent(deltaX: 0, deltaY: cellHeight * 1.5, mods: .init(precision: true, momentum: .began))
         XCTAssertEqual(adapter.sendMouseScroll(to: pane, scroll), .sent)
         let sent = try await nextWrite(bridge, from: &index, paneInput)
-        let wheel = HerdrMouseEvent(kind: .scrollUp, column: 0, row: 0, lines: HerdrScreenModel.wheelLines)
+        let wheel = HerdrMouseEvent(kind: .scrollUp, column: 0, row: 0, lines: 1)
         XCTAssertEqual(sent, frame("w1:p1", [.mouse(wheel)]))
     }
 
@@ -5286,8 +5286,8 @@ final class HerdrScreenModelTests: XCTestCase {
         XCTAssertEqual(travel(-3.2), .sent)
         XCTAssertEqual(travel(0, .ended), .sent)
 
-        let up = HerdrInputEvent.mouse(HerdrMouseEvent(kind: .scrollUp, column: 0, row: 0, lines: HerdrScreenModel.wheelLines))
-        let down = HerdrInputEvent.mouse(HerdrMouseEvent(kind: .scrollDown, column: 0, row: 0, lines: HerdrScreenModel.wheelLines))
+        let up = HerdrInputEvent.mouse(HerdrMouseEvent(kind: .scrollUp, column: 0, row: 0, lines: 1))
+        let down = HerdrInputEvent.mouse(HerdrMouseEvent(kind: .scrollDown, column: 0, row: 0, lines: 1))
         var sent: [[UInt8]] = []
         for _ in 0..<3 {
             sent.append(try await nextWrite(session.bridge, from: &index, paneInput))
@@ -5335,7 +5335,7 @@ final class HerdrScreenModelTests: XCTestCase {
             if let sent = paneInput(write) { input = sent }
         }
         XCTAssertEqual(focused, "w1:p2")
-        XCTAssertEqual(input, frame("w1:p2", [.mouse(HerdrMouseEvent(kind: .scrollUp, column: 0, row: 0, lines: HerdrScreenModel.wheelLines))]))
+        XCTAssertEqual(input, frame("w1:p2", [.mouse(HerdrMouseEvent(kind: .scrollUp, column: 0, row: 0, lines: 1))]))
 
         harness.model.setSelected(false)
         XCTAssertEqual(adapter.sendMouseScroll(to: ids[0], began), .surfaceRejected)
