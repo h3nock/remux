@@ -78,7 +78,7 @@ private actor ExitTestTransport: TmuxControlTransport {
         continuation = capturedContinuation!
     }
 
-    func start(initialViewport: TerminalGridSize?) async throws {
+    func start(initialViewport: TerminalViewportSize?) async throws {
         hasStarted = true
         continuation.yield(Data(greeting.utf8))
     }

@@ -72,8 +72,8 @@ final class HerdrScreenModelTests: XCTestCase {
         let hello = try await harness.writes(bridge, count: 1)
         let measurement = try XCTUnwrap(harness.model.measurement)
         XCTAssertEqual(hello, [.hello(
-            cols: Int(measurement.grid.columns),
-            rows: Int(measurement.grid.rows),
+            cols: Int(measurement.viewportSize.columns),
+            rows: Int(measurement.viewportSize.rows),
             cellWidth: Int(measurement.cellMetrics.pixelWidth),
             cellHeight: Int(measurement.cellMetrics.pixelHeight),
             surfaceActive: false
@@ -221,8 +221,8 @@ final class HerdrScreenModelTests: XCTestCase {
 
         let measurement = try XCTUnwrap(model.measurement)
         let resize = ClientWrite.resize(
-            cols: measurement.grid.columns,
-            rows: measurement.grid.rows,
+            cols: measurement.viewportSize.columns,
+            rows: measurement.viewportSize.rows,
             cellWidth: measurement.cellMetrics.pixelWidth,
             cellHeight: measurement.cellMetrics.pixelHeight
         )
@@ -882,8 +882,8 @@ final class HerdrScreenModelTests: XCTestCase {
         let measurement = try XCTUnwrap(harness.model.measurement)
         let resize = try await harness.writes(bridge, from: index, count: 1)
         XCTAssertEqual(resize, [.resize(
-            cols: measurement.grid.columns,
-            rows: measurement.grid.rows,
+            cols: measurement.viewportSize.columns,
+            rows: measurement.viewportSize.rows,
             cellWidth: measurement.cellMetrics.pixelWidth,
             cellHeight: measurement.cellMetrics.pixelHeight
         )])
@@ -906,8 +906,8 @@ final class HerdrScreenModelTests: XCTestCase {
         let resized = try XCTUnwrap(model.measurement)
         let sent = try await harness.writes(bridge, from: index, count: 1)
         XCTAssertEqual(sent[0], .resize(
-            cols: resized.grid.columns,
-            rows: resized.grid.rows,
+            cols: resized.viewportSize.columns,
+            rows: resized.viewportSize.rows,
             cellWidth: resized.cellMetrics.pixelWidth,
             cellHeight: resized.cellMetrics.pixelHeight
         ))
@@ -936,8 +936,8 @@ final class HerdrScreenModelTests: XCTestCase {
         let sent = try await harness.writes(bridge, from: index, count: 5)
         XCTAssertEqual(sent[0], .theme(.appearance(.light)))
         XCTAssertEqual(sent[4], .resize(
-            cols: newest.grid.columns,
-            rows: newest.grid.rows,
+            cols: newest.viewportSize.columns,
+            rows: newest.viewportSize.rows,
             cellWidth: newest.cellMetrics.pixelWidth,
             cellHeight: newest.cellMetrics.pixelHeight
         ))
@@ -3959,7 +3959,7 @@ final class HerdrScreenModelTests: XCTestCase {
 
         await session.bridge.serve(try harness.shownSurface(projection: 3, revision: 3, lines: ["th fo"], panes: Self.secondTabNarrowed))
         try await harness.waitUntil("the tab reached wasn't drawn at the new grid") { self.drawnPanes(harness) == Self.secondTab }
-        let grid = try XCTUnwrap(harness.model.measurement?.grid.columns)
+        let viewportSize = try XCTUnwrap(harness.model.measurement?.viewportSize.columns)
         XCTAssertEqual(Set(shownColumns), [grid], "the tab reached came on screen at another grid: \(shownColumns)")
     }
 
@@ -4000,17 +4000,17 @@ final class HerdrScreenModelTests: XCTestCase {
         defer { watch.cancel() }
 
         try await moveToSecondTabHeldOffScreen(harness, session.bridge, gate: gate, from: &index)
-        let first = try XCTUnwrap(harness.model.measurement?.grid.columns)
+        let first = try XCTUnwrap(harness.model.measurement?.viewportSize.columns)
 
         // The panes finish drawing between the two resizes, and Herdr's frame answering the first arrives after
         // the second.
         harness.setScreenSize(CGSize(width: 300, height: 844))
-        let between = try XCTUnwrap(harness.model.measurement?.grid.columns)
+        let between = try XCTUnwrap(harness.model.measurement?.viewportSize.columns)
         let answeringBetween = try harness.shownSurface(projection: 3, revision: 3, lines: ["th fo"], panes: Self.secondTabNarrowed)
         gate.releaseRegistrations()
         try await Task.sleep(for: .milliseconds(300))
         harness.setScreenSize(CGSize(width: 345, height: 844))
-        let last = try XCTUnwrap(harness.model.measurement?.grid.columns)
+        let last = try XCTUnwrap(harness.model.measurement?.viewportSize.columns)
         XCTAssertEqual(Set([first, between, last]).count, 3, "the screen sizes give the same grid: \([first, between, last])")
         await session.bridge.serve(answeringBetween)
         try await Task.sleep(for: .milliseconds(300))
@@ -4047,7 +4047,7 @@ final class HerdrScreenModelTests: XCTestCase {
 
         await session.bridge.serve(try harness.shownSurface(projection: 4, revision: 4, lines: ["th fo"], panes: Self.secondTabNarrowed))
         try await harness.waitUntil("the tab reached wasn't drawn at the new grid") { self.drawnPanes(harness) == Self.secondTab }
-        let grid = try XCTUnwrap(harness.model.measurement?.grid.columns)
+        let viewportSize = try XCTUnwrap(harness.model.measurement?.viewportSize.columns)
         XCTAssertEqual(Set(shownColumns), [grid], "the tab reached came on screen at another grid: \(shownColumns)")
     }
 

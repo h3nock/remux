@@ -216,8 +216,8 @@ final class HerdrTerminalScreenAdapter: ObservableObject {
             popup: model.popup.popup.map { popup in
                 let displayed = model.popup.surface?.terminalID == popup.terminalID ? model.popup.displayed : nil
                 let colors = model.terminalColors
-                let columns = model.measurement?.grid.columns ?? layout.columns
-                let rows = model.measurement?.grid.rows ?? layout.rows
+                let columns = model.measurement?.viewportSize.columns ?? layout.columns
+                let rows = model.measurement?.viewportSize.rows ?? layout.rows
                 return GhosttyTerminalViewportPresentationProjection.Popup(
                     id: surfaceID(forPopup: popup.terminalID),
                     title: popup.title,

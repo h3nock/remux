@@ -6,7 +6,7 @@ enum SSHTmuxControlCommandBuilder {
         tmuxExecutable: String,
         sessionName: String,
         opening: SessionOpening,
-        initialViewport: TerminalGridSize
+        initialViewport: TerminalViewportSize
     ) -> String {
         let open = switch opening {
         case .attach:

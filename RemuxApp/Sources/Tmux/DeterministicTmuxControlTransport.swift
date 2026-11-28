@@ -18,7 +18,7 @@ actor DeterministicTmuxControlTransport: TmuxControlTransport {
         continuation = capturedContinuation!
     }
 
-    func start(initialViewport: TerminalGridSize?) async throws {
+    func start(initialViewport: TerminalViewportSize?) async throws {
         _ = initialViewport
         guard !started else { return }
         started = true

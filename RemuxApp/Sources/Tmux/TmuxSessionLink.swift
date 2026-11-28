@@ -49,7 +49,7 @@ actor TmuxSessionLink {
     /// Establish the control channel before creating the native client. This
     /// order prevents its initial refresh/list batch from racing transport
     /// opening; the controller reconciles any newer viewport in its startup.
-    func start(viewport: TerminalGridSize?) async throws {
+    func start(viewport: TerminalViewportSize?) async throws {
         guard !stopped else { throw LinkError.stopped }
         guard let viewport else { throw LinkError.missingInitialViewport }
 

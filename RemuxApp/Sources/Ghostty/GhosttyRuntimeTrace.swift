@@ -72,7 +72,7 @@ enum GhosttyRuntimeTrace {
         NSLog("Remux tmuxViewport t=%llu %@", nowNanos(), message())
     }
 
-    static func viewportDescription(_ viewport: TerminalGridSize) -> String {
+    static func viewportDescription(_ viewport: TerminalViewportSize) -> String {
         "\(viewport.columns)x\(viewport.rows) px=\(viewport.pixelWidth)x\(viewport.pixelHeight)"
     }
 
@@ -355,44 +355,6 @@ struct RemuxTransportStartupTrace: Sendable {
             .replacingOccurrences(of: " ", with: "_")
             .replacingOccurrences(of: "\n", with: "\\n")
             .replacingOccurrences(of: "\r", with: "\\r")
-    }
-}
-
-enum GhosttyTmuxActionTrace {
-    enum Action: Equatable, Sendable {
-        case newWindow
-        case splitPane
-
-        var flow: String {
-            switch self {
-            case .newWindow:
-                "tmux.newWindow"
-            case .splitPane:
-                "tmux.splitPane"
-            }
-        }
-
-    }
-
-    static func traceActiveTopologyFlows(
-        event: String,
-        fields: @autoclosure () -> [String: String] = [:],
-        at timestamp: UInt64? = nil
-    ) {
-        guard GhosttyRuntimeTrace.flowTraceEnabled else { return }
-
-        var resolvedFields: [String: String]?
-        for action in [Action.newWindow, .splitPane] where GhosttyRuntimeTrace.isFlowActive(action.flow) {
-            if resolvedFields == nil {
-                resolvedFields = fields()
-            }
-            GhosttyRuntimeTrace.flowEventIfActive(
-                action.flow,
-                event: event,
-                fields: resolvedFields ?? [:],
-                at: timestamp
-            )
-        }
     }
 }
 

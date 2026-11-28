@@ -263,7 +263,7 @@ final class GhosttyKitRuntime {
 
         do {
             let runtime = try GhosttyKitRuntime(terminalSettings: terminalSettings)
-            _ = try runtime.measureGrid(
+            _ = try runtime.measureViewportSize(
                 size: CGSize(width: 96, height: 96),
                 scale: UIScreen.main.scale
             )
@@ -275,8 +275,8 @@ final class GhosttyKitRuntime {
         }
     }
 
-    func measureGrid(size: CGSize, scale: CGFloat) throws -> TerminalGridSize? {
-        try measureViewport(size: size, scale: scale)?.grid
+    func measureViewportSize(size: CGSize, scale: CGFloat) throws -> TerminalViewportSize? {
+        try measureViewport(size: size, scale: scale)?.viewportSize
     }
 
     func measureViewport(

@@ -743,10 +743,10 @@ final class HerdrModelHarness {
         let runtime = try GhosttyKitRuntime(terminalSettings: .default)
         let lengths = stride(from: CGFloat(40), through: 4000, by: 1)
         let width = try lengths.first {
-            try runtime.measureViewport(size: CGSize(width: $0, height: 844), scale: 3)?.grid.columns == columns
+            try runtime.measureViewport(size: CGSize(width: $0, height: 844), scale: 3)?.viewportSize.columns == columns
         }
         let height = try lengths.first {
-            try runtime.measureViewport(size: CGSize(width: 390, height: $0), scale: 3)?.grid.rows == rows
+            try runtime.measureViewport(size: CGSize(width: 390, height: $0), scale: 3)?.viewportSize.rows == rows
         }
         let size = CGSize(
             width: try XCTUnwrap(width, "no screen width gives \(columns) columns"),
@@ -766,7 +766,7 @@ final class HerdrModelHarness {
         panes: [HerdrServerScript.Pane],
         popup: String? = nil
     ) throws -> [UInt8] {
-        let viewport = try XCTUnwrap(model.measurement).grid
+        let viewport = try XCTUnwrap(model.measurement).viewportSize
         let columns = Int(viewport.columns)
         let padded = lines.map { $0.padding(toLength: columns, withPad: " ", startingAt: 0) }
             + Array(repeating: String(repeating: " ", count: columns), count: max(Int(viewport.rows) - lines.count, 0))

@@ -61,7 +61,7 @@ final class HerdrPopupTests: XCTestCase {
         XCTAssertEqual(openingResizes, [], "attaching resized the covered tab")
         let viewport = harness.model.terminalScreenAdapter.terminalScreenPresentationProjection.viewport
         XCTAssertEqual(viewport.windowGrid, shellGrid)
-        XCTAssertEqual(viewport.popup?.viewportGrid, .init(columns: UInt32(measured.grid.columns), rows: UInt32(measured.grid.rows)))
+        XCTAssertEqual(viewport.popup?.viewportGrid, .init(columns: UInt32(measured.viewportSize.columns), rows: UInt32(measured.viewportSize.rows)))
 
         await attach.serve(DirectServer.welcome() + DirectServer.frame(1, attachedGrid, "$ "))
         try await harness.waitUntil("the popup wasn't drawn") { harness.model.popup.surface != nil }
@@ -71,7 +71,7 @@ final class HerdrPopupTests: XCTestCase {
             return resizes?.isEmpty == false
         }
         let resizes = try await shellResizes(session.bridge, from: before)
-        XCTAssertEqual(resizes, [.resize(cols: measured.grid.columns, rows: measured.grid.rows,
+        XCTAssertEqual(resizes, [.resize(cols: measured.viewportSize.columns, rows: measured.viewportSize.rows,
             cellWidth: measured.cellMetrics.pixelWidth, cellHeight: measured.cellMetrics.pixelHeight)])
     }
 
@@ -92,7 +92,7 @@ final class HerdrPopupTests: XCTestCase {
         }
         let measured = try XCTUnwrap(harness.model.measurement)
         let resizes = try await shellResizes(session.bridge, from: before)
-        XCTAssertEqual(resizes, [.resize(cols: measured.grid.columns, rows: measured.grid.rows,
+        XCTAssertEqual(resizes, [.resize(cols: measured.viewportSize.columns, rows: measured.viewportSize.rows,
             cellWidth: measured.cellMetrics.pixelWidth, cellHeight: measured.cellMetrics.pixelHeight)])
         XCTAssertFalse(harness.model.popup.resizesIndependently)
     }
@@ -116,7 +116,7 @@ final class HerdrPopupTests: XCTestCase {
         }
         let measured = try XCTUnwrap(harness.model.measurement)
         let resizes = try await shellResizes(session.bridge, from: before)
-        XCTAssertEqual(resizes.last, .resize(cols: measured.grid.columns, rows: measured.grid.rows,
+        XCTAssertEqual(resizes.last, .resize(cols: measured.viewportSize.columns, rows: measured.viewportSize.rows,
             cellWidth: measured.cellMetrics.pixelWidth, cellHeight: measured.cellMetrics.pixelHeight))
     }
 
@@ -150,7 +150,7 @@ final class HerdrPopupTests: XCTestCase {
         while !show.active { show = try await harness.nextSurfaceSet(session.bridge, from: &index) }
         let measured = try XCTUnwrap(harness.model.measurement)
         let resizes = try await shellResizes(session.bridge, from: before)
-        XCTAssertEqual(resizes, [.resize(cols: measured.grid.columns, rows: measured.grid.rows,
+        XCTAssertEqual(resizes, [.resize(cols: measured.viewportSize.columns, rows: measured.viewportSize.rows,
             cellWidth: measured.cellMetrics.pixelWidth, cellHeight: measured.cellMetrics.pixelHeight)])
     }
 
@@ -468,9 +468,9 @@ final class HerdrPopupTests: XCTestCase {
         // The screen at scale 2 with the grid the tests' screen has at scale 3, found before the model opens
         // a bridge, as the search holds the main actor.
         let runtime = try GhosttyKitRuntime(terminalSettings: .default)
-        let viewport = try XCTUnwrap(try runtime.measureViewport(size: CGSize(width: 390, height: 844), scale: 3)?.grid)
+        let viewport = try XCTUnwrap(try runtime.measureViewport(size: CGSize(width: 390, height: 844), scale: 3)?.viewportSize)
         let height = try XCTUnwrap(try stride(from: CGFloat(600), through: 1100, by: 1).first {
-            let other = try runtime.measureViewport(size: CGSize(width: 390, height: $0), scale: 2)?.grid
+            let other = try runtime.measureViewport(size: CGSize(width: 390, height: $0), scale: 2)?.viewportSize
             return other?.columns == viewport.columns && other?.rows == viewport.rows
         }, "no screen at scale 2 has the grid")
         let harness = await makeHarness()
@@ -1581,7 +1581,7 @@ final class HerdrPopupTests: XCTestCase {
 
     /// The grid inside the popup's frame on the screen's grid.
     private static func grid(_ harness: HerdrModelHarness) throws -> HerdrPopupGrid {
-        let viewport = try XCTUnwrap(harness.model.measurement?.grid)
+        let viewport = try XCTUnwrap(harness.model.measurement?.viewportSize)
         return try XCTUnwrap(HerdrPopupGrid(in: viewport.columns, rows: viewport.rows))
     }
 

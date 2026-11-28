@@ -47,7 +47,7 @@ final class TmuxScreenModel: ObservableObject {
     private var transportFailureObservation: AnyCancellable?
     private var presentationObservation: AnyCancellable?
     private var stopped = false
-    private var initialViewport: TerminalGridSize?
+    private var initialViewport: TerminalViewportSize?
     private var lastSubmittedClientSize: TmuxSessionController.ClientSize?
     private var lastViewportPointSize: CGSize?
     private var lastViewportScale: CGFloat?
@@ -110,7 +110,7 @@ final class TmuxScreenModel: ObservableObject {
         )
 
         if let size = initialClientSize {
-            initialViewport = TerminalGridSize(clientSize: size)
+            initialViewport = TerminalViewportSize(clientSize: size)
         }
 
         stateObservation = session.$state
@@ -156,7 +156,7 @@ final class TmuxScreenModel: ObservableObject {
         return { try await controller.paneCurrentDirectory(for: paneID) }
     }
 
-    private func connect(viewport: TerminalGridSize) {
+    private func connect(viewport: TerminalViewportSize) {
         initialViewport = viewport
         let initialSize = TmuxSessionController.ClientSize(
             cols: UInt32(viewport.columns),
@@ -186,12 +186,12 @@ final class TmuxScreenModel: ObservableObject {
             }
             session?.updateViewportMeasurement(measurement)
             if initialViewport == nil {
-                connect(viewport: measurement.grid)
+                connect(viewport: measurement.viewportSize)
             } else {
                 _ = submitClientSizeIfChanged(
                     TmuxSessionController.ClientSize(
-                        cols: UInt32(measurement.grid.columns),
-                        rows: UInt32(measurement.grid.rows)
+                        cols: UInt32(measurement.viewportSize.columns),
+                        rows: UInt32(measurement.viewportSize.rows)
                     ),
                     claimActiveViewport: claimActiveViewport
                 )

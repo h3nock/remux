@@ -6283,7 +6283,7 @@ private actor RecordingRootTmuxControlTransport: TmuxControlTransport {
         factory.record(.prepared(id))
     }
 
-    func start(initialViewport: TerminalGridSize?) async throws {
+    func start(initialViewport: TerminalViewportSize?) async throws {
         _ = initialViewport
     }
 

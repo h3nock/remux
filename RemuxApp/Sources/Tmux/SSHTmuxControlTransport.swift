@@ -16,7 +16,7 @@ struct SSHTmuxControlConfiguration: Sendable {
     let tmuxExecutable: String
     let sessionName: String
     let sessionOpening: SessionOpening
-    let initialViewport: TerminalGridSize
+    let initialViewport: TerminalViewportSize
     let traceFlowID: String?
     let sshRootKey: RemuxSSHRootKey?
 
@@ -32,7 +32,7 @@ struct SSHTmuxControlConfiguration: Sendable {
         tmuxExecutable: String = "tmux",
         sessionName: String,
         sessionOpening: SessionOpening = .attach,
-        initialViewport: TerminalGridSize = .default,
+        initialViewport: TerminalViewportSize = .default,
         traceFlowID: String? = nil,
         sshRootKey: RemuxSSHRootKey? = nil
     ) {
@@ -271,7 +271,7 @@ actor SSHTmuxControlTransport: TmuxControlTransport, TmuxControlTransportLivenes
         preparedRoot = prepared
     }
 
-    func start(initialViewport: TerminalGridSize?) async throws {
+    func start(initialViewport: TerminalViewportSize?) async throws {
         guard !isClosed else { throw SSHTmuxControlTransportError.closed }
         guard !hasStarted else { throw SSHTmuxControlTransportError.alreadyStarted }
         hasStarted = true
@@ -510,7 +510,7 @@ actor SSHTmuxControlTransport: TmuxControlTransport, TmuxControlTransportLivenes
         )
     }
 
-    private func tmuxAttachCommand(viewport: TerminalGridSize) -> String {
+    private func tmuxAttachCommand(viewport: TerminalViewportSize) -> String {
         SSHTmuxControlCommandBuilder.controlSessionCommand(
             tmuxExecutable: configuration.tmuxExecutable,
             sessionName: configuration.sessionName,
@@ -522,9 +522,9 @@ actor SSHTmuxControlTransport: TmuxControlTransport, TmuxControlTransportLivenes
 
 private final class SSHTmuxControlViewportTraceState: @unchecked Sendable {
     private let lock = NIOLock()
-    private var viewport: TerminalGridSize
+    private var viewport: TerminalViewportSize
 
-    init(viewport: TerminalGridSize) {
+    init(viewport: TerminalViewportSize) {
         self.viewport = viewport
     }
 
@@ -620,7 +620,7 @@ private final class SSHTmuxControlConnection: @unchecked Sendable {
 private enum SSHTmuxControlBootstrap {
     static func activateControlSession(
         using claimedConnection: RemuxSSHClaimedRoot,
-        viewport: TerminalGridSize,
+        viewport: TerminalViewportSize,
         command: String,
         controlNoResponseTimeout: TimeAmount,
         trace: RemuxTransportStartupTrace,
@@ -739,7 +739,7 @@ private enum SSHTmuxControlBootstrap {
 
     static func openControlSession(
         using claimedConnection: RemuxSSHClaimedRoot,
-        viewport: TerminalGridSize,
+        viewport: TerminalViewportSize,
         command: String,
         controlNoResponseTimeout: TimeAmount,
         trace: RemuxTransportStartupTrace,

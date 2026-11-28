@@ -1699,7 +1699,7 @@ final class SSHTmuxControlTransportTests: XCTestCase {
             tmuxExecutable: "tmux",
             sessionName: "base",
             opening: .create,
-            initialViewport: TerminalGridSize(
+            initialViewport: TerminalViewportSize(
                 columns: 45,
                 rows: 37,
                 pixelWidth: 1_190,
@@ -1719,7 +1719,7 @@ final class SSHTmuxControlTransportTests: XCTestCase {
             tmuxExecutable: tmuxExecutable,
             sessionName: sessionName,
             opening: .attach,
-            initialViewport: TerminalGridSize(
+            initialViewport: TerminalViewportSize(
                 columns: 120,
                 rows: 40,
                 pixelWidth: 0,

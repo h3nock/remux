@@ -289,7 +289,7 @@ private actor ForegroundInactiveTransport: TmuxControlTransport, TmuxControlTran
     private let isActive: Bool
     private let continuation: AsyncThrowingStream<Data, Error>.Continuation
     private var started = false
-    private var recordedInitialViewport: TerminalGridSize?
+    private var recordedInitialViewport: TerminalViewportSize?
     private var recordedActiveCheckCount = 0
     private var recordedCloseDispositions: [TmuxControlTransportCloseDisposition] = []
 
@@ -303,7 +303,7 @@ private actor ForegroundInactiveTransport: TmuxControlTransport, TmuxControlTran
         continuation = capturedContinuation!
     }
 
-    func start(initialViewport: TerminalGridSize?) async throws {
+    func start(initialViewport: TerminalViewportSize?) async throws {
         recordedInitialViewport = initialViewport
         started = true
     }
@@ -328,7 +328,7 @@ private actor ForegroundInactiveTransport: TmuxControlTransport, TmuxControlTran
         started
     }
 
-    func startedViewport() -> TerminalGridSize? {
+    func startedViewport() -> TerminalViewportSize? {
         recordedInitialViewport
     }
 
@@ -361,7 +361,7 @@ private actor ForegroundSuspendingTransport: TmuxControlTransport, TmuxControlTr
         continuation = capturedContinuation!
     }
 
-    func start(initialViewport: TerminalGridSize?) async throws {
+    func start(initialViewport: TerminalViewportSize?) async throws {
         _ = initialViewport
         started = true
     }

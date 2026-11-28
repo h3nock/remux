@@ -775,6 +775,7 @@ actor HerdrTerminalEngine {
     init(
         cellWidthPx: UInt32,
         cellHeightPx: UInt32,
+        // No scrollback: Herdr keeps a pane's history on the server and sends only what is on screen.
         makeProducer: @escaping ProducerFactory = { try HerdrPaneProducer(columns: $0, rows: $1, scrollbackBytes: 0) }
     ) {
         (updates, continuation) = AsyncStream.makeStream()

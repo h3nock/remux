@@ -104,7 +104,7 @@ final class TerminalThemePreviewContent {
 
     init(request: TerminalThemePreviewRenderRequest) throws {
         let runtime = try GhosttyKitRuntime(terminalSettings: request.settings)
-        guard let viewport = try runtime.measureGrid(
+        guard let viewport = try runtime.measureViewportSize(
             size: request.pointSize,
             scale: request.scale
         ) else { throw CreationError.invalidGrid }

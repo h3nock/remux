@@ -811,7 +811,7 @@ final class TmuxTerminalScreenAdapterTests: XCTestCase {
         session.updateViewportMeasurement(try XCTUnwrap(runtime.measureViewport(
             size: CGSize(width: 390, height: 600), scale: UIScreen.main.scale
         )))
-        session.connect(viewport: TerminalGridSize(columns: 83, rows: 44, pixelWidth: 0, pixelHeight: 0))
+        session.connect(viewport: TerminalViewportSize(columns: 83, rows: 44, pixelWidth: 0, pixelHeight: 0))
         for _ in 0..<100 where session.surfacesByPaneID[0] == nil {
             try await Task.sleep(for: .milliseconds(20))
         }

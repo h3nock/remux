@@ -78,6 +78,7 @@ actor HerdrTerminalAttachment {
         geometry: Geometry,
         openBridge: @escaping BridgeOpener,
         welcomeDeadline: Duration = .seconds(10),
+        // No scrollback: Herdr redraws the attached terminal and keeps its history on the server.
         makeProducer: @escaping ProducerFactory = { try HerdrPaneProducer(columns: $0, rows: $1, scrollbackBytes: 0) }
     ) {
         self.terminalID = terminalID

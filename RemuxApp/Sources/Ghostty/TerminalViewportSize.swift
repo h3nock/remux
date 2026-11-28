@@ -1,5 +1,5 @@
-struct TerminalGridSize: Equatable, Sendable {
-    static let `default` = TerminalGridSize(
+struct TerminalViewportSize: Equatable, Sendable {
+    static let `default` = TerminalViewportSize(
         columns: 120,
         rows: 40,
         pixelWidth: 0,

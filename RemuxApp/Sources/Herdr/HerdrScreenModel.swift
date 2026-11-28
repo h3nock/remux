@@ -772,7 +772,7 @@ final class HerdrScreenModel {
         guard let measured, measured != measurement else { return }
         if measurement == nil { sizeKnownSince = .now }
         measurement = measured
-        popup.setViewport(cell: measured.cellMetrics, columns: measured.grid.columns, rows: measured.grid.rows)
+        popup.setViewport(cell: measured.cellMetrics, columns: measured.viewportSize.columns, rows: measured.viewportSize.rows)
         reconcileShellGeometry()
         // The panes of a frame held off screen take a new cell size there, and the frame on screen keeps its
         // picture until they have drawn at it.
@@ -2018,8 +2018,8 @@ final class HerdrScreenModel {
         let next = HerdrSurfaceGeometry(
             cellWidthPx: measurement.cellMetrics.pixelWidth,
             cellHeightPx: measurement.cellMetrics.pixelHeight,
-            cols: measurement.grid.columns,
-            rows: measurement.grid.rows
+            cols: measurement.viewportSize.columns,
+            rows: measurement.viewportSize.rows
         )
         guard next != geometry else { return }
         geometry = next

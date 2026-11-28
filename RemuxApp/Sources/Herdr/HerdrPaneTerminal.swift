@@ -53,9 +53,8 @@ final class HerdrPaneProducer: HerdrPaneProducing {
 
     private let producer: ghostty_terminal_producer_t
 
-    /// A terminal of `columns` × `rows` that keeps up to `scrollbackBytes` of the lines scrolled off its
-    /// top. The Herdr TUI's panes keep none: Herdr keeps a pane's history on the server and sends only
-    /// what is on screen.
+    /// A terminal of `columns` × `rows` that keeps up to `scrollbackBytes` bytes of the lines scrolled off
+    /// its top; zero keeps none.
     init(columns: UInt16, rows: UInt16, scrollbackBytes: UInt) throws(Failure) {
         var config = ghostty_terminal_producer_config_new()
         config.columns = columns

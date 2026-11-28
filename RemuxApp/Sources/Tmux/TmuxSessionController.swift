@@ -94,13 +94,13 @@ final class TmuxSessionController: @unchecked Sendable {
         let cols: UInt32
         let rows: UInt32
 
-        var controlViewport: TerminalGridSize? {
+        var controlViewport: TerminalViewportSize? {
             guard let columns = UInt16(exactly: cols),
                   let rows = UInt16(exactly: rows),
                   columns > 0,
                   rows > 0
             else { return nil }
-            return TerminalGridSize(
+            return TerminalViewportSize(
                 columns: columns,
                 rows: rows,
                 pixelWidth: 0,
@@ -1874,7 +1874,7 @@ private struct TopologyAccumulator {
     }
 }
 
-extension TerminalGridSize {
+extension TerminalViewportSize {
     init(clientSize: TmuxSessionController.ClientSize) {
         self.init(
             columns: Self.clampedCellCount(clientSize.cols),
