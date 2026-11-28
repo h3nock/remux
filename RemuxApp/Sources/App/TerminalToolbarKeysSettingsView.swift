@@ -287,40 +287,24 @@ private struct TerminalToolbarKeyPanel: View {
     @Environment(\.dismiss) private var dismiss
     /// The modifiers whose combinations are pushed.
     @State private var path: [TerminalToolbarModifier] = []
-    /// The sheet height that fits the tallest page of keys.
+    /// The heights the sheet fits: the tallest page of keys with the navigation bar over it, and the footnote under it.
     @State private var keyPagesHeight: CGFloat = 0
+    @State private var footnoteHeight: CGFloat = 0
     @State private var isEnteringCharacter = false
     /// The Character alert's text: one character a key can type, or none. It opens on the slot's character.
     @State private var typedCharacter = ""
 
     var body: some View {
-        NavigationStack(path: $path) {
-            TerminalToolbarKeyPanelPage(onFittedHeightChange: { keyPagesHeight = $0 }) {
-                // The pages of keys share one height, the tallest's, so the sheet and the cards behind it stay put
-                // from page to page. A page of letters, the tallest of the pushed ones, is laid out unseen under this
-                // one to give the pair's height.
-                ZStack(alignment: .top) {
-                    TerminalToolbarCombinationKeys(modifier: .alt, key: .constant(key), onShowShortcuts: {})
-                        .hidden()
-                        .accessibilityHidden(true)
-                    allKeys
-                }
-            }
-            .navigationTitle(slot.position.title, withSubtitle: "Page \(slot.page + 1)")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { closeButton }
-            .navigationDestination(for: TerminalToolbarModifier.self) { modifier in
-                TerminalToolbarKeyPanelPage {
-                    TerminalToolbarCombinationKeys(modifier: modifier, key: $key, onShowShortcuts: onShowShortcuts)
-                }
-                .navigationTitle(
-                    "\(modifier.name) + Key",
-                    withSubtitle: "Page \(slot.page + 1) · \(slot.position.title)"
-                )
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { closeButton }
-            }
+        VStack(spacing: 0) {
+            pages
+            // The way to Shortcuts, under every page at the sheet's foot, so it keeps one place from page to page.
+            TerminalToolbarShortcutsFootnote(action: onShowShortcuts)
+                .padding(.horizontal, TerminalSelectionSheetLayout.horizontalContentPadding)
+                .padding(.vertical, 16)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footnoteHeight = $0 }
         }
+        // The keyboard comes up for the Character alert, over the sheet: the pages and the footnote stay put under it.
+        .ignoresSafeArea(.keyboard)
         .alert("Character", isPresented: $isEnteringCharacter) {
             TextField("Type a character", text: $typedCharacter)
                 .keyboardType(.asciiCapable)
@@ -343,20 +327,53 @@ private struct TerminalToolbarKeyPanel: View {
                 typedCharacter = kept
             }
         }
-        .presentationDetents([.height(max(keyPagesHeight, 1))])
+        .presentationDetents([.height(max(keyPagesHeight + footnoteHeight, 1))])
         .presentationBackgroundInteraction(.enabled)
         .presentationContentInteraction(.scrolls)
-        .remuxSheetPresentationBackground()
+        // One surface, the keyboard's backdrop, from the navigation bar to the sheet's foot, as the keys on it are the
+        // keyboard's.
+        .presentationBackground(TerminalKeyboardPalette.backdrop)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("settings.toolbar-keys.panel")
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { onTopChange($0) }
         // Another key picked behind the panel starts at the panel's first page, titled for that key.
         .onChange(of: slot) { path = [] }
     }
 
+    private var pages: some View {
+        NavigationStack(path: $path) {
+            TerminalToolbarKeyPanelPage(onFittedHeightChange: { keyPagesHeight = $0 }) {
+                // The pages of keys share one height, the tallest's, so the sheet and the cards behind it stay put
+                // from page to page. A page of letters, the tallest of the pushed ones, is laid out unseen under this
+                // one to give the pair's height.
+                ZStack(alignment: .top) {
+                    TerminalToolbarCombinationKeys(modifier: .alt, key: .constant(key))
+                        .hidden()
+                        .accessibilityHidden(true)
+                    allKeys
+                }
+            }
+            .navigationTitle(slot.position.title, withSubtitle: "Page \(slot.page + 1)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { closeButton }
+            .navigationDestination(for: TerminalToolbarModifier.self) { modifier in
+                TerminalToolbarKeyPanelPage {
+                    TerminalToolbarCombinationKeys(modifier: modifier, key: $key)
+                }
+                .navigationTitle(
+                    "\(modifier.name) + Key",
+                    withSubtitle: "Page \(slot.page + 1) · \(slot.position.title)"
+                )
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { closeButton }
+            }
+        }
+    }
+
     /// Every single key, six to a row, with the Character tile ending the last row; then the way into each
     /// modifier's combinations.
     private var allKeys: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 22) {
             Grid(
                 horizontalSpacing: TerminalKeyboardKeyMetrics.columnSpacing,
                 verticalSpacing: TerminalKeyboardKeyMetrics.rowSpacing
@@ -388,8 +405,6 @@ private struct TerminalToolbarKeyPanel: View {
                     }
                 }
             }
-
-            TerminalToolbarShortcutsFootnote(action: onShowShortcuts)
         }
     }
 
@@ -443,7 +458,7 @@ private struct TerminalToolbarKeyPanel: View {
 }
 
 /// A panel page of keys, on the keyboard's backdrop. The page scrolls only when the screen is too short for it, and
-/// reports the sheet height that fits it.
+/// reports the height that fits it.
 private struct TerminalToolbarKeyPanelPage<Content: View>: View {
     var onFittedHeightChange: (CGFloat) -> Void = { _ in }
     @ViewBuilder let content: Content
@@ -453,13 +468,11 @@ private struct TerminalToolbarKeyPanelPage<Content: View>: View {
             content
                 .padding(.horizontal, TerminalSelectionSheetLayout.horizontalContentPadding)
                 .padding(.top, 12)
-                .padding(.bottom, TerminalSelectionSheetLayout.horizontalContentPadding)
         }
         .scrollBounceBehavior(.basedOnSize)
-        .background {
-            TerminalKeyboardBackdrop()
-        }
-        // The content and the navigation bar over it: a sheet's height leaves out the safe area at its foot.
+        // A pushed page draws the system background of its own unless it has one.
+        .background(TerminalKeyboardPalette.backdrop.ignoresSafeArea())
+        // The content and the navigation bar over it.
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height + $0.contentInsets.top } action: { _, height in
             onFittedHeightChange(height)
         }
@@ -472,7 +485,6 @@ private struct TerminalToolbarKeyPanelPage<Content: View>: View {
 private struct TerminalToolbarCombinationKeys: View {
     let modifier: TerminalToolbarModifier
     @Binding var key: TerminalToolbarKey
-    let onShowShortcuts: () -> Void
 
     @State private var capitals = false
 
@@ -481,39 +493,36 @@ private struct TerminalToolbarCombinationKeys: View {
     }
 
     var body: some View {
-        VStack(spacing: 16) {
-            Grid(
-                horizontalSpacing: TerminalKeyboardKeyMetrics.columnSpacing,
-                verticalSpacing: TerminalKeyboardKeyMetrics.rowSpacing
-            ) {
-                GridRow {
-                    ForEach(TerminalToolbarComboKey.allCases, id: \.self) { comboKey in
-                        TerminalToolbarKeyTile(
-                            choice: .combo(modifier, comboKey),
-                            face: TerminalToolbarKey.key(comboKey.shortcutKey).toolbarLabel,
-                            key: $key
-                        )
-                    }
+        Grid(
+            horizontalSpacing: TerminalKeyboardKeyMetrics.columnSpacing,
+            verticalSpacing: TerminalKeyboardKeyMetrics.rowSpacing
+        ) {
+            GridRow {
+                ForEach(TerminalToolbarComboKey.allCases, id: \.self) { comboKey in
+                    TerminalToolbarKeyTile(
+                        choice: .combo(modifier, comboKey),
+                        face: TerminalToolbarKey.key(comboKey.shortcutKey).toolbarLabel,
+                        key: $key
+                    )
                 }
-                if let letterModifiers {
-                    ForEach(Self.letterRows, id: \.self) { row in
-                        GridRow {
-                            ForEach(row, id: \.self) { letter in
-                                TerminalToolbarKeyTile(
-                                    choice: .letter(letterModifiers, letter),
-                                    face: .name(letterModifiers.holdsShift ? letter.capital : letter.text),
-                                    key: $key
-                                )
-                            }
-                            if row == Self.letterRows.last, modifier == .alt {
-                                capitalsTile
-                                    .gridCellColumns(2)
-                            }
+            }
+            if let letterModifiers {
+                ForEach(Self.letterRows, id: \.self) { row in
+                    GridRow {
+                        ForEach(row, id: \.self) { letter in
+                            TerminalToolbarKeyTile(
+                                choice: .letter(letterModifiers, letter),
+                                face: .name(letterModifiers.holdsShift ? letter.capital : letter.text),
+                                key: $key
+                            )
+                        }
+                        if row == Self.letterRows.last, modifier == .alt {
+                            capitalsTile
+                                .gridCellColumns(2)
                         }
                     }
                 }
             }
-            TerminalToolbarShortcutsFootnote(action: onShowShortcuts)
         }
         .onAppear {
             if case .letter(.altShift, _) = key { capitals = true }
@@ -555,6 +564,7 @@ private struct TerminalToolbarShortcutsFootnote: View {
             .foregroundStyle(.secondary)
             .multilineTextAlignment(.center)
             .frame(maxWidth: .infinity)
+            .accessibilityIdentifier("settings.toolbar-keys.shortcuts-footnote")
             .environment(\.openURL, OpenURLAction { _ in
                 action()
                 return .handled
@@ -662,16 +672,6 @@ private enum TerminalKeyboardPalette {
     static let key = Color(uiColor: UIColor { traits in
         traits.userInterfaceStyle == .dark ? UIColor(white: 70 / 255, alpha: 1) : .white
     })
-}
-
-/// The keyboard's backdrop under a page of keys, from the navigation bar to the sheet's foot, where the sheet's own
-/// corners round it.
-private struct TerminalKeyboardBackdrop: View {
-    var body: some View {
-        UnevenRoundedRectangle(topLeadingRadius: 27, topTrailingRadius: 27, style: .continuous)
-            .fill(TerminalKeyboardPalette.backdrop)
-            .ignoresSafeArea(edges: [.horizontal, .bottom])
-    }
 }
 
 /// A keyboard key: its shape and fill, with the system fill laid over it while pressed. The slot's current key is
