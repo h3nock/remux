@@ -148,12 +148,13 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     private var lastMomentumCatchAt: TimeInterval?
     private static let momentumCatchTapWindow: TimeInterval = 0.4
 
-    /// Per-route caps on reports per second of one gesture. Each mouse-report
-    /// tick makes the remote TUI repaint, and each remote-history tick makes the
-    /// server send a new frame, so those caps stay low. An alt-screen-cursor tick
-    /// is one cursor key moving one line, so fast flicks need a higher cap.
+    /// Per-route caps on reports per second of one gesture. Each mouse-report tick makes the remote program
+    /// repaint, so that cap stays low. An alt-screen-cursor tick is one cursor key moving one line, and a
+    /// remote-history tick moves the server's history one line, which the server draws at its own frame rate
+    /// however many ticks arrive, so fast flicks on those routes need a higher cap.
     private static let maxMouseReportTicksPerSecond: Double = 60
     private static let maxAltScreenTicksPerSecond: Double = 150
+    private static let maxRemoteHistoryTicksPerSecond: Double = 180
 
     /// When this view last forwarded a scroll. A server's history position that
     /// changes soon after shows the scroll indicator; one that moves with new
@@ -642,9 +643,11 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         physicsForwardingGesture = GhosttyRouteForwardingScrollGesture(preciseScale: displayScale)
         // A row of travel sends one report, so the report cap is that many rows of travel a second.
         let cellHeightPoints = max(cellHeight(for: surface), 1)
-        let ticksPerSecond = surface.scrollRoute == .altScreenCursor
-            ? Self.maxAltScreenTicksPerSecond
-            : Self.maxMouseReportTicksPerSecond
+        let ticksPerSecond = switch surface.scrollRoute {
+        case .altScreenCursor: Self.maxAltScreenTicksPerSecond
+        case .remoteHistory: Self.maxRemoteHistoryTicksPerSecond
+        case .mouseReport, .viewport: Self.maxMouseReportTicksPerSecond
+        }
         let budgetUnitsPerSecond = ticksPerSecond * cellHeightPoints
         GhosttyRuntimeTrace.diagnostics(
             "scroll.physics budget cellPts=\(cellHeightPoints) scale=\(displayScale) unitsPerSec=\(budgetUnitsPerSecond)"
