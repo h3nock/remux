@@ -140,17 +140,16 @@ struct GhosttySurfacePanGesture {
 }
 
 struct GhosttyRouteForwardingScrollGesture {
-    static let defaultPreciseScale: CGFloat = 2
     private static let minimumPreciseDelta: Double = 1
 
-    /// Multiplier from gesture translation points to precise scroll units,
-    /// fixed for the gesture's lifetime.
+    /// The screen's pixels per point. The terminal counts a row in pixels, so a row of travel makes one report.
+    /// Fixed for the gesture's lifetime.
     let preciseScale: CGFloat
 
     private var pendingTranslation = CGPoint.zero
     private var hasBegun = false
 
-    init(preciseScale: CGFloat = Self.defaultPreciseScale) {
+    init(preciseScale: CGFloat) {
         self.preciseScale = preciseScale
     }
 

@@ -1477,9 +1477,10 @@ final class HerdrScreenModel {
 
     // MARK: - Scrolling
 
-    /// History lines per wheel step, as Herdr's client sends by default. A program that reads the mouse,
-    /// or takes the wheel as arrow keys, gets one report or key per step instead.
-    static let wheelLines: UInt16 = 3
+    /// History lines per wheel step. A step is a row of finger travel, so one line keeps the history with the
+    /// finger. A program that reads the mouse, or takes the wheel as arrow keys, gets one report or key per step
+    /// whatever this says.
+    static let wheelLines: UInt16 = 1
 
     /// A scroll gesture's travel over a pane becomes Herdr wheel steps the way Ghostty turns travel into
     /// lines for tmux: one step per cell height, the rest kept for the next. Herdr decides what a step

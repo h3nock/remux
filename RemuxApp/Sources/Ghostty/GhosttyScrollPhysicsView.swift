@@ -1,30 +1,6 @@
 import QuartzCore
 import UIKit
 
-enum GhosttyScrollTuning {
-    /// Gain for both forwarded scroll routes, chosen on device: at 2.0
-    /// slow drags run ahead of the finger; 1.5 stays controlled and keeps
-    /// flick reach.
-    static let routeForwardedDefaultGain: CGFloat = 1.5
-
-    /// Gain from finger travel to precise scroll units on the
-    /// mouse-report route. `REMUX_SCROLL_PRECISE_GAIN` overrides for
-    /// on-device feel experiments (clamped; same read-once pattern as
-    /// the REMUX_TRACE_* flags).
-    static let routeForwardedGain: CGFloat = {
-        let fallback = routeForwardedDefaultGain
-        guard
-            let raw = ProcessInfo.processInfo.environment["REMUX_SCROLL_PRECISE_GAIN"],
-            let value = Double(raw), value.isFinite
-        else {
-            return fallback
-        }
-        let clamped = CGFloat(min(max(value, 0.5), 4))
-        NSLog("Remux scrollTuning preciseGain=%.2f (env override)", clamped)
-        return clamped
-    }()
-}
-
 /// Scroll physics driver for route-forwarded scrolling.
 ///
 /// A hit-test transparent UIScrollView with a large virtual content area.
@@ -33,10 +9,11 @@ enum GhosttyScrollTuning {
 /// tail after the finger lifts. It renders nothing; the container hosts its
 /// pan gesture recognizer.
 final class GhosttyScrollPhysicsView: UIScrollView {
-    /// Virtual content height as a multiple of the viewport. Large
-    /// enough that a single fling cannot reach an edge before the
-    /// container recenters between gestures.
-    private static let virtualSpanMultiplier: CGFloat = 9
+    /// Virtual travel available on each side of the centered offset. A fling
+    /// that reached an edge would bounce back and send steps the finger never
+    /// asked for. UIKit coasts about the release speed times half a second
+    /// (its 0.998-per-millisecond decay), so this covers any flick by far.
+    private static let virtualTravelEachWay: CGFloat = 100_000
 
     /// Touches pass through to the surface view; this view only exists
     /// so UIKit scroll physics run.
@@ -48,12 +25,10 @@ final class GhosttyScrollPhysicsView: UIScrollView {
         max(0, (contentSize.height - bounds.height) / 2)
     }
 
-    /// Keep the virtual content proportional to the viewport so the
-    /// deceleration runway scales with the screen.
     func synchronizeVirtualContent() {
         let size = CGSize(
             width: max(bounds.width, 1),
-            height: max(bounds.height, 1) * Self.virtualSpanMultiplier
+            height: max(bounds.height, 1) + 2 * Self.virtualTravelEachWay
         )
         guard contentSize != size else { return }
         contentSize = size
@@ -63,15 +38,15 @@ final class GhosttyScrollPhysicsView: UIScrollView {
 /// Velocity-mapped gain for forwarded scrolling — the standard input
 /// acceleration shape (macOS scroll/pointer acceleration works the
 /// same way): a pure, monotonic function of smoothed instantaneous
-/// velocity. Below `slowVelocity` the multiplier is exactly 1 so the
-/// device-tuned slow-drag feel is untouched; above it the multiplier
+/// velocity. Below `slowVelocity` the multiplier is exactly 1, so a slow
+/// drag sends one report per row of finger travel; above it the multiplier
 /// ramps linearly to `maxMultiplier` at `fastVelocity`, giving hard
 /// flicks real reach on routes where one tick is a single line.
 /// Deterministic: the same gesture at the same speed always scrolls
 /// the same amount (the EMA only suppresses single-frame spikes).
 struct GhosttyScrollVelocityGain {
-    /// Below this speed (points/s) the multiplier is 1, so slow drags keep
-    /// the base gain.
+    /// Below this speed (points/s) the multiplier is 1, so slow drags follow
+    /// the finger.
     static let slowVelocity: Double = 900
     /// Speed at which the ramp reaches `maxMultiplier`.
     static let fastVelocity: Double = 3_500
