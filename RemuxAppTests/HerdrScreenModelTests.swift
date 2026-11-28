@@ -5044,6 +5044,105 @@ final class HerdrScreenModelTests: XCTestCase {
         }
     }
 
+    /// A drag that ends without a coast leaves the hidden scroll view where the finger stopped. It goes back to its
+    /// centre once UIKit has let go of the touch, without sending a step the other way, so a run of drags in one
+    /// direction never reaches its edge.
+    func testADragWithoutACoastRecentresWithoutAStepBack() async throws {
+        let (container, physics, surface) = try await mouseReportContainer(displayScale: 3)
+        var deltas: [Double] = []
+        _ = container.update(
+            surface: surface,
+            displayScale: 3,
+            submitRouteForwardedMouseScroll: { _, event in
+                deltas.append(event.deltaY)
+                return .sent
+            },
+            submitRouteForwardedMousePosition: { _, _, _ in .sent }
+        )
+        let centre = physics.centeredContentOffsetY
+        XCTAssertEqual(physics.contentOffset.y, centre, accuracy: 0.5)
+
+        container.scrollViewWillBeginDragging(physics)
+        physics.contentOffset.y += 240
+        container.scrollViewDidEndDragging(physics, willDecelerate: false)
+        let turned = expectation(description: "the main queue turned")
+        DispatchQueue.main.async { turned.fulfill() }
+        await fulfillment(of: [turned], timeout: 2)
+
+        XCTAssertEqual(physics.contentOffset.y, centre, accuracy: 0.5, "the hidden scroll view stayed off its centre")
+        XCTAssertFalse(deltas.isEmpty, "the drag sent nothing")
+        XCTAssertFalse(deltas.contains { $0 > 0 }, "a step was sent against the drag")
+        container.detachCurrentSurfaceForRemoval()
+    }
+
+    /// The terminal counts a row in pixels, so a slow drag of one row sends one row in pixels whatever the
+    /// screen's scale: a program that moves a row per report follows the finger on any device.
+    func testASlowDragOfOneRowSendsOneRowInPixelsAtAnyScale() async throws {
+        for scale in [CGFloat(2), 3] {
+            let (container, physics, surface) = try await mouseReportContainer(displayScale: scale)
+            var sent = 0.0
+            _ = container.update(
+                surface: surface,
+                displayScale: scale,
+                submitRouteForwardedMouseScroll: { _, event in
+                    sent += event.deltaY
+                    return .sent
+                },
+                submitRouteForwardedMousePosition: { _, _, _ in .sent }
+            )
+            let rowPixels = Double(surface.controlSurface.currentSize().cell_height_px)
+            XCTAssertGreaterThan(rowPixels, 0)
+
+            container.scrollViewWillBeginDragging(physics)
+            let start = physics.contentOffset.y
+            physics.contentOffset.y -= CGFloat(rowPixels) / scale
+            // UIKit keeps offsets on the screen's own pixel grid, so the travel is a row to within a pixel.
+            let travel = Double(start - physics.contentOffset.y)
+            container.scrollViewDidEndDragging(physics, willDecelerate: false)
+
+            XCTAssertEqual(travel * scale, rowPixels, accuracy: 1, "the drag wasn't one row at \(scale)x")
+            XCTAssertEqual(sent, travel * scale, accuracy: 0.01, "one row of travel at \(scale)x")
+            container.detachCurrentSurfaceForRemoval()
+        }
+    }
+
+    /// A pane container over a surface on the mouse-report route, laid out at the given display scale.
+    private func mouseReportContainer(
+        displayScale: CGFloat
+    ) async throws -> (GhosttyPaneScrollContainerView, GhosttyScrollPhysicsView, GhosttyManagedSurface) {
+        let harness = await makeHarness()
+        let session = try await shownSession(harness)
+        let adapter = harness.model.terminalScreenAdapter
+        let ids = adapter.terminalScreenPresentationProjection.viewport.panes.map(\.id)
+        let lookup = adapter.terminalManagedSurfaceLookup
+        await session.bridge.serve(HerdrServerScript.surface(
+            projection: 1,
+            revision: 3,
+            lines: ["one two"],
+            panes: [
+                .init(
+                    id: "w1:p1", x: 0, width: 3, height: 1, focused: true, scroll: (0, 40, 1),
+                    mouseReporting: true, alternateScreen: true
+                ),
+                .init(id: "w1:p2", x: 4, width: 3, height: 1),
+            ]
+        ))
+        try await harness.waitUntil("the pane didn't take the mouse-report route") {
+            lookup.managedSurface(for: ids[0])?.scrollRoute == .mouseReport
+        }
+        let surface = try XCTUnwrap(lookup.managedSurface(for: ids[0]))
+        let container = GhosttyPaneScrollContainerView(frame: CGRect(x: 0, y: 0, width: 300, height: 40))
+        _ = container.update(
+            surface: surface,
+            displayScale: displayScale,
+            submitRouteForwardedMouseScroll: { _, _ in .sent },
+            submitRouteForwardedMousePosition: { _, _, _ in .sent }
+        )
+        container.layoutIfNeeded()
+        let physics = try XCTUnwrap(container.subviews.compactMap { $0 as? GhosttyScrollPhysicsView }.first)
+        return (container, physics, surface)
+    }
+
     /// A server reporting a history at the top of the range gets a capped history, not a crash, and a
     /// pane scrolled up keeps its distance from the bottom.
     func testAnOversizedHistoryCapsTheScrollTotal() {
