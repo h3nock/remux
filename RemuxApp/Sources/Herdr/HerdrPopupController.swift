@@ -52,6 +52,12 @@ final class HerdrPopupTerminalSurface: TerminalPaneInputSink {
             if grid.columns != oldValue.columns { renderer.managedSurface?.endSelection() }
         }
     }
+    /// Whether the popup's program reads the mouse, so a swipe reaches it as wheel reports.
+    fileprivate(set) var readsMouse = false {
+        didSet {
+            if readsMouse != oldValue { applyScrollRange() }
+        }
+    }
 
     fileprivate init(
         terminalID: String,
@@ -76,12 +82,12 @@ final class HerdrPopupTerminalSurface: TerminalPaneInputSink {
     }
 
     /// Herdr doesn't say how far back a popup's history goes, so its scroll range is its grid, and a swipe goes
-    /// to Herdr's wheel handling, as a pane's does.
+    /// to Herdr's wheel handling, as a pane's does: to the program when it reads the mouse, else to the history.
     private func applyScrollRange() {
         let rows = UInt64(grid.rows)
         renderer.managedSurface?.setRemoteScroll(
             GhosttySurfaceScrollState(total: rows, offset: 0, len: rows, cellOffset: 0),
-            route: .remoteHistory
+            route: readsMouse ? .mouseReport : .remoteHistory
         )
     }
 
@@ -164,7 +170,9 @@ final class HerdrPopupController {
     private var inFrame = false
     /// Whether the attach's program reads the mouse, as Herdr sends it to the attach as it changes
     /// (`server/headless/render.rs` `stream_host_mouse_capture_mode`).
-    private var attachReadsMouse = false
+    private var attachReadsMouse = false {
+        didSet { syncSurfaceReadsMouse() }
+    }
     private var held = false
     private var activity = RendererActivity()
     private var cell: GhosttyTerminalCellDisplayMetrics?
@@ -177,7 +185,9 @@ final class HerdrPopupController {
     private var asked: HerdrTerminalAttachment.Geometry?
     /// When it was sent, until Herdr's frames have its grid.
     private var askedAt: ContinuousClock.Instant?
-    private var attached: Attached?
+    private var attached: Attached? {
+        didSet { syncSurfaceReadsMouse() }
+    }
     private var generation: UInt64 = 0
     /// Popups drawn from their frames, until they close or a reconnect.
     private var framed: Set<String> = []
@@ -185,7 +195,9 @@ final class HerdrPopupController {
     /// Whether the engine paints the popup's frames, as last told.
     private var paintsFrames = false
     private var paintsFramesRevision: UInt64 = 0
-    private(set) var surface: HerdrPopupTerminalSurface?
+    private(set) var surface: HerdrPopupTerminalSurface? {
+        didSet { syncSurfaceReadsMouse() }
+    }
     private var creating: ObjectIdentifier?
     private var failure: TerminalDisconnectReason?
     private var settle: Task<Void, Never>?
@@ -241,6 +253,8 @@ final class HerdrPopupController {
         inFrame = layout.popup != nil
         followFrameGrid()
         reconcile()
+        // A frame says whether the popup's program reads the mouse while it isn't attached.
+        syncSurfaceReadsMouse()
     }
 
     /// Whether the popup is on the phone's screen, which is when the phone holds it.
@@ -326,6 +340,10 @@ final class HerdrPopupController {
     var reportsMouse: Bool {
         guard let popup else { return false }
         return attached != nil ? attachReadsMouse : popup.mouseReporting
+    }
+
+    private func syncSurfaceReadsMouse() {
+        surface?.readsMouse = reportsMouse
     }
 
     /// Whether the popup takes the tab's input: it is on screen and the phone holds it.

@@ -872,6 +872,38 @@ final class HerdrPopupTests: XCTestCase {
         XCTAssertEqual(press, popupInput([.mouse(HerdrMouseEvent(kind: .down(.left), column: 0, row: 0))]))
     }
 
+    /// A popup scrolls on the route of what its program takes: while the program reads the mouse a swipe reaches it
+    /// as wheel reports, at a program's rate, and otherwise it scrolls the history. The attach says so while
+    /// attached, and Herdr's frame says so once the popup is drawn from its frames.
+    func testAPopupScrollsOnTheRouteOfWhatItsProgramTakes() async throws {
+        let harness = await makeHarness()
+        let (session, attach, _) = try await attachedPopup(harness)
+        func route() -> GhosttySurfaceScrollRoute? { harness.model.popup.surface?.renderer.managedSurface?.scrollRoute }
+        XCTAssertEqual(route(), .remoteHistory)
+
+        await attach.serve(DirectServer.mouseCapture(true))
+        try await harness.waitUntil("an attached program that reads the mouse didn't take the mouse route") {
+            route() == .mouseReport
+        }
+        await attach.serve(DirectServer.mouseCapture(false))
+        try await harness.waitUntil("an attached program that stopped reading the mouse kept the mouse route") {
+            route() == .remoteHistory
+        }
+
+        await attach.serve(DirectServer.shutdown("terminal attach taken over"))
+        await session.bridge.serve(popupSurface(revision: 10, lines: ["ef", "gh"], mouseReporting: true))
+        try await harness.waitUntil("the popup wasn't drawn from Herdr's frames") {
+            harness.model.popup.surface.map { !$0.isAttached } == true
+        }
+        try await harness.waitUntil("a framed program that reads the mouse didn't take the mouse route") {
+            route() == .mouseReport
+        }
+        await session.bridge.serve(popupSurface(revision: 11, lines: ["ef", "gh"], mouseReporting: false))
+        try await harness.waitUntil("a framed program that stopped reading the mouse kept the mouse route") {
+            route() == .remoteHistory
+        }
+    }
+
     /// The panes a popup Herdr leaves out covered are drawn again once it exits, though the layout, which
     /// leaves the popup out already, doesn't change.
     func testThePanesAreDrawnAgainWhenAPopupLeftOutExits() async throws {
