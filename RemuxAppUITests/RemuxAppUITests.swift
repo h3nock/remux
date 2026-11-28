@@ -6398,7 +6398,7 @@ final class RemuxAppUITests: XCTestCase {
         )
     }
 
-    /// Picks a slot's key in Settings › Toolbar Keys: the slot's card opens the panel, or moves it to that slot, and the
+    /// Picks a slot's key in Settings › Toolbar Keys: the slot's row opens the panel, or moves it to that slot, and the
     /// key's tile applies it. `holding` shows that modifier's set first, the single keys otherwise; `capitals` shows
     /// Alt's capitals.
     private func chooseToolbarKey(slot: Int, _ savedName: String, holding modifier: String? = nil, capitals: Bool = false) {
@@ -6415,7 +6415,7 @@ final class RemuxAppUITests: XCTestCase {
     }
 
     /// Types a slot's character in the panel, then closes the panel: with the keyboard up the sheet dims what's behind
-    /// it, so the next card wouldn't take a tap.
+    /// it, so the next row wouldn't take a tap.
     /// `refused`, typed after the character, must be turned away with the reason shown, leaving the character.
     private func chooseToolbarCharacter(slot: Int, _ character: String, thenRefusing refused: String? = nil) {
         openToolbarKeyPanel(slot: slot)
@@ -6425,16 +6425,24 @@ final class RemuxAppUITests: XCTestCase {
         field.typeText(character)
         if let refused {
             field.typeText(refused)
-            XCTAssertTrue(app.staticTexts["A key types one letter, digit or symbol. For other text, use Shortcuts."].waitForExistence(timeout: 2))
+            XCTAssertTrue(app.staticTexts["A key types one letter, digit or symbol."].waitForExistence(timeout: 2))
             XCTAssertEqual(field.value as? String, character)
         }
         closeToolbarKeyPanel()
     }
 
     /// Opens the panel on a slot, or moves it there, and waits until it shows that slot: it then opens at the set the
-    /// slot's key is in, which a set picked sooner would be replaced by.
+    /// slot's key is in, which a set picked sooner would be replaced by. A row the open panel covers is first scrolled
+    /// clear of it, from the rows still showing above the panel.
     private func openToolbarKeyPanel(slot: Int) {
-        app.buttons["settings.toolbar-keys.slot.\(slot)"].tap()
+        let row = app.buttons["settings.toolbar-keys.slot.\(slot)"]
+        let panelClose = app.buttons["settings.toolbar-keys.panel.close"]
+        for _ in 0..<4 where panelClose.exists && row.frame.maxY > panelClose.frame.minY {
+            let grip = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: app.frame.midX, dy: panelClose.frame.minY - 60))
+            grip.press(forDuration: 0.1, thenDragTo: grip.withOffset(CGVector(dx: 0, dy: -160)))
+        }
+        row.tap()
         let title = ["First Key", "Second Key", "Third Key"][slot % 3]
         let subtitle = "Page \(slot / 3 + 1)"
         let panelBar = app.navigationBars.matching(NSPredicate(format: "identifier == %@", title)).firstMatch

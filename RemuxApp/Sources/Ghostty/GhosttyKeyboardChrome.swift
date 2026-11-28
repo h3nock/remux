@@ -672,8 +672,8 @@ private extension View {
     }
 }
 
-/// The sizes and weights a key label is drawn in. The toolbar's are measured against its buttons; the others are the
-/// same drawing at another size, or the iOS keyboard's type for a key picked from a keyboard-like grid.
+/// The sizes and weights a key label is drawn in. The toolbar's are measured against its buttons; the other is the iOS
+/// keyboard's type, for a key picked from a keyboard-like grid.
 struct TerminalToolbarKeyLabelMetrics {
     /// A name of more than one character, as "esc" or "tab".
     var nameSize: CGFloat
@@ -715,21 +715,6 @@ struct TerminalToolbarKeyLabelMetrics {
         nameScale: 17 / GhosttyKeyboardChromeSizing.keyLabelFontSize,
         symbolScale: 20 / GhosttyKeyboardChromeSizing.toolbarSymbolPointSize
     )
-
-    /// The toolbar's drawing at `factor` times its size.
-    static func toolbar(scaledBy factor: CGFloat) -> Self {
-        Self(
-            nameSize: toolbar.nameSize * factor,
-            letterSize: toolbar.letterSize * factor,
-            nameWeight: toolbar.nameWeight,
-            symbolSize: toolbar.symbolSize * factor,
-            symbolWeight: toolbar.symbolWeight,
-            comboSymbolSize: toolbar.comboSymbolSize * factor,
-            comboSymbolWeight: toolbar.comboSymbolWeight,
-            nameScale: factor,
-            symbolScale: factor
-        )
-    }
 
     func nameSize(for name: String) -> CGFloat {
         name.count == 1 ? letterSize : nameSize
