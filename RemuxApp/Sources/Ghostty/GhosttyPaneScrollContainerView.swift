@@ -191,6 +191,10 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         self.displayScale = normalizedDisplayScale
         self.submitRouteForwardedMouseScroll = submitRouteForwardedMouseScroll
         self.submitRouteForwardedMousePosition = submitRouteForwardedMousePosition
+        // A gesture's travel is scaled by the display scale it began with.
+        if didChangeScale, isPhysicsGestureActive {
+            haltPhysicsScroll()
+        }
 
         var needsLayout = didChangeScale
         if self.surface !== surface {
