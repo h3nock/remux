@@ -775,7 +775,7 @@ actor HerdrTerminalEngine {
     init(
         cellWidthPx: UInt32,
         cellHeightPx: UInt32,
-        makeProducer: @escaping ProducerFactory = { try HerdrPaneProducer(columns: $0, rows: $1) }
+        makeProducer: @escaping ProducerFactory = { try HerdrPaneProducer(columns: $0, rows: $1, scrollbackBytes: 0) }
     ) {
         (updates, continuation) = AsyncStream.makeStream()
         self.cellWidthPx = max(cellWidthPx, 1)

@@ -430,7 +430,7 @@ final class RecordingProducers: @unchecked Sendable {
     var fed: [[UInt8]] { lock.withLock { feeds } }
 
     var factory: HerdrTerminalAttachment.ProducerFactory {
-        { [self] columns, rows in Recording(producer: try HerdrPaneProducer(columns: columns, rows: rows), owner: self) }
+        { [self] columns, rows in Recording(producer: try HerdrPaneProducer(columns: columns, rows: rows, scrollbackBytes: 0), owner: self) }
     }
 
     fileprivate func record(_ bytes: [UInt8]) {

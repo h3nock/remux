@@ -78,7 +78,7 @@ actor HerdrTerminalAttachment {
         geometry: Geometry,
         openBridge: @escaping BridgeOpener,
         welcomeDeadline: Duration = .seconds(10),
-        makeProducer: @escaping ProducerFactory = { try HerdrPaneProducer(columns: $0, rows: $1) }
+        makeProducer: @escaping ProducerFactory = { try HerdrPaneProducer(columns: $0, rows: $1, scrollbackBytes: 0) }
     ) {
         self.terminalID = terminalID
         self.geometry = geometry

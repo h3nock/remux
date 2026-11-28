@@ -847,7 +847,7 @@ final class SwitchableProducer: HerdrPaneProducing {
     private let failure: ProducerFailure
 
     init(columns: UInt16, rows: UInt16, failure: ProducerFailure) throws {
-        base = try HerdrPaneProducer(columns: columns, rows: rows)
+        base = try HerdrPaneProducer(columns: columns, rows: rows, scrollbackBytes: 0)
         self.failure = failure
     }
 
