@@ -1567,7 +1567,7 @@ final class RemuxAppUITests: XCTestCase {
         XCTAssertEqual(combinations.map { $0.value as? String }, ["Control + c", "", ""])
         XCTAssertEqual(combinations.map { $0.isSelected }, [true, false, false])
         attachScreenshot(named: "settings-toolbar-keys-panel-combination")
-        chooseToolbarCharacter(slot: 4, "/", thenRefusing: " ")
+        chooseToolbarCharacter(slot: 4, "/", refusing: " ")
         XCTAssertEqual(slots[4].value as? String, "/")
         // The last page's card sits lowest, where on a small phone the panel opens over it.
         chooseToolbarKey(slot: 8, "home")
@@ -6429,22 +6429,30 @@ final class RemuxAppUITests: XCTestCase {
         tile.tap()
     }
 
-    /// Types a slot's character in the panel, then closes the panel: with the keyboard up the sheet dims what's behind
-    /// it, so the next card wouldn't take a tap.
-    /// `refused`, typed after the character, must be turned away with the reason shown, leaving the character.
-    private func chooseToolbarCharacter(slot: Int, _ character: String, thenRefusing refused: String? = nil) {
+    /// Saves a slot's character from the panel's Character alert, then closes the panel. The alert opens on the slot's
+    /// character, which is deleted first. `refused`, typed before the character, must leave Save off.
+    private func chooseToolbarCharacter(slot: Int, _ character: String, refusing refused: String? = nil) {
         openToolbarKeyPanel(slot: slot)
         let tile = app.buttons["settings.toolbar-keys.choice.character"]
         XCTAssertTrue(tile.waitForExistence(timeout: 2))
         tile.tap()
-        let field = app.textFields["settings.toolbar-keys.character.field"]
-        XCTAssertTrue(field.waitForExistence(timeout: 2))
-        field.typeText(character)
+        let alert = app.alerts["Character"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 2))
+        let field = alert.textFields.firstMatch
+        let save = alert.buttons["Save"]
+        let delete = XCUIKeyboardKey.delete.rawValue
+        if let current = field.value as? String, current != field.placeholderValue {
+            field.typeText(String(repeating: delete, count: current.count))
+        }
         if let refused {
             field.typeText(refused)
-            XCTAssertTrue(app.staticTexts["A key types one letter, digit or symbol."].waitForExistence(timeout: 2))
-            XCTAssertEqual(field.value as? String, character)
+            XCTAssertFalse(save.isEnabled, "Save takes \(refused.debugDescription)")
+            field.typeText(String(repeating: delete, count: refused.count))
         }
+        field.typeText(character)
+        XCTAssertTrue(save.isEnabled, character)
+        save.tap()
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 2))
         closeToolbarKeyPanel()
     }
 

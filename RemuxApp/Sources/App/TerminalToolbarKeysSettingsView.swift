@@ -276,23 +276,22 @@ private extension View {
 // MARK: - Panel
 
 /// The keys one slot can hold: every single key, then a page each for Ctrl, Alt and Shift held with a second key, and
-/// a page for one typed character. A choice applies at once and stays shown, so the slot can be changed again.
+/// one typed character, asked for in an alert. A choice applies at once and stays shown, so the slot can be changed
+/// again. The panel keeps one height throughout: the Character alert comes up over it with the keyboard.
 private struct TerminalToolbarKeyPanel: View {
-    enum Page: Hashable {
-        case combinations(TerminalToolbarModifier)
-        case character
-    }
-
     let slot: TerminalToolbarKeySlot
     @Binding var key: TerminalToolbarKey
     let onShowShortcuts: () -> Void
     let onTopChange: (CGFloat) -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var path: [Page] = []
-    /// The sheet heights that fit the tallest page of keys and the Character page.
+    /// The modifiers whose combinations are pushed.
+    @State private var path: [TerminalToolbarModifier] = []
+    /// The sheet height that fits the tallest page of keys.
     @State private var keyPagesHeight: CGFloat = 0
-    @State private var characterPageHeight: CGFloat = 0
+    @State private var isEnteringCharacter = false
+    /// The Character alert's text: it opens on the slot's character, and Save takes it only as one character.
+    @State private var typedCharacter = ""
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -310,13 +309,34 @@ private struct TerminalToolbarKeyPanel: View {
             .navigationTitle(slot.position.title, withSubtitle: "Page \(slot.page + 1)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { closeButton }
-            .navigationDestination(for: Page.self) { page in
-                destination(page)
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar { closeButton }
+            .navigationDestination(for: TerminalToolbarModifier.self) { modifier in
+                TerminalToolbarKeyPanelPage {
+                    TerminalToolbarCombinationKeys(modifier: modifier, key: $key, onShowShortcuts: onShowShortcuts)
+                }
+                .navigationTitle(
+                    "\(modifier.name) + Key",
+                    withSubtitle: "Page \(slot.page + 1) · \(slot.position.title)"
+                )
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { closeButton }
             }
         }
-        .presentationDetents([.height(max(sheetHeight, 1))])
+        .alert("Character", isPresented: $isEnteringCharacter) {
+            TextField("Type a character", text: $typedCharacter)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .accessibilityIdentifier("settings.toolbar-keys.character.field")
+            Button("Cancel", role: .cancel) {}
+            Button("Save") {
+                if let character = TerminalToolbarCharacter(typedCharacter) {
+                    key = .character(character)
+                }
+            }
+            .disabled(TerminalToolbarCharacter(typedCharacter) == nil)
+        } message: {
+            Text("The key types this character, as the keyboard would.")
+        }
+        .presentationDetents([.height(max(keyPagesHeight, 1))])
         .presentationBackgroundInteraction(.enabled)
         .presentationContentInteraction(.scrolls)
         .remuxSheetPresentationBackground()
@@ -324,12 +344,6 @@ private struct TerminalToolbarKeyPanel: View {
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { onTopChange($0) }
         // Another key picked behind the panel starts at the panel's first page, titled for that key.
         .onChange(of: slot) { path = [] }
-    }
-
-    /// The Character page keeps its own height: the keyboard comes up under the sheet, which rides above it at
-    /// whatever height it has, and at the pages of keys' height it would cover the cards.
-    private var sheetHeight: CGFloat {
-        path.last == .character && characterPageHeight > 0 ? characterPageHeight : keyPagesHeight
     }
 
     /// Every single key, six to a row, with the Character tile ending the last row; then the way into each
@@ -374,35 +388,21 @@ private struct TerminalToolbarKeyPanel: View {
 
     /// Shows the slot's character when it holds one, so the tile lit for a character says which.
     private var characterTile: some View {
-        NavigationLink(value: Page.character) {
+        Button {
+            typedCharacter = key.characterText ?? ""
+            isEnteringCharacter = true
+        } label: {
             TerminalKeyboardKeyFace(label: .name(key.characterText.map { "\($0)…" } ?? "abc…"))
         }
         .buttonStyle(TerminalKeyboardKeyStyle(isCurrent: key.characterText != nil))
         .accessibilityLabel("Character")
         .accessibilityValue(key.characterText ?? "")
         .accessibilityAddTraits(key.characterText == nil ? [] : .isSelected)
-        .accessibilityHint("Opens a field to type the character this key types.")
+        .accessibilityHint("Asks for the character this key types.")
         .accessibilityShowsLargeContentViewer {
             Text("Character")
         }
         .accessibilityIdentifier("settings.toolbar-keys.choice.character")
-    }
-
-    @ViewBuilder
-    private func destination(_ page: Page) -> some View {
-        let place = "Page \(slot.page + 1) · \(slot.position.title)"
-        switch page {
-        case .combinations(let modifier):
-            TerminalToolbarKeyPanelPage {
-                TerminalToolbarCombinationKeys(modifier: modifier, key: $key, onShowShortcuts: onShowShortcuts)
-            }
-            .navigationTitle("\(modifier.name) + Key", withSubtitle: place)
-        case .character:
-            TerminalToolbarKeyPanelPage(isOnKeyboardBackdrop: false, onFittedHeightChange: { characterPageHeight = $0 }) {
-                TerminalToolbarCharacterField(key: $key)
-            }
-            .navigationTitle("Character", withSubtitle: place)
-        }
     }
 
     @ToolbarContentBuilder
@@ -425,11 +425,9 @@ private struct TerminalToolbarKeyPanel: View {
     }
 }
 
-/// A panel page. A page of keys sits on the keyboard's backdrop; the Character page, with the keyboard itself up, sits
-/// on the sheet, which keeps the safe area of its foot above the keyboard: room enough under the page. The page
-/// scrolls only when the screen is too short for it, and reports the sheet height that fits it.
+/// A panel page of keys, on the keyboard's backdrop. The page scrolls only when the screen is too short for it, and
+/// reports the sheet height that fits it.
 private struct TerminalToolbarKeyPanelPage<Content: View>: View {
-    var isOnKeyboardBackdrop = true
     var onFittedHeightChange: (CGFloat) -> Void = { _ in }
     @ViewBuilder let content: Content
 
@@ -437,14 +435,12 @@ private struct TerminalToolbarKeyPanelPage<Content: View>: View {
         ScrollView {
             content
                 .padding(.horizontal, TerminalSelectionSheetLayout.horizontalContentPadding)
-                .padding(.top, isOnKeyboardBackdrop ? 12 : TerminalSelectionSheetLayout.navigationToContextSpacing)
-                .padding(.bottom, isOnKeyboardBackdrop ? TerminalSelectionSheetLayout.horizontalContentPadding : 0)
+                .padding(.top, 12)
+                .padding(.bottom, TerminalSelectionSheetLayout.horizontalContentPadding)
         }
         .scrollBounceBehavior(.basedOnSize)
         .background {
-            if isOnKeyboardBackdrop {
-                TerminalKeyboardBackdrop()
-            }
+            TerminalKeyboardBackdrop()
         }
         // The content and the navigation bar over it: a sheet's height leaves out the safe area at its foot.
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height + $0.contentInsets.top } action: { _, height in
@@ -532,52 +528,6 @@ private struct TerminalToolbarCombinationKeys: View {
     }
 }
 
-/// One character the key types: a letter, digit or symbol, entered with the keyboard.
-private struct TerminalToolbarCharacterField: View {
-    @Binding var key: TerminalToolbarKey
-
-    @State private var text = ""
-    @State private var rejected = false
-    @FocusState private var isFocused: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            TextField("Type a character", text: $text)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .font(.title3)
-                .padding(.horizontal, 14)
-                .frame(minHeight: 48)
-                .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .focused($isFocused)
-                .accessibilityIdentifier("settings.toolbar-keys.character.field")
-            Text(rejected ? "A key types one letter, digit or symbol." : "The key types this character, as the keyboard would.")
-                .font(.footnote)
-                .foregroundStyle(rejected ? Color(uiColor: .systemRed) : .secondary)
-        }
-        .onAppear {
-            text = key.characterText ?? ""
-            isFocused = true
-        }
-        .onChange(of: text) { _, typed in
-            // The last character typed is the key's. Anything else is refused: the field goes back to the key's
-            // character, and the change that makes doesn't clear the refusal.
-            let current = key.characterText ?? ""
-            guard typed != current else { return }
-            if typed.isEmpty {
-                rejected = false
-            } else if let last = typed.last, let character = TerminalToolbarCharacter(last) {
-                rejected = false
-                key = .character(character)
-                text = character.text
-            } else {
-                rejected = true
-                text = current
-            }
-        }
-    }
-}
-
 /// The way from a page of keys to Shortcuts, for what one key can't hold.
 private struct TerminalToolbarShortcutsFootnote: View {
     let action: () -> Void
@@ -629,7 +579,7 @@ private struct TerminalToolbarCombinationButton: View {
 
     var body: some View {
         let secondKey = key.combination.flatMap { $0.modifier == modifier ? $0.secondKey : nil }
-        NavigationLink(value: TerminalToolbarKeyPanel.Page.combinations(modifier)) {
+        NavigationLink(value: modifier) {
             // The chevron's frame keeps some room on its leading side, so it sits 4 pt from what it follows.
             HStack(spacing: 2) {
                 if let secondKey {
