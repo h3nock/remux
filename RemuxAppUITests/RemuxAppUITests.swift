@@ -1569,6 +1569,9 @@ final class RemuxAppUITests: XCTestCase {
         attachScreenshot(named: "settings-toolbar-keys-panel-combination")
         chooseToolbarCharacter(slot: 4, "/", refusing: " ")
         XCTAssertEqual(slots[4].value as? String, "/")
+        // A slot holding a character opens the alert on it; the character typed replaces it.
+        chooseToolbarCharacter(slot: 4, "|")
+        XCTAssertEqual(slots[4].value as? String, "|")
         // The last page's card sits lowest, where on a small phone the panel opens over it.
         chooseToolbarKey(slot: 8, "home")
         XCTAssertEqual(slots[8].value as? String, "Home")
@@ -6429,8 +6432,8 @@ final class RemuxAppUITests: XCTestCase {
         tile.tap()
     }
 
-    /// Saves a slot's character from the panel's Character alert, then closes the panel. The alert opens on the slot's
-    /// character, which is deleted first. `refused`, typed before the character, must leave Save off.
+    /// Saves a slot's character from the panel's Character alert, typed over the character it opens on, then closes the
+    /// panel. `refused`, typed after the character, must leave the field as it was.
     private func chooseToolbarCharacter(slot: Int, _ character: String, refusing refused: String? = nil) {
         openToolbarKeyPanel(slot: slot)
         let tile = app.buttons["settings.toolbar-keys.choice.character"]
@@ -6439,17 +6442,13 @@ final class RemuxAppUITests: XCTestCase {
         let alert = app.alerts["Character"]
         XCTAssertTrue(alert.waitForExistence(timeout: 2))
         let field = alert.textFields.firstMatch
-        let save = alert.buttons["Save"]
-        let delete = XCUIKeyboardKey.delete.rawValue
-        if let current = field.value as? String, current != field.placeholderValue {
-            field.typeText(String(repeating: delete, count: current.count))
-        }
+        field.typeText(character)
+        XCTAssertEqual(field.value as? String, character)
         if let refused {
             field.typeText(refused)
-            XCTAssertFalse(save.isEnabled, "Save takes \(refused.debugDescription)")
-            field.typeText(String(repeating: delete, count: refused.count))
+            XCTAssertEqual(field.value as? String, character, "the field took \(refused.debugDescription)")
         }
-        field.typeText(character)
+        let save = alert.buttons["Save"]
         XCTAssertTrue(save.isEnabled, character)
         save.tap()
         XCTAssertTrue(alert.waitForNonExistence(timeout: 2))

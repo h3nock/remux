@@ -290,7 +290,7 @@ private struct TerminalToolbarKeyPanel: View {
     /// The sheet height that fits the tallest page of keys.
     @State private var keyPagesHeight: CGFloat = 0
     @State private var isEnteringCharacter = false
-    /// The Character alert's text: it opens on the slot's character, and Save takes it only as one character.
+    /// The Character alert's text: one character a key can type, or none. It opens on the slot's character.
     @State private var typedCharacter = ""
 
     var body: some View {
@@ -323,6 +323,7 @@ private struct TerminalToolbarKeyPanel: View {
         }
         .alert("Character", isPresented: $isEnteringCharacter) {
             TextField("Type a character", text: $typedCharacter)
+                .keyboardType(.asciiCapable)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .accessibilityIdentifier("settings.toolbar-keys.character.field")
@@ -334,7 +335,13 @@ private struct TerminalToolbarKeyPanel: View {
             }
             .disabled(TerminalToolbarCharacter(typedCharacter) == nil)
         } message: {
-            Text("The key types this character, as the keyboard would.")
+            Text("One letter, digit or symbol. The key types it as the keyboard would.")
+        }
+        .onChange(of: typedCharacter) { previous, edited in
+            let kept = Self.characterField(after: edited, replacing: previous)
+            if kept != edited {
+                typedCharacter = kept
+            }
         }
         .presentationDetents([.height(max(keyPagesHeight, 1))])
         .presentationBackgroundInteraction(.enabled)
@@ -384,6 +391,16 @@ private struct TerminalToolbarKeyPanel: View {
 
             TerminalToolbarShortcutsFootnote(action: onShowShortcuts)
         }
+    }
+
+    /// What the Character field keeps of an edit: one character a key can type. A character typed replaces the one
+    /// there, wherever the cursor was; anything a key can't type is dropped, and deleting empties the field.
+    private static func characterField(after edit: String, replacing previous: String) -> String {
+        let characters = edit.compactMap(TerminalToolbarCharacter.init)
+        if let kept = characters.last(where: { $0.text != previous }) ?? characters.last {
+            return kept.text
+        }
+        return edit.isEmpty ? "" : previous
     }
 
     /// Shows the slot's character when it holds one, so the tile lit for a character says which.
