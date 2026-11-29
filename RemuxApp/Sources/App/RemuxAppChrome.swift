@@ -28,6 +28,18 @@ enum RemuxAccent {
     static let uiOnFill = UIColor.white
 }
 
+extension UIApplication {
+    /// The system's minimum side margin in the foreground window, which the navigation bar's buttons sit on: 20 pt on
+    /// the widest iPhones, 16 on the others. SwiftUI has no reading of it.
+    @MainActor
+    var systemSideMargin: CGFloat? {
+        let scenes = connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        let window = scene?.windows.first(where: \.isKeyWindow) ?? scene?.windows.first
+        return window?.rootViewController?.systemMinimumLayoutMargins.leading
+    }
+}
+
 extension View {
     func remuxAppListRowSurface() -> some View {
         listRowBackground(RemuxAppPalette.rowSurface)

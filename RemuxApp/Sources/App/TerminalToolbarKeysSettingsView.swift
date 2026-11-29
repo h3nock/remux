@@ -16,6 +16,9 @@ struct TerminalToolbarKeysSettingsView: View {
     @State private var formBottom: CGFloat = 0
     @State private var panelTop: CGFloat = .infinity
     @State private var cardBottoms = TerminalToolbarKeyCardBottoms()
+    /// The system's side margin, read here, where the page is on screen before the panel opens, so the panel's keys
+    /// line up with its navigation bar's buttons from its first frame.
+    @State private var panelSideMargin = TerminalSelectionSheetLayout.horizontalContentPadding
 
     /// The gap a card keeps above the panel.
     private static let panelGap: CGFloat = 9
@@ -70,6 +73,9 @@ struct TerminalToolbarKeysSettingsView: View {
         .navigationTitle("Toolbar Keys")
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("settings.toolbar-keys.form")
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { _ in
+            panelSideMargin = UIApplication.shared.systemSideMargin ?? TerminalSelectionSheetLayout.horizontalContentPadding
+        }
         .alert("Reset Toolbar Keys?", isPresented: $isConfirmingReset) {
             Button("Cancel", role: .cancel) {}
             Button("Reset", role: .destructive) {
@@ -86,6 +92,7 @@ struct TerminalToolbarKeysSettingsView: View {
                 TerminalToolbarKeyPanel(
                     slot: editingSlot,
                     key: binding(for: editingSlot),
+                    sideMargin: panelSideMargin,
                     onShowShortcuts: showShortcuts,
                     onTopChange: { panelTop = $0 }
                 )
@@ -285,6 +292,9 @@ private extension View {
 private struct TerminalToolbarKeyPanel: View {
     let slot: TerminalToolbarKeySlot
     @Binding var key: TerminalToolbarKey
+    /// The keys' and the footnote's inset from the sheet's sides: the system's margin, which the navigation bar's
+    /// buttons sit on, so the keys' outer edges line up with the buttons' glass.
+    let sideMargin: CGFloat
     let onShowShortcuts: () -> Void
     let onTopChange: (CGFloat) -> Void
 
@@ -304,7 +314,7 @@ private struct TerminalToolbarKeyPanel: View {
             // The way to Shortcuts, under every page at the sheet's foot, so it keeps one place from page to page.
             TerminalToolbarShortcutsFootnote(action: onShowShortcuts)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, TerminalSelectionSheetLayout.horizontalContentPadding)
+                .padding(.horizontal, sideMargin)
                 .padding(.vertical, 2)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footnoteHeight = $0 }
         }
@@ -356,7 +366,7 @@ private struct TerminalToolbarKeyPanel: View {
 
     private var pages: some View {
         NavigationStack(path: $path) {
-            TerminalToolbarKeyPanelPage(onFittedHeightChange: { keyPagesHeight = $0 }) {
+            TerminalToolbarKeyPanelPage(sideMargin: sideMargin, onFittedHeightChange: { keyPagesHeight = $0 }) {
                 // The pages of keys share one height, the tallest's, so the sheet and the cards behind it stay put
                 // from page to page. A page of letters, the tallest of the pushed ones, is laid out unseen under this
                 // one to give the pair's height.
@@ -371,7 +381,7 @@ private struct TerminalToolbarKeyPanel: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { closeButton }
             .navigationDestination(for: TerminalToolbarModifier.self) { modifier in
-                TerminalToolbarKeyPanelPage {
+                TerminalToolbarKeyPanelPage(sideMargin: sideMargin) {
                     TerminalToolbarCombinationKeys(modifier: modifier, key: $key)
                 }
                 .navigationTitle("\(modifier.name) + Key", withSubtitle: place)
@@ -482,13 +492,14 @@ private struct TerminalToolbarKeyPanel: View {
 /// A panel page of keys, on the keyboard's backdrop. The page scrolls only when the screen is too short for it, and
 /// reports the height that fits it.
 private struct TerminalToolbarKeyPanelPage<Content: View>: View {
+    let sideMargin: CGFloat
     var onFittedHeightChange: (CGFloat) -> Void = { _ in }
     @ViewBuilder let content: Content
 
     var body: some View {
         ScrollView {
             content
-                .padding(.horizontal, TerminalSelectionSheetLayout.horizontalContentPadding)
+                .padding(.horizontal, sideMargin)
                 .padding(.top, TerminalSelectionSheetLayout.navigationToContextSpacing)
         }
         .scrollBounceBehavior(.basedOnSize)
