@@ -149,6 +149,8 @@ final class GhosttyModifierStateTests: XCTestCase {
         XCTAssertEqual(state.apply(to: "c", holding: .control), "\u{03}")
         XCTAssertEqual(state.apply(to: "p", holding: .option), "\u{1B}p")
         XCTAssertEqual(state.apply(to: "p", holding: [.option, .shift]), "\u{1B}P")
+        // Ctrl with a capital sends what Ctrl with its small letter does.
+        XCTAssertEqual(state.apply(to: "c", holding: [.control, .shift]), "\u{03}")
         XCTAssertTrue(state.armed.isEmpty)
 
         // An armed Shift joins Alt + p, and an armed Ctrl that the key also holds counts once.

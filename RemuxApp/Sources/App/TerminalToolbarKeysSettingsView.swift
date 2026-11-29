@@ -511,8 +511,9 @@ private struct TerminalToolbarKeyPanelPage<Content: View>: View {
 }
 
 /// A modifier's second keys, seven to a row: Tab, Return, Delete and the arrows, then for Ctrl and Alt the letters.
-/// Tiles show only the second key; the page's title names the modifier. Alt's letters can be capitals, which add
-/// Shift, as the keyboard's Shift key does. Shift has no letters: Shift with a letter is its capital, a character.
+/// Tiles show only the second key; the page's title names the modifier. Ctrl's and Alt's letters can be capitals,
+/// which add Shift, as the keyboard's Shift key does. Shift has no letters: Shift with a letter is its capital, a
+/// character.
 private struct TerminalToolbarCombinationKeys: View {
     let modifier: TerminalToolbarModifier
     @Binding var key: TerminalToolbarKey
@@ -524,17 +525,12 @@ private struct TerminalToolbarCombinationKeys: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            keys
-            if modifier == .shift {
-                Text("Shift with a letter types its capital. For a key that types one, use the last key on the first page.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+        keys
+            .onAppear {
+                if case .letter(let modifiers, _) = key, modifiers.modifier == modifier, modifiers.holdsShift {
+                    capitals = true
+                }
             }
-        }
-        .onAppear {
-            if case .letter(.altShift, _) = key { capitals = true }
-        }
     }
 
     private var keys: some View {
@@ -561,7 +557,7 @@ private struct TerminalToolbarCombinationKeys: View {
                                 key: $key
                             )
                         }
-                        if row == Self.letterRows.last, modifier == .alt {
+                        if row == Self.letterRows.last {
                             capitalsTile
                                 .gridCellColumns(2)
                         }
@@ -573,7 +569,7 @@ private struct TerminalToolbarCombinationKeys: View {
 
     private var letterModifiers: TerminalToolbarLetterModifiers? {
         switch modifier {
-        case .control: .control
+        case .control: capitals ? .controlShift : .control
         case .alt: capitals ? .altShift : .alt
         case .shift: nil
         }
@@ -585,7 +581,7 @@ private struct TerminalToolbarCombinationKeys: View {
         } label: {
             TerminalKeyboardKeyFace(label: .symbol(capitals ? "shift.fill" : "shift"))
         }
-        .buttonStyle(TerminalKeyboardKeyStyle(isCurrent: false))
+        .buttonStyle(TerminalKeyboardKeyStyle(isCurrent: capitals))
         .accessibilityLabel("Shift")
         .accessibilityValue(capitals ? "On" : "Off")
         .accessibilityHint("Shows the letters with Shift.")

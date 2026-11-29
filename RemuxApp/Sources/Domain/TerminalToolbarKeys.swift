@@ -107,23 +107,29 @@ struct TerminalToolbarLetter: Hashable, Sendable {
 /// makes the same control character from a letter in either case. Shift alone makes a capital, a character key.
 enum TerminalToolbarLetterModifiers: String, CaseIterable, Sendable {
     case control
+    case controlShift
     case alt
     case altShift
 
     var modifiers: ShortcutModifiers {
         switch self {
         case .control: .control
+        case .controlShift: [.control, .shift]
         case .alt: .option
         case .altShift: [.option, .shift]
         }
     }
 
     var modifier: TerminalToolbarModifier {
-        self == .control ? .control : .alt
+        switch self {
+        case .control, .controlShift: .control
+        case .alt, .altShift: .alt
+        }
     }
 
+    /// A capital: Ctrl with one sends what Ctrl with its small letter does, and it still reads as the capital.
     var holdsShift: Bool {
-        self == .altShift
+        self == .controlShift || self == .altShift
     }
 }
 
@@ -316,6 +322,7 @@ extension TerminalToolbarKey: Codable {
         case .letter(let modifiers, let letter):
             switch modifiers {
             case .control: "control+\(letter.text)"
+            case .controlShift: "control+shift+\(letter.text)"
             case .alt: "alt+\(letter.text)"
             case .altShift: "alt+shift+\(letter.text)"
             }
@@ -349,9 +356,9 @@ extension TerminalToolbarKey: Codable {
                     return nil
                 }
             case 3:
-                guard parts[0] == "alt", parts[1] == "shift", parts[2].count == 1,
+                guard ["control", "alt"].contains(parts[0]), parts[1] == "shift", parts[2].count == 1,
                       let letter = parts[2].first.flatMap({ TerminalToolbarLetter($0) }) else { return nil }
-                self = .letter(.altShift, letter)
+                self = .letter(parts[0] == "control" ? .controlShift : .altShift, letter)
             default:
                 return nil
             }

@@ -90,6 +90,12 @@ final class TerminalToolbarKeyTests: XCTestCase {
         XCTAssertEqual(altShiftP.toolbarTitle, "⌥P")
         XCTAssertEqual(altShiftP.toolbarLabel, .modifierThenName(modifier: "option", name: "P"))
         XCTAssertEqual(TerminalToolbarKey.letter(.alt, letter("p")).toolbarLabel, .modifierThenName(modifier: "option", name: "p"))
+
+        let controlShiftC = TerminalToolbarKey.letter(.controlShift, letter("c"))
+        XCTAssertEqual(controlShiftC.action, .text("c", modifiers: [.control, .shift]))
+        XCTAssertEqual(controlShiftC.name, "Ctrl + Shift + C")
+        XCTAssertEqual(controlShiftC.toolbarTitle, "⌃C")
+        XCTAssertEqual(controlShiftC.toolbarLabel, .modifierThenName(modifier: "control", name: "C"))
     }
 
     func testACharacterKeyTypesItsCharacter() {
@@ -124,7 +130,7 @@ final class TerminalToolbarKeyTests: XCTestCase {
     }
 
     func testEveryKeyIsListedOnce() {
-        XCTAssertEqual(TerminalToolbarKey.allCases.count, 3 + 13 + 3 * 7 + 3 * 26 + 94)
+        XCTAssertEqual(TerminalToolbarKey.allCases.count, 3 + 13 + 3 * 7 + 4 * 26 + 94)
         XCTAssertEqual(Set(TerminalToolbarKey.allCases).count, TerminalToolbarKey.allCases.count)
     }
 
@@ -150,12 +156,13 @@ final class TerminalToolbarKeyTests: XCTestCase {
         XCTAssertEqual(TerminalToolbarKey.combo(.shift, .arrowUp).savedName, "shift+arrowUp")
         XCTAssertEqual(TerminalToolbarKey.letter(.control, letter("c")).savedName, "control+c")
         XCTAssertEqual(TerminalToolbarKey.letter(.altShift, letter("p")).savedName, "alt+shift+p")
+        XCTAssertEqual(TerminalToolbarKey.letter(.controlShift, letter("c")).savedName, "control+shift+c")
         XCTAssertEqual(TerminalToolbarKey.character(character("+")).savedName, "character:+")
     }
 
     func testSavedNamesForKeysThatCannotBeMadeAreRejected() {
         for raw in [
-            "meta", "shift+c", "control+shift+c", "control+C", "alt+P", "control+escape", "alt+", "control+cc",
+            "meta", "shift+c", "shift+shift+c", "control+C", "alt+P", "control+escape", "alt+", "control+cc",
             "alt+shift+tab", "character:", "character: ", "character:é", "character:ab", "shift+shift",
         ] {
             XCTAssertNil(TerminalToolbarKey(savedName: raw), raw)

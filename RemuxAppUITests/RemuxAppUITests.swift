@@ -1560,6 +1560,8 @@ final class RemuxAppUITests: XCTestCase {
         XCTAssertEqual(slots[2].value as? String, "Alt + Shift + P")
         chooseToolbarKey(slot: 3, "shift+arrowUp", holding: "shift")
         XCTAssertEqual(slots[3].value as? String, "Shift + Up Arrow")
+        chooseToolbarKey(slot: 5, "control+shift+c", holding: "control", capitals: true)
+        XCTAssertEqual(slots[5].value as? String, "Control + Shift + C")
         // A slot holding a combination opens on all the keys, with its modifier's way into the combinations lit.
         openToolbarKeyPanel(slot: 1)
         let combinations = ["control", "alt", "shift"].map { app.buttons["settings.toolbar-keys.combinations.\($0)"] }
@@ -6422,7 +6424,7 @@ final class RemuxAppUITests: XCTestCase {
     }
 
     /// Picks a slot's key in Settings › Toolbar Keys: the slot's card opens the panel, or moves it to that slot, and the
-    /// key's tile applies it. `holding` opens that modifier's combinations first; `capitals` shows Alt's capitals.
+    /// key's tile applies it. `holding` opens that modifier's combinations first; `capitals` shows its capitals.
     private func chooseToolbarKey(slot: Int, _ savedName: String, holding modifier: String? = nil, capitals: Bool = false) {
         openToolbarKeyPanel(slot: slot)
         if let modifier {
