@@ -6441,10 +6441,10 @@ final class RemuxAppUITests: XCTestCase {
         let tile = app.buttons["settings.toolbar-keys.choice.character"]
         XCTAssertTrue(tile.waitForExistence(timeout: 2))
         tile.tap()
-        let alert = app.alerts["Character"]
+        let alert = app.alerts["Custom Character"]
         XCTAssertTrue(alert.waitForExistence(timeout: 2))
         let field = alert.textFields.firstMatch
-        let save = alert.buttons["Save"]
+        let save = alert.buttons["Set"]
         XCTAssertTrue(field.waitForExistence(timeout: 2))
         // An empty field reads as its placeholder.
         func shows(_ text: String) -> Bool {
@@ -6481,10 +6481,9 @@ final class RemuxAppUITests: XCTestCase {
             grip.press(forDuration: 0.1, thenDragTo: grip.withOffset(CGVector(dx: 0, dy: -160)))
         }
         card.tap()
-        let title = ["First Key", "Second Key", "Third Key"][slot % 3]
-        let subtitle = "Page \(slot / 3 + 1)"
-        let panelBar = app.navigationBars.matching(NSPredicate(format: "identifier == %@", title)).firstMatch
-        XCTAssertTrue(panelBar.waitForExistence(timeout: 5), title)
+        let subtitle = "Page \(slot / 3 + 1) · " + ["First Key", "Second Key", "Third Key"][slot % 3]
+        let panelBar = app.navigationBars.matching(NSPredicate(format: "identifier == %@", "Choose Key")).firstMatch
+        XCTAssertTrue(panelBar.waitForExistence(timeout: 5), subtitle)
         XCTAssertTrue(panelBar.staticTexts[subtitle].waitForExistence(timeout: 5), subtitle)
         let deadline = Date().addingTimeInterval(3)
         while card.frame.maxY > panel.frame.minY, Date() < deadline {

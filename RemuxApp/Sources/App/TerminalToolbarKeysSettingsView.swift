@@ -310,21 +310,21 @@ private struct TerminalToolbarKeyPanel: View {
         }
         // The keyboard comes up for the Character alert, over the sheet: the pages and the footnote stay put under it.
         .ignoresSafeArea(.keyboard)
-        .alert("Character", isPresented: $isEnteringCharacter) {
-            TextField("Type a character", text: $typedCharacter)
+        .alert("Custom Character", isPresented: $isEnteringCharacter) {
+            TextField("e.g., /, |, ~", text: $typedCharacter)
                 .keyboardType(.asciiCapable)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .accessibilityIdentifier("settings.toolbar-keys.character.field")
             Button("Cancel", role: .cancel) {}
-            Button("Save") {
+            Button("Set") {
                 if let character = TerminalToolbarCharacter(typedCharacter) {
                     key = .character(character)
                 }
             }
             .disabled(TerminalToolbarCharacter(typedCharacter) == nil)
         } message: {
-            Text("One letter, digit or symbol. The key types it as the keyboard would.")
+            Text("Enter one letter, digit, or symbol for this key.")
         }
         .onChange(of: typedCharacter) { previous, edited in
             let kept = Self.characterField(after: edited, replacing: previous)
@@ -341,12 +341,17 @@ private struct TerminalToolbarKeyPanel: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("settings.toolbar-keys.panel")
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { onTopChange($0) }
-        // Another key picked behind the panel starts at the panel's first page, titled for that key, and ends a
-        // Character alert opened for the key before.
+        // Another key picked behind the panel starts at the panel's first page, with that key in its subtitle, and
+        // ends a Character alert opened for the key before.
         .onChange(of: slot) {
             path = []
             isEnteringCharacter = false
         }
+    }
+
+    /// The slot being edited, under every page's title, so the panel says where its choice goes on each page.
+    private var place: String {
+        "Page \(slot.page + 1) · \(slot.position.title)"
     }
 
     private var pages: some View {
@@ -362,17 +367,14 @@ private struct TerminalToolbarKeyPanel: View {
                     allKeys
                 }
             }
-            .navigationTitle(slot.position.title, withSubtitle: "Page \(slot.page + 1)")
+            .navigationTitle("Choose Key", withSubtitle: place)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { closeButton }
             .navigationDestination(for: TerminalToolbarModifier.self) { modifier in
                 TerminalToolbarKeyPanelPage {
                     TerminalToolbarCombinationKeys(modifier: modifier, key: $key)
                 }
-                .navigationTitle(
-                    "\(modifier.name) + Key",
-                    withSubtitle: "Page \(slot.page + 1) · \(slot.position.title)"
-                )
+                .navigationTitle("\(modifier.name) + Key", withSubtitle: place)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { closeButton }
             }
@@ -401,8 +403,10 @@ private struct TerminalToolbarKeyPanel: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .firstTextBaseline) {
+                    // Secondary, as the page's section headers behind the panel are.
                     Text("Combinations")
                         .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
                     Spacer()
                     Text("Two keys, one tap")
                         .font(.footnote)
@@ -430,13 +434,19 @@ private struct TerminalToolbarKeyPanel: View {
         return edit.isEmpty ? "" : before?.text ?? ""
     }
 
-    /// Shows the slot's character when it holds one, so the tile lit for a character says which.
+    /// "abc" with a chevron, as the Combinations buttons lead to their second step; holding a character, the character
+    /// at its own key size, so the tile lit for a character says which.
     private var characterTile: some View {
         Button {
             typedCharacter = key.characterText ?? ""
             isEnteringCharacter = true
         } label: {
-            TerminalKeyboardKeyFace(label: .name(key.characterText.map { "\($0)…" } ?? "abc…"))
+            HStack(spacing: TerminalPanelChevron.spacing) {
+                TerminalKeyboardKeyFace(label: .name(key.characterText ?? "abc"))
+                    .fixedSize()
+                TerminalPanelChevron(isLit: key.characterText != nil)
+            }
+            .frame(maxWidth: .infinity, minHeight: TerminalKeyboardKeyMetrics.height)
         }
         .buttonStyle(TerminalKeyboardKeyStyle(isCurrent: key.characterText != nil))
         .accessibilityLabel("Character")
@@ -505,6 +515,20 @@ private struct TerminalToolbarCombinationKeys: View {
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            keys
+            if modifier == .shift {
+                Text("Shift with a letter types its capital. For a key that types one, go back and choose abc.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .onAppear {
+            if case .letter(.altShift, _) = key { capitals = true }
+        }
+    }
+
+    private var keys: some View {
         Grid(
             horizontalSpacing: TerminalKeyboardKeyMetrics.columnSpacing,
             verticalSpacing: TerminalKeyboardKeyMetrics.rowSpacing
@@ -535,9 +559,6 @@ private struct TerminalToolbarCombinationKeys: View {
                     }
                 }
             }
-        }
-        .onAppear {
-            if case .letter(.altShift, _) = key { capitals = true }
         }
     }
 
@@ -621,8 +642,7 @@ private struct TerminalToolbarCombinationButton: View {
     var body: some View {
         let secondKey = key.combination.flatMap { $0.modifier == modifier ? $0.secondKey : nil }
         NavigationLink(value: modifier) {
-            // The chevron's frame keeps some room on its leading side, so it sits 4 pt from what it follows.
-            HStack(spacing: 2) {
+            HStack(spacing: TerminalPanelChevron.spacing) {
                 if let secondKey {
                     Text("\(modifier.name) + \(secondKey)")
                 } else {
@@ -631,10 +651,7 @@ private struct TerminalToolbarCombinationButton: View {
                         blank
                     }
                 }
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(secondKey == nil ? .tertiary : .primary)
-                    .opacity(secondKey == nil ? 1 : 0.85)
+                TerminalPanelChevron(isLit: secondKey != nil)
             }
             .font(.system(size: Self.fontSize))
             .lineLimit(1)
@@ -657,6 +674,24 @@ private struct TerminalToolbarCombinationButton: View {
             .frame(width: Self.fontSize * 1.1, height: 5.0 / 3)
             .alignmentGuide(.firstTextBaseline) { _ in -1 }
             .padding(.horizontal, 1)
+            .accessibilityHidden(true)
+    }
+}
+
+/// The chevron after a key's or button's legend when it leads to a second step, spaced and weighted as Apple's
+/// compact value controls draw theirs (Contacts' "mobile ›"), so it trails the legend rather than reading as part of it:
+/// its ink 9 pt from the legend's, and as faint against the key as Apple's chevrons are against their ground (2.1:1 on a
+/// grey key). On a lit key the white legend has only about 3:1 against the accent, so the chevron is white at 40%.
+private struct TerminalPanelChevron: View {
+    /// With the glyphs' own side room, this sets the chevron's ink 9 pt from the legend's at the panel's scale.
+    static let spacing: CGFloat = 6.7
+
+    let isLit: Bool
+
+    var body: some View {
+        Image(systemName: "chevron.right")
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(isLit ? AnyShapeStyle(RemuxAccent.onFill.opacity(0.4)) : AnyShapeStyle(.tertiary))
             .accessibilityHidden(true)
     }
 }
@@ -815,7 +850,9 @@ private extension TerminalToolbarKey {
     /// The key's name on a card, which may break it only after a "+": "Shift + Right Arrow" keeps "Right Arrow"
     /// whole and never starts a line with the plus.
     var cardName: String {
-        name.split(separator: " + ")
+        // A character's name is the character, which the card already draws.
+        if case .character = self { return "Character" }
+        return name.split(separator: " + ")
             .map { $0.replacing(" ", with: "\u{00A0}") }
             .joined(separator: "\u{00A0}+ ")
     }
