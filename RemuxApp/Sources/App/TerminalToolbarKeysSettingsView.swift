@@ -33,7 +33,11 @@ struct TerminalToolbarKeysSettingsView: View {
                     Text("Page \(page + 1)")
                 } footer: {
                     if page == toolbarKeys.pages.count - 1 {
+                        // How to open the panel: while it's open its top edge would cut through these lines.
                         Text("Tap a key to change it. On the toolbar, swipe the keys to switch pages, and touch and hold a page’s first key to open Shortcuts.")
+                            .opacity(editingSlot == nil ? 1 : 0)
+                            .animation(.default, value: editingSlot == nil)
+                            .accessibilityHidden(editingSlot != nil)
                     }
                 }
             }
@@ -301,7 +305,7 @@ private struct TerminalToolbarKeyPanel: View {
             TerminalToolbarShortcutsFootnote(action: onShowShortcuts)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, TerminalSelectionSheetLayout.horizontalContentPadding)
-                .padding(.vertical, 16)
+                .padding(.vertical, 2)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footnoteHeight = $0 }
         }
         // The keyboard comes up for the Character alert, over the sheet: the pages and the footnote stay put under it.
@@ -404,7 +408,8 @@ private struct TerminalToolbarKeyPanel: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
-                HStack(spacing: 8) {
+                // On the grid's own spacing, so each button spans two of its columns.
+                HStack(spacing: TerminalKeyboardKeyMetrics.columnSpacing) {
                     ForEach(TerminalToolbarModifier.allCases, id: \.self) { modifier in
                         TerminalToolbarCombinationButton(modifier: modifier, key: key)
                     }
@@ -474,7 +479,7 @@ private struct TerminalToolbarKeyPanelPage<Content: View>: View {
         ScrollView {
             content
                 .padding(.horizontal, TerminalSelectionSheetLayout.horizontalContentPadding)
-                .padding(.top, 12)
+                .padding(.top, TerminalSelectionSheetLayout.navigationToContextSpacing)
         }
         .scrollBounceBehavior(.basedOnSize)
         // A pushed page draws the system background of its own unless it has one.
@@ -561,21 +566,23 @@ private struct TerminalToolbarCombinationKeys: View {
     }
 }
 
-/// The way from a page of keys to Shortcuts, for what one key can't hold.
+/// The way from a page of keys to Shortcuts, for what one key can't hold. The whole line is the button, at least
+/// 44 pt tall, so it isn't a 15 pt word at the sheet's foot.
 private struct TerminalToolbarShortcutsFootnote: View {
     let action: () -> Void
 
     var body: some View {
-        Text("For longer combinations or text, use [Shortcuts](remux-settings:shortcuts).")
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity)
-            .accessibilityIdentifier("settings.toolbar-keys.shortcuts-footnote")
-            .environment(\.openURL, OpenURLAction { _ in
-                action()
-                return .handled
-            })
+        Button(action: action) {
+            (Text("For longer combinations or text, use ").foregroundStyle(.secondary)
+                + Text("Shortcuts").foregroundStyle(.tint)
+                + Text(".").foregroundStyle(.secondary))
+                .font(.footnote)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("settings.toolbar-keys.shortcuts-footnote")
     }
 }
 
