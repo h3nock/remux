@@ -345,9 +345,7 @@ private struct TerminalToolbarKeyPanel: View {
         .presentationDetents([.height(max(keyPagesHeight + footnoteHeight, 1))])
         .presentationBackgroundInteraction(.enabled)
         .presentationContentInteraction(.scrolls)
-        // One surface, the keyboard's backdrop, from the navigation bar to the sheet's foot, as the keys on it are the
-        // keyboard's.
-        .presentationBackground(TerminalKeyboardPalette.backdrop)
+        .remuxSheetPresentationBackground()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("settings.toolbar-keys.panel")
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { onTopChange($0) }
@@ -453,7 +451,7 @@ private struct TerminalToolbarKeyPanel: View {
         } label: {
             HStack(spacing: TerminalPanelChevron.spacing) {
                 TerminalKeyboardKeyFace(label: .name(key.characterText ?? "abc"))
-                TerminalPanelChevron(isLit: key.characterText != nil)
+                TerminalPanelChevron()
             }
             .frame(maxWidth: .infinity, minHeight: TerminalKeyboardKeyMetrics.height)
         }
@@ -488,7 +486,7 @@ private struct TerminalToolbarKeyPanel: View {
     }
 }
 
-/// A panel page of keys, on the keyboard's backdrop. The page scrolls only when the screen is too short for it, and
+/// A panel page of keys, on the sheet's own surface. The page scrolls only when the screen is too short for it, and
 /// reports the height that fits it.
 private struct TerminalToolbarKeyPanelPage<Content: View>: View {
     let sideMargin: CGFloat
@@ -502,8 +500,9 @@ private struct TerminalToolbarKeyPanelPage<Content: View>: View {
                 .padding(.top, TerminalSelectionSheetLayout.navigationToContextSpacing)
         }
         .scrollBounceBehavior(.basedOnSize)
-        // A pushed page draws the system background of its own unless it has one.
-        .background(TerminalKeyboardPalette.backdrop.ignoresSafeArea())
+        // Each page shows the sheet's own surface, as the app's other sheets' pages do; otherwise iOS lays a page
+        // background over it that is lighter than the sheet at half height.
+        .containerBackground(.clear, for: .navigation)
         // The content and the navigation bar over it.
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height + $0.contentInsets.top } action: { _, height in
             onFittedHeightChange(height)
@@ -668,7 +667,7 @@ private struct TerminalToolbarCombinationButton: View {
                         blank
                     }
                 }
-                TerminalPanelChevron(isLit: secondKey != nil)
+                TerminalPanelChevron()
             }
             .font(.system(size: Self.fontSize))
             .lineLimit(1)
@@ -698,18 +697,16 @@ private struct TerminalToolbarCombinationButton: View {
 
 /// The chevron after a key's or button's legend when it leads to a second step, spaced and weighted as Apple's
 /// compact value controls draw theirs (Contacts' "mobile ›"), so it trails the legend rather than reading as part of it:
-/// its ink 9 pt from the legend's, and as faint against the key as Apple's chevrons are against their ground (2.1:1 on a
-/// grey key). On a lit key the white legend has only about 3:1 against the accent, so the chevron is white at 40%.
+/// its ink 9 pt from the legend's, in the tertiary tier of the key's own label, as faint against the key as Apple's
+/// chevrons are against their ground, on a plain key and on the current one alike.
 private struct TerminalPanelChevron: View {
     /// With the glyphs' own side room, this sets the chevron's ink 9 pt from the legend's at the panel's scale.
     static let spacing: CGFloat = 6.7
 
-    let isLit: Bool
-
     var body: some View {
         Image(systemName: "chevron.right")
             .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(isLit ? AnyShapeStyle(RemuxAccent.onFill.opacity(0.4)) : AnyShapeStyle(.tertiary))
+            .foregroundStyle(.tertiary)
             .accessibilityHidden(true)
     }
 }
@@ -728,29 +725,20 @@ private enum TerminalKeyboardKeyMetrics {
     }
 }
 
-/// The iOS keyboard's backdrop and keys, as measured on the keyboard. UIKit has a colour for neither, and its
-/// `UIInputView` in the keyboard's style draws nothing outside the keyboard.
-private enum TerminalKeyboardPalette {
-    static let backdrop = Color(uiColor: UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 34 / 255, green: 34 / 255, blue: 35 / 255, alpha: 1)
-            : UIColor(red: 224 / 255, green: 225 / 255, blue: 232 / 255, alpha: 1)
-    })
-    static let key = Color(uiColor: UIColor { traits in
-        traits.userInterfaceStyle == .dark ? UIColor(white: 70 / 255, alpha: 1) : .white
-    })
-}
-
-/// A keyboard key: its shape and fill, with the system fill laid over it while pressed. The slot's current key is
-/// filled with the accent.
+/// A keyboard key in the fill the app's sheets give their controls, with the system fill laid over it while pressed.
+/// The slot's current key, and a latched Shift, are drawn as the toolbar draws an armed key, the keyboard's latched
+/// Shift: light with a dark label in dark, the reverse in light.
 private struct TerminalKeyboardKeyStyle: ButtonStyle {
     let isCurrent: Bool
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .foregroundStyle(isCurrent ? RemuxAccent.onFill : Color.primary)
+            .foregroundStyle(isCurrent ? GhosttyPhoneChromePalette.armedKeyLabel : Color.primary)
             .frame(maxWidth: .infinity)
-            .background(isCurrent ? RemuxAccent.fill : TerminalKeyboardPalette.key, in: TerminalKeyboardKeyMetrics.shape)
+            .background(
+                isCurrent ? GhosttyPhoneChromePalette.armedKeyFill : TerminalSelectionSheetPalette.controlFill,
+                in: TerminalKeyboardKeyMetrics.shape
+            )
             .overlay {
                 if configuration.isPressed {
                     TerminalKeyboardKeyMetrics.shape.fill(.fill)
