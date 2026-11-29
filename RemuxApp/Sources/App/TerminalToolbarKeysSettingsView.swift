@@ -442,15 +442,16 @@ private struct TerminalToolbarKeyPanel: View {
         return edit.isEmpty ? "" : before?.text ?? ""
     }
 
-    /// "abc" with a chevron, as the Combinations buttons lead to their second step; holding a character, the character
-    /// at its own key size, so the tile lit for a character says which.
+    /// "any" with a chevron, as the Combinations buttons lead to their second step: it takes any one letter, digit or
+    /// symbol, where "abc" would mean the keyboard's letters. Holding a character, the character at its own key size, so
+    /// the current tile says which.
     private var characterTile: some View {
         Button {
             typedCharacter = key.characterText ?? ""
             isEnteringCharacter = true
         } label: {
             HStack(spacing: TerminalPanelChevron.spacing) {
-                TerminalKeyboardKeyFace(label: .name(key.characterText ?? "abc"))
+                TerminalKeyboardKeyFace(label: .name(key.characterText ?? "any"))
                 TerminalPanelChevron()
             }
             .frame(maxWidth: .infinity, minHeight: TerminalKeyboardKeyMetrics.height)
