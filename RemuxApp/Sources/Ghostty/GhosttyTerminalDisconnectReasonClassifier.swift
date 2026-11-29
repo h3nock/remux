@@ -29,8 +29,10 @@ enum GhosttyTerminalDisconnectReasonClassifier {
         }
 
         // A saved key that can't be read, or a key made on this device that can't be used here, is replaced like
-        // credentials the server turned down; a locked device only pauses the connection, so the session reconnects by
-        // itself once it's unlocked. For these causes the screen shows the error's own sentence, the message.
+        // credentials the server turned down. A device key the Secure Enclave didn't give back, for no reason it says,
+        // isn't one to replace, so the session offers to reconnect. A locked device only pauses the connection, so the
+        // session reconnects by itself once it's unlocked. For these causes the screen shows the error's own sentence,
+        // the message.
         if let error = error as? SSHPrivateKeyUnreadableError {
             return TerminalDisconnectReason(
                 kind: .authentication,
@@ -41,8 +43,9 @@ enum GhosttyTerminalDisconnectReasonClassifier {
         if let error = error as? SecureEnclaveSSHError {
             let (kind, cause): (TerminalDisconnectReason.Kind, TerminalDisconnectReason.Cause?) = switch error {
             case .keyUnusable: (.authentication, .keyCantBeUsed)
+            case .keyUnreadable: (.unknown, .keyCantBeUsed)
             case .unavailableWhileLocked: (.transportIO, .deviceLocked)
-            case .unavailable, .passcodeNotSet, .keyUnreadable: (.unknown, nil)
+            case .unavailable, .passcodeNotSet: (.unknown, nil)
             }
             return TerminalDisconnectReason(kind: kind, message: error.localizedDescription, cause: cause)
         }

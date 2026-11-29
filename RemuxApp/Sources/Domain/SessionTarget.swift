@@ -375,12 +375,13 @@ struct TerminalDisconnectReason: Equatable, Sendable {
         case noAnswer
         /// The server's name didn't resolve. `host` is the saved host.
         case nameNotFound(host: String)
-        /// The server accepted the connection but didn't finish signing in.
+        /// The TCP connection opened, but SSH didn't finish signing in before the connect allowance ran out.
         case notResponding
-        /// The saved key can't sign in from this device: an imported key that couldn't be decoded, or a key made on
-        /// this device that no longer works on it. `message` says which.
+        /// The saved key can't sign in from this device: an imported key that couldn't be decoded, a key made on this
+        /// device that no longer works on it, or one the Secure Enclave didn't give back. `message` says which, and the
+        /// kind says whether to update the credentials or reconnect.
         case keyCantBeUsed
-        /// The connection stopped while the device was locked.
+        /// The sign-in details couldn't be read while the device was locked.
         case deviceLocked
         /// The saved port is out of range.
         case invalidPort

@@ -84,15 +84,16 @@ final class GhosttyRepairPanelContentTests: XCTestCase {
         }
     }
 
-    /// A key that fails on this device, or a connection stopped while the device was locked, shows the error's own
-    /// sentence on the panel and nothing on the detail line: an imported key that can't be unlocked or read, a device
-    /// key that no longer works here, a locked device.
+    /// A key that fails on this device, or sign-in details that can't be read while the device is locked, show the
+    /// error's own sentence on the panel and nothing on the detail line: an imported key that can't be unlocked or
+    /// read, a device key that no longer works here or that the Secure Enclave didn't give back, a locked device.
     func testAKeyThatFailsHereSaysWhyOnThePanel() {
         let corrupt = CocoaError(.coderReadCorrupt)
         let cases: [(any Error, [GhosttyRepairPanelContent.Action.Kind])] = [
             (SSHPrivateKeyUnreadableError(underlying: corrupt, isEncrypted: true), [.updateCredentials]),
             (SSHPrivateKeyUnreadableError(underlying: corrupt, isEncrypted: false), [.updateCredentials]),
             (SecureEnclaveSSHError.keyUnusable, [.updateCredentials]),
+            (SecureEnclaveSSHError.keyUnreadable, [.reconnect]),
             (SecureEnclaveSSHError.unavailableWhileLocked, [.reconnect]),
         ]
         for (error, actions) in cases {

@@ -128,7 +128,7 @@ struct GhosttyRepairPanelContent: Equatable {
             actions = [Self.reconnect]
         case .profile, .runtime, .unknown, nil:
             title = "Disconnected"
-            message = "Something went wrong with this session."
+            message = causeMessage ?? "Something went wrong with this session."
             actions = [Self.reconnect]
         }
     }
@@ -194,15 +194,15 @@ extension TerminalDisconnectReason {
     func causeMessage(serverName: String) -> String? {
         switch cause {
         case .connectionRefused:
-            "\(serverName) refused the connection. Check the port, and that SSH is running on the server."
+            "\(serverName) refused the connection. Check the address and port, and make sure SSH is running."
         case .noAnswer:
-            "No answer from \(serverName). Check that it's on, and your network or VPN."
+            "No answer from \(serverName). Make sure it's on, and check the address, port, network, or VPN."
         case .nameNotFound(let host):
-            "Remux couldn't find \(host). Check the address and your network."
+            "Remux couldn't find \(host). Check the address, network, or VPN."
         case .notResponding:
-            "\(serverName) accepted the connection but didn't finish signing in."
+            "Remux reached \(serverName), but the SSH connection timed out."
         case .invalidPort:
-            "\(serverName)'s port must be between 1 and 65535."
+            "The port for \(serverName) must be between 1 and 65535."
         case .keyCantBeUsed, .deviceLocked:
             // The error's own sentence, which other screens show too.
             message

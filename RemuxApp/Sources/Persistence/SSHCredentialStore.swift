@@ -314,8 +314,8 @@ enum SecureEnclaveSSHError: LocalizedError {
         case .unavailable: "This device can't create this key."
         case .passcodeNotSet: "This key couldn’t be created because no device passcode is set."
         case .keyUnusable: "This key no longer works on this device. Add a new key."
-        case .keyUnreadable: "Remux couldn't read this key on this device."
-        case .unavailableWhileLocked: "The connection stopped while this device was locked."
+        case .keyUnreadable: "Remux couldn't read the SSH key on this device."
+        case .unavailableWhileLocked: "Remux couldn't read your sign-in details while this device was locked."
         }
     }
 }

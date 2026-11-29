@@ -374,7 +374,7 @@ enum RemuxSSHConfigurationError: LocalizedError, Equatable {
 enum RemuxSSHConnectError: LocalizedError {
     /// The TCP connection couldn't be opened: the name didn't resolve, no route, refused, timed out, and the like.
     case unreachable(underlying: any Error)
-    /// The TCP connection opened, but the server didn't finish signing in before the connect allowance ran out.
+    /// The TCP connection opened, but SSH didn't finish signing in before the connect allowance ran out.
     case noSSHResponse
 
     var errorDescription: String? {
@@ -382,7 +382,7 @@ enum RemuxSSHConnectError: LocalizedError {
         case .unreachable:
             "Remux couldn't connect to the server."
         case .noSSHResponse:
-            "The server accepted the connection but didn't finish signing in."
+            "Remux reached the server, but the SSH connection timed out."
         }
     }
 
