@@ -299,6 +299,7 @@ private struct TerminalToolbarKeyPanel: View {
             pages
             // The way to Shortcuts, under every page at the sheet's foot, so it keeps one place from page to page.
             TerminalToolbarShortcutsFootnote(action: onShowShortcuts)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, TerminalSelectionSheetLayout.horizontalContentPadding)
                 .padding(.vertical, 16)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footnoteHeight = $0 }
@@ -336,8 +337,12 @@ private struct TerminalToolbarKeyPanel: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("settings.toolbar-keys.panel")
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { onTopChange($0) }
-        // Another key picked behind the panel starts at the panel's first page, titled for that key.
-        .onChange(of: slot) { path = [] }
+        // Another key picked behind the panel starts at the panel's first page, titled for that key, and ends a
+        // Character alert opened for the key before.
+        .onChange(of: slot) {
+            path = []
+            isEnteringCharacter = false
+        }
     }
 
     private var pages: some View {
@@ -408,14 +413,16 @@ private struct TerminalToolbarKeyPanel: View {
         }
     }
 
-    /// What the Character field keeps of an edit: one character a key can type. A character typed replaces the one
-    /// there, wherever the cursor was; anything a key can't type is dropped, and deleting empties the field.
+    /// What the Character field keeps of an edit: one character a key can type, or none. A character typed replaces the
+    /// one there, wherever the cursor was; anything a key can't type is dropped, and deleting empties the field. Only
+    /// the edit's and the previous text's valid characters count, so what it keeps is always one of those.
     private static func characterField(after edit: String, replacing previous: String) -> String {
+        let before = previous.compactMap(TerminalToolbarCharacter.init).last
         let characters = edit.compactMap(TerminalToolbarCharacter.init)
-        if let kept = characters.last(where: { $0.text != previous }) ?? characters.last {
+        if let kept = characters.last(where: { $0 != before }) ?? characters.last {
             return kept.text
         }
-        return edit.isEmpty ? "" : previous
+        return edit.isEmpty ? "" : before?.text ?? ""
     }
 
     /// Shows the slot's character when it holds one, so the tile lit for a character says which.

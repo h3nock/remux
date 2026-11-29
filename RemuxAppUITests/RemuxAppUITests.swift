@@ -1570,7 +1570,7 @@ final class RemuxAppUITests: XCTestCase {
         chooseToolbarCharacter(slot: 4, "/", refusing: " ")
         XCTAssertEqual(slots[4].value as? String, "/")
         // A slot holding a character opens the alert on it; the character typed replaces it.
-        chooseToolbarCharacter(slot: 4, "|")
+        chooseToolbarCharacter(slot: 4, "|", over: "/")
         XCTAssertEqual(slots[4].value as? String, "|")
         // The last page's card sits lowest, where on a small phone the panel opens over it.
         chooseToolbarKey(slot: 8, "home")
@@ -6432,9 +6432,11 @@ final class RemuxAppUITests: XCTestCase {
         tile.tap()
     }
 
-    /// Saves a slot's character from the panel's Character alert, typed over the character it opens on, then closes the
-    /// panel. `refused`, typed after the character, must leave the field as it was.
-    private func chooseToolbarCharacter(slot: Int, _ character: String, refusing refused: String? = nil) {
+    /// Saves a slot's character from the panel's Character alert, typed over the character it opens on (`current`,
+    /// empty for a slot that holds none), then closes the panel. `refused`, typed first, must leave the field as it was.
+    private func chooseToolbarCharacter(
+        slot: Int, _ character: String, over current: String = "", refusing refused: String? = nil
+    ) {
         openToolbarKeyPanel(slot: slot)
         let tile = app.buttons["settings.toolbar-keys.choice.character"]
         XCTAssertTrue(tile.waitForExistence(timeout: 2))
@@ -6442,14 +6444,24 @@ final class RemuxAppUITests: XCTestCase {
         let alert = app.alerts["Character"]
         XCTAssertTrue(alert.waitForExistence(timeout: 2))
         let field = alert.textFields.firstMatch
-        field.typeText(character)
-        XCTAssertEqual(field.value as? String, character)
+        let save = alert.buttons["Save"]
+        XCTAssertTrue(field.waitForExistence(timeout: 2))
+        // An empty field reads as its placeholder.
+        func shows(_ text: String) -> Bool {
+            let expected = text.isEmpty ? (field.placeholderValue ?? "") : text
+            let shown = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: field)
+            return XCTWaiter.wait(for: [shown], timeout: 2) == .completed
+        }
+        XCTAssertTrue(shows(current), "the alert opens on \(current.debugDescription)")
+        XCTAssertEqual(save.isEnabled, !current.isEmpty, "Save for \(current.debugDescription)")
         if let refused {
             field.typeText(refused)
-            XCTAssertEqual(field.value as? String, character, "the field took \(refused.debugDescription)")
+            XCTAssertTrue(shows(current), "the field took \(refused.debugDescription)")
+            XCTAssertEqual(save.isEnabled, !current.isEmpty, "Save after \(refused.debugDescription)")
         }
-        let save = alert.buttons["Save"]
-        XCTAssertTrue(save.isEnabled, character)
+        field.typeText(character)
+        XCTAssertTrue(shows(character), "\(character.debugDescription) replaces \(current.debugDescription)")
+        XCTAssertTrue(waitUntil(save, isEnabled: true, timeout: 2), character)
         save.tap()
         XCTAssertTrue(alert.waitForNonExistence(timeout: 2))
         closeToolbarKeyPanel()
