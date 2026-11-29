@@ -453,7 +453,6 @@ private struct TerminalToolbarKeyPanel: View {
         } label: {
             HStack(spacing: TerminalPanelChevron.spacing) {
                 TerminalKeyboardKeyFace(label: .name(key.characterText ?? "abc"))
-                    .fixedSize()
                 TerminalPanelChevron(isLit: key.characterText != nil)
             }
             .frame(maxWidth: .infinity, minHeight: TerminalKeyboardKeyMetrics.height)
@@ -529,7 +528,7 @@ private struct TerminalToolbarCombinationKeys: View {
         VStack(alignment: .leading, spacing: 16) {
             keys
             if modifier == .shift {
-                Text("Shift with a letter types its capital. For a key that types one, go back and choose abc.")
+                Text("Shift with a letter types its capital. For a key that types one, use the last key on the first page.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -599,21 +598,28 @@ private struct TerminalToolbarCombinationKeys: View {
 }
 
 /// The way from a page of keys to Shortcuts, for what one key can't hold. The whole line is the button, at least
-/// 44 pt tall, so it isn't a 15 pt word at the sheet's foot.
+/// 44 pt tall and 14 pt above and below its text, so it isn't a 15 pt word at the sheet's foot. "Shortcuts" is
+/// underlined where colour alone mustn't mark it, as a link would be.
 private struct TerminalToolbarShortcutsFootnote: View {
     let action: () -> Void
+
+    @Environment(\.accessibilityShowButtonShapes) private var showsButtonShapes
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiatesWithoutColor
 
     var body: some View {
         Button(action: action) {
             (Text("For longer combinations or text, use ").foregroundStyle(.secondary)
-                + Text("Shortcuts").foregroundStyle(.tint)
+                + Text("Shortcuts").foregroundStyle(.tint).underline(showsButtonShapes || differentiatesWithoutColor)
                 + Text(".").foregroundStyle(.secondary))
                 .font(.footnote)
                 .multilineTextAlignment(.center)
+                .padding(.vertical, 14)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("Shortcuts")
+        .accessibilityHint("For longer combinations or text.")
         .accessibilityIdentifier("settings.toolbar-keys.shortcuts-footnote")
     }
 }
@@ -666,6 +672,7 @@ private struct TerminalToolbarCombinationButton: View {
             }
             .font(.system(size: Self.fontSize))
             .lineLimit(1)
+            .minimumScaleFactor(0.8)
             .frame(height: TerminalKeyboardKeyMetrics.height)
         }
         .buttonStyle(TerminalKeyboardKeyStyle(isCurrent: secondKey != nil))

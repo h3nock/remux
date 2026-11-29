@@ -29,14 +29,17 @@ enum RemuxAccent {
 }
 
 extension UIApplication {
-    /// The system's minimum side margin in the foreground window, which the navigation bar's buttons sit on: 20 pt on
-    /// the widest iPhones, 16 on the others. SwiftUI has no reading of it.
+    /// The system's minimum side margin of the app's window, as its root view controller reports it, or nil before it
+    /// has one. In portrait it's what a sheet's navigation bar buttons sit on too: 20 pt on the widest iPhones, 16 on
+    /// the others. In landscape the window's is 16 while a sheet's stays 20. SwiftUI has no reading of either. The app
+    /// has one scene, so its key window is the one showing.
     @MainActor
     var systemSideMargin: CGFloat? {
         let scenes = connectedScenes.compactMap { $0 as? UIWindowScene }
         let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
         let window = scene?.windows.first(where: \.isKeyWindow) ?? scene?.windows.first
-        return window?.rootViewController?.systemMinimumLayoutMargins.leading
+        guard let margin = window?.rootViewController?.systemMinimumLayoutMargins.leading, margin > 0 else { return nil }
+        return margin
     }
 }
 

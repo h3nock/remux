@@ -1588,6 +1588,14 @@ final class RemuxAppUITests: XCTestCase {
         XCTAssertEqual(slots.prefix(5).map { $0.value as? String }, ["Control", "Escape", "Tab", "Enter", "Up Arrow"])
         XCTAssertFalse(reset.exists)
         attachScreenshot(named: "settings-toolbar-keys-reset")
+
+        // The footnote under the panel's pages is the way to Shortcuts.
+        openToolbarKeyPanel(slot: 0)
+        let footnote = app.buttons["settings.toolbar-keys.shortcuts-footnote"]
+        XCTAssertTrue(footnote.waitForExistence(timeout: 2))
+        footnote.tap()
+        XCTAssertTrue(app.navigationBars["Shortcuts"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.descendants(matching: .any)["settings.toolbar-keys.panel"].exists)
     }
 
     func testPrivateKeyAuthenticationFlowShowsActionsUntilKeySelected() {
@@ -6483,7 +6491,7 @@ final class RemuxAppUITests: XCTestCase {
         card.tap()
         let subtitle = "Page \(slot / 3 + 1) · " + ["First Key", "Second Key", "Third Key"][slot % 3]
         let panelBar = app.navigationBars.matching(NSPredicate(format: "identifier == %@", "Choose Key")).firstMatch
-        XCTAssertTrue(panelBar.waitForExistence(timeout: 5), subtitle)
+        XCTAssertTrue(panelBar.waitForExistence(timeout: 5), "Choose Key")
         XCTAssertTrue(panelBar.staticTexts[subtitle].waitForExistence(timeout: 5), subtitle)
         let deadline = Date().addingTimeInterval(3)
         while card.frame.maxY > panel.frame.minY, Date() < deadline {
