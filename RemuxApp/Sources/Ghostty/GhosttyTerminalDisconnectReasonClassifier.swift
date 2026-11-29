@@ -29,30 +29,37 @@ enum GhosttyTerminalDisconnectReasonClassifier {
         }
 
         // A saved key that can't be read, or a key made on this device that can't be used here, is replaced like
-        // credentials the server turned down; a locked device only pauses a device key, so the session reconnects by
-        // itself once it's unlocked. The panel uses its own words, so what's wrong with the key goes in the detail.
+        // credentials the server turned down. A device key the Secure Enclave didn't give back, for no reason it says,
+        // isn't one to replace, so the session offers to reconnect. A locked device only pauses the connection, so the
+        // session reconnects by itself once it's unlocked. For these causes the screen shows the error's own sentence,
+        // the message.
         if let error = error as? SSHPrivateKeyUnreadableError {
-            let explanation = error.localizedDescription
-            return TerminalDisconnectReason(kind: .authentication, message: explanation, detail: explanation)
+            return TerminalDisconnectReason(
+                kind: .authentication,
+                message: error.localizedDescription,
+                cause: .keyCantBeUsed
+            )
         }
         if let error = error as? SecureEnclaveSSHError {
-            let kind: TerminalDisconnectReason.Kind = switch error {
-            case .keyUnusable: .authentication
-            case .unavailableWhileLocked: .transportIO
-            case .unavailable, .passcodeNotSet, .keyUnreadable: .unknown
+            let (kind, cause): (TerminalDisconnectReason.Kind, TerminalDisconnectReason.Cause?) = switch error {
+            case .keyUnusable: (.authentication, .keyCantBeUsed)
+            case .keyUnreadable: (.unknown, .keyCantBeUsed)
+            case .unavailableWhileLocked: (.transportIO, .deviceLocked)
+            case .unavailable, .passcodeNotSet: (.unknown, nil)
             }
-            let explanation = error.localizedDescription
-            return TerminalDisconnectReason(kind: kind, message: explanation, detail: explanation)
+            return TerminalDisconnectReason(kind: kind, message: error.localizedDescription, cause: cause)
         }
 
-        // The saved settings can't make a connection: the panel offers Edit Server and shows why under its own words.
+        // The saved settings can't make a connection; Edit Server fixes them.
         if let configurationError = error as? RemuxSSHConfigurationError {
-            let reason = configurationError.localizedDescription
-            return TerminalDisconnectReason(kind: .invalidSettings, message: reason, detail: reason)
+            let cause: TerminalDisconnectReason.Cause = switch configurationError {
+            case .invalidPort: .invalidPort
+            }
+            return TerminalDisconnectReason(kind: .invalidSettings, message: message, cause: cause)
         }
 
         if let connectError = error as? RemuxSSHConnectError {
-            return TerminalDisconnectReason(kind: .serverUnreachable, message: message, detail: connectError.reason)
+            return TerminalDisconnectReason(kind: .serverUnreachable, message: message, cause: connectError.cause)
         }
 
         if let trustedHostError = error as? TrustedHostStoreError {

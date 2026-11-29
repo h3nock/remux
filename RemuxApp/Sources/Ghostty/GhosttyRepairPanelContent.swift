@@ -59,10 +59,12 @@ struct GhosttyRepairPanelContent: Equatable {
             return
         }
 
+        let causeTitle = reason?.cause?.title
+        let causeMessage = reason?.causeMessage(serverName: serverName)
         switch reason?.kind {
         case .authentication:
-            title = "Authentication Failed"
-            message = "Check the saved credentials for \(serverName)."
+            title = causeTitle ?? "Authentication Failed"
+            message = causeMessage ?? "Check the saved credentials for \(serverName)."
             actions = [Action(
                 kind: .updateCredentials,
                 title: "Update Credentials",
@@ -75,8 +77,8 @@ struct GhosttyRepairPanelContent: Equatable {
             message = "Tailscale verification wasn't completed in time."
             actions = [Self.retry("verificationExpired")]
         case .serverUnreachable:
-            title = "Server Unreachable"
-            message = "Check the address, port, network, or VPN."
+            title = causeTitle ?? "Server Unreachable"
+            message = causeMessage ?? "Check the address, port, network, or VPN."
             actions = [Self.retry("unreachable"), Self.editServer("unreachable")]
         case .backendUnavailable(let backend):
             title = "\(backend.displayName) Unavailable"
@@ -106,7 +108,7 @@ struct GhosttyRepairPanelContent: Equatable {
             actions = [Self.reconnect]
         case .transportIO:
             title = "Disconnected"
-            message = "The connection was lost."
+            message = causeMessage ?? "The connection was lost."
             actions = [Self.reconnect]
         case .hostKey:
             // Without a challenge: the key couldn't be read, or its trust changed while connecting. Reconnecting
@@ -116,7 +118,7 @@ struct GhosttyRepairPanelContent: Equatable {
             actions = [Self.reconnect]
         case .invalidSettings:
             title = "Check Server Settings"
-            message = "A saved setting for \(serverName) can't be used to connect."
+            message = causeMessage ?? "A saved setting for \(serverName) can't be used to connect."
             var editServer = Self.editServer("settings")
             editServer.isPrimary = true
             actions = [editServer]
@@ -126,7 +128,7 @@ struct GhosttyRepairPanelContent: Equatable {
             actions = [Self.reconnect]
         case .profile, .runtime, .unknown, nil:
             title = "Disconnected"
-            message = "Something went wrong with this session."
+            message = causeMessage ?? "Something went wrong with this session."
             actions = [Self.reconnect]
         }
     }
@@ -171,5 +173,41 @@ struct GhosttyRepairPanelContent: Equatable {
             systemImage: "slider.horizontal.3",
             accessibilityIdentifier: "terminal.status.\(identifierKind).editServer"
         )
+    }
+}
+
+extension TerminalDisconnectReason.Cause {
+    /// The panel's title for a cause that has its own; the others keep their kind's.
+    var title: String? {
+        switch self {
+        case .connectionRefused: "Connection Refused"
+        case .notResponding: "Server Not Responding"
+        case .keyCantBeUsed: "Key Can't Be Used"
+        case .noAnswer, .nameNotFound, .deviceLocked, .invalidPort: nil
+        }
+    }
+}
+
+extension TerminalDisconnectReason {
+    /// What Remux says caused it, standing on its own: the panel shows it under the title, Add Server by itself. Nil
+    /// when the cause isn't known. `serverName` is the server's name in Remux.
+    func causeMessage(serverName: String) -> String? {
+        switch cause {
+        case .connectionRefused:
+            "\(serverName) refused the connection. Check the address and port, and make sure SSH is running."
+        case .noAnswer:
+            "No answer from \(serverName). Make sure it's on, and check the address, port, network, or VPN."
+        case .nameNotFound(let host):
+            "Remux couldn't find \(host). Check the address, network, or VPN."
+        case .notResponding:
+            "Remux reached \(serverName), but the SSH connection timed out."
+        case .invalidPort:
+            "The port for \(serverName) must be between 1 and 65535."
+        case .keyCantBeUsed, .deviceLocked:
+            // The error's own sentence, which other screens show too.
+            message
+        case nil:
+            nil
+        }
     }
 }

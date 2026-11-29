@@ -374,7 +374,7 @@ enum RemuxSSHConfigurationError: LocalizedError, Equatable {
 enum RemuxSSHConnectError: LocalizedError {
     /// The TCP connection couldn't be opened: the name didn't resolve, no route, refused, timed out, and the like.
     case unreachable(underlying: any Error)
-    /// The TCP connection opened, but the server didn't finish signing in before the connect allowance ran out.
+    /// The TCP connection opened, but SSH didn't finish signing in before the connect allowance ran out.
     case noSSHResponse
 
     var errorDescription: String? {
@@ -382,50 +382,55 @@ enum RemuxSSHConnectError: LocalizedError {
         case .unreachable:
             "Remux couldn't connect to the server."
         case .noSSHResponse:
-            "The server accepted the connection but didn't finish signing in in time."
+            "Remux reached the server, but the SSH connection timed out."
         }
     }
 
-    /// What the system reported, in its own words, for the details line.
-    var reason: String? {
+    /// What caused it, as far as the system's errors say. The system's own words stay in the error, for the trace
+    /// and logs.
+    var cause: TerminalDisconnectReason.Cause? {
         switch self {
-        case .unreachable(let underlying):
-            Self.systemReason(underlying)
         case .noSSHResponse:
-            errorDescription
+            return .notResponding
+        case .unreachable(let lookup as NIOConnectionError):
+            let lookupError = (lookup.dnsAError ?? lookup.dnsAAAAError) as? SocketAddressError.UnknownHost
+            return Self.cause(
+                attempts: lookup.connectionErrors.map(\.error),
+                lookupErrorCode: lookupError?.errorCode,
+                host: lookup.host
+            )
+        case .unreachable(let underlying):
+            // A direct connect, or the whole attempt timing out, is the one attempt.
+            return Self.cause(attempts: [underlying], lookupErrorCode: nil, host: "")
         }
     }
 
-    private static func systemReason(_ error: any Error) -> String? {
-        if let error = error as? IOError {
-            return String(cString: strerror(error.errnoCode))
+    /// A refusal on any address says the server is there but not taking connections on that port, so it outranks the
+    /// others; nothing but timeouts and missing routes means nothing answered; no attempt and an unknown name means
+    /// the name didn't resolve. Anything else is left unnamed.
+    static func cause(
+        attempts: [any Error],
+        lookupErrorCode: Int?,
+        host: String
+    ) -> TerminalDisconnectReason.Cause? {
+        if attempts.contains(where: { ($0 as? IOError)?.errnoCode == ECONNREFUSED }) {
+            return .connectionRefused
         }
-        if let error = error as? NIOConnectionError {
-            if let attempt = error.connectionErrors.last {
-                return systemReason(attempt.error)
-            }
-            guard let lookupError = error.dnsAError ?? error.dnsAAAAError else { return nil }
-            guard let unknownHost = lookupError as? SocketAddressError.UnknownHost else {
-                return lookupFailedReason
-            }
-            return lookupReason(errorCode: unknownHost.errorCode, resolverText: unknownHost.errorDescription)
+        if !attempts.isEmpty, attempts.allSatisfy(isNoAnswer) {
+            return .noAnswer
         }
-        if case .connectTimeout? = error as? ChannelError {
-            return "The connection timed out."
+        if attempts.isEmpty, lookupErrorCode == Int(EAI_NONAME) {
+            return .nameNotFound(host: host)
         }
         return nil
     }
 
-    private static let lookupFailedReason = "The server's address couldn't be looked up."
-
-    /// The details line for a failed lookup, from the resolver's code and words. A name that doesn't exist reads
-    /// plainly; any other failure, such as a resolver that couldn't answer, keeps the resolver's words, which say which.
-    static func lookupReason(errorCode: Int, resolverText: String) -> String {
-        if errorCode == Int(EAI_NONAME) {
-            return "The server's address couldn't be found."
+    private static func isNoAnswer(_ error: any Error) -> Bool {
+        if case .connectTimeout? = error as? ChannelError {
+            return true
         }
-        guard let first = resolverText.first else { return lookupFailedReason }
-        return first.uppercased() + resolverText.dropFirst()
+        guard let error = error as? IOError else { return false }
+        return [ETIMEDOUT, EHOSTUNREACH, ENETUNREACH, EHOSTDOWN].contains(error.errnoCode)
     }
 }
 

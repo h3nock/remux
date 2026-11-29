@@ -51,7 +51,17 @@ struct TerminalRuntimeStatusPresentation: Equatable, Sendable {
     }
 
     private static func disconnectedLabel(for reason: TerminalDisconnectReason) -> String {
-        switch reason.kind {
+        switch reason.cause {
+        case .connectionRefused?:
+            return "Refused"
+        case .notResponding?:
+            return "Not Responding"
+        case .keyCantBeUsed?:
+            return "Key Error"
+        case .noAnswer?, .nameNotFound?, .deviceLocked?, .invalidPort?, nil:
+            break
+        }
+        return switch reason.kind {
         case .authentication:
             "Auth Failed"
         case .verificationExpired:

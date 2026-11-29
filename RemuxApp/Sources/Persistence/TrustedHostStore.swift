@@ -28,7 +28,7 @@ enum TrustedHostStoreError: LocalizedError, Sendable {
         case .staleHostKeyTrust(let host):
             return "The SSH host key trust state for \(host) changed. Try connecting again."
         case .invalidHostKey:
-            return "Remux could not read the SSH host key."
+            return "Remux couldn't read the SSH host key."
         }
     }
 }

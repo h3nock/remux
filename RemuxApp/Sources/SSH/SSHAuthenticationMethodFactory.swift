@@ -71,9 +71,13 @@ struct SSHPreparedAuthentication: Sendable {
 /// in Add Server as well as for a saved server.
 struct SSHPrivateKeyUnreadableError: LocalizedError {
     let underlying: any Error
+    /// Whether the key is encrypted, so the passphrase is the likely cause.
+    let isEncrypted: Bool
 
     var errorDescription: String? {
-        "This private key couldn't be read with this passphrase, or isn't in a format Remux supports."
+        isEncrypted
+            ? "Remux couldn't unlock this key. Re-enter its passphrase, or choose a different key."
+            : "Remux couldn't read this key. Choose a different key."
     }
 }
 
@@ -99,7 +103,7 @@ enum SSHAuthenticationMethodFactory {
             do {
                 return try decode(inspection, decryptionKey: decryptionKey, username: username)
             } catch {
-                throw SSHPrivateKeyUnreadableError(underlying: error)
+                throw SSHPrivateKeyUnreadableError(underlying: error, isEncrypted: inspection.isEncrypted)
             }
         }
     }
