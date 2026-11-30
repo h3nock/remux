@@ -629,6 +629,24 @@ final class HerdrCoreConnectionTests: XCTestCase {
         XCTAssertEqual(ends.reasons, [.unresponsive])
     }
 
+    /// Calls queued with the hello run out with it; the connection ends, and they fail with that, not one by one.
+    func testTheHellosRunningOutEndsTheConnectionAheadOfTheCallsQueuedWithIt() async throws {
+        let clock = ManualClock()
+        let transport = FakeBridgeTransport()
+        let connection = HerdrCoreConnection(transport: transport, clock: clock)
+        var queued: [HerdrCoreCall<CoreTestNamed>] = []
+        for name in ["t1", "t2", "t3", "t4"] {
+            queued.append(try await connection.call("terminal.get", CoreTestNamed(name: name), returning: CoreTestNamed.self))
+        }
+        let opening = Task { try await connection.open() }
+        _ = try await transport.written(0)
+        clock.advance(by: .seconds(11))
+        await Self.assertThrows(.unresponsive) { _ = try await opening.value }
+        for call in queued {
+            await Self.assertThrows(.unresponsive) { _ = try await call.value }
+        }
+    }
+
     /// The deadline sleeps until the soonest wait and wakes for nothing else: not while idle, and not for a call
     /// already answered.
     func testTheDeadlineWakesOnlyForTheSoonestWait() async throws {

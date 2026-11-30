@@ -645,8 +645,7 @@ actor HerdrCoreConnection {
     private var nextDue: ContinuousClock.Instant? {
         var due: ContinuousClock.Instant?
         for call in pending.values where !call.expired {
-            let callDue = max(call.queuedAt, lastHeard) + call.budget
-            due = min(due ?? callDue, callDue)
+            due = min(due ?? self.due(call), self.due(call))
         }
         if receivers.values.contains(where: \.isEvents) {
             let silence = lastHeard + timing.subscription
@@ -679,15 +678,21 @@ actor HerdrCoreConnection {
         armedDue = nil
     }
 
-    /// A subscription's silence, or the hello's, ends the connection; another call that has waited too long fails
-    /// alone.
+    private func due(_ call: Pending) -> ContinuousClock.Instant {
+        max(call.queuedAt, lastHeard) + call.budget
+    }
+
+    /// A subscription's silence, or the hello's, ends the connection, ahead of any call due with it; another call
+    /// that has waited too long fails alone.
     private func expireDue() async {
         let now = now()
         if receivers.values.contains(where: \.isEvents), lastHeard + timing.subscription <= now {
             return await end(.unresponsive, cause: .unresponsive)
         }
-        for (id, call) in pending where !call.expired && max(call.queuedAt, lastHeard) + call.budget <= now {
-            if id == HerdrCoreWire.helloID { return await end(.unresponsive, cause: .unresponsive) }
+        if let hello = pending[HerdrCoreWire.helloID], due(hello) <= now {
+            return await end(.unresponsive, cause: .unresponsive)
+        }
+        for (id, call) in pending where !call.expired && due(call) <= now {
             if call.open == nil {
                 pending[id] = nil
             } else {
