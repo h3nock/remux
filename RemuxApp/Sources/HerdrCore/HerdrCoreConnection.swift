@@ -283,13 +283,7 @@ actor HerdrCoreConnection {
 
     /// Ends the connection and returns once it has ended, as `onEnd` then hears.
     func close() async {
-        await end(.closed, cause: givenUpCause)
-    }
-
-    /// What giving up says of the path: unknown while the hello may be on its way and is unanswered, nothing
-    /// otherwise.
-    private var givenUpCause: HerdrBridgeCloseCause {
-        outbox.withLock { $0.helloTaken } && !framed ? .givenUpWhileOpening : .finished
+        await end(.closed, cause: nil)
     }
 
     // MARK: - Calls
@@ -713,14 +707,20 @@ actor HerdrCoreConnection {
     /// The bridge closes before anyone hears of the end: an invalidating close hands the SSH connection back as
     /// not reusable before it returns (`HerdrSSHBridge.close`), so a reconnect that follows can't be given it. An
     /// ending that comes meanwhile waits for the same teardown.
-    private func end(_ reason: HerdrCoreConnectionError, cause: HerdrBridgeCloseCause) async {
+    ///
+    /// A nil `cause` is the owner giving up, which leaves the path in doubt only while the hello may be on its way
+    /// and is unanswered. That is read as the outbox closes, in the same lock, since the writer takes the hello off
+    /// the actor until then.
+    private func end(_ reason: HerdrCoreConnectionError, cause: HerdrBridgeCloseCause?) async {
         if let teardown { return await teardown.value }
         ending = reason
-        outbox.withLock { outbox in
+        let helloTaken = outbox.withLock { outbox in
             outbox.isClosed = true
             outbox.bytes = []
             outbox.owed = [:]
+            return outbox.helloTaken
         }
+        let cause = cause ?? (helloTaken && !framed ? .givenUpWhileOpening : .finished)
         wakeWriter.finish()
         let calls = Array(pending.values)
         let ended = Array(receivers.values)
