@@ -177,7 +177,7 @@ final class TmuxScreenModel: ObservableObject {
         // An area that can't be measured leaves the keyboard's window as it is.
         guard let runtime, let viewport = try? runtime.measureTmuxViewport(size: request.size, scale: request.scale)
         else { return }
-        session.setKeyboardTarget((viewport.columns, viewport.rows))
+        session.setKeyboardTarget(viewport.rows)
     }
 
     private func prepareInitialViewport(

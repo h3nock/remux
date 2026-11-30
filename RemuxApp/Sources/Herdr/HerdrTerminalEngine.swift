@@ -12,6 +12,8 @@ struct HerdrPaneLayout: Equatable, Sendable {
         var name = ""
         /// The directory of the pane's foreground program, else of its shell; empty when unknown.
         var path = ""
+        /// The pane's program shows the alternate screen, as a full-screen program does.
+        var alternateScreen = false
     }
 
     /// The tab the surface shows: the snapshot's focused tab.
@@ -137,8 +139,6 @@ enum HerdrEngineUpdate: Sendable {
     /// Each listed pane's scrolling, whenever any of it changed. Kept out of the layout because the
     /// history grows with every line a program prints.
     case paneScroll([String: HerdrPaneScroll])
-    /// The pane watched for the keyboard swap was painted with new content, at this revision.
-    case keyboardPanePainted(revision: UInt64, connection: UInt64)
     /// Ghostty couldn't make or paint the pane's terminal. It isn't painted again until the pane leaves
     /// the layout or a new connection begins; a terminal it already had keeps its last frame.
     case paneTerminalFailed(paneID: String)
@@ -242,8 +242,9 @@ struct HerdrEngineFeed: Sendable {
         await engine.releaseZooms(within: stepTime, done: done, connection: connection)
     }
 
-    func resize(columns: UInt16, rows: UInt16) async {
-        await engine.resize(columns: columns, rows: rows, connection: connection)
+    /// `redrawOf`: the pane on screen whose rows the keyboard changes, held until its program has redrawn.
+    func resize(columns: UInt16, rows: UInt16, redrawOf paneID: String? = nil) async {
+        await engine.resize(columns: columns, rows: rows, redrawOf: paneID, connection: connection)
     }
 
     /// Input for `target`, sent when Herdr takes it as it arrives (`HerdrTerminalEngine.send(_:to:connection:)`).
@@ -764,9 +765,10 @@ actor HerdrTerminalEngine {
     private var borders: [HerdrBorderLine] = []
     private var bordersMayHaveChanged = true
     private var paintsPopup = false
-    /// The pane whose paints are reported for the keyboard swap (`watchKeyboardPane`).
-    private var keyboardPaneID: String?
-    private var keyboardWatchRevision: UInt64 = 0
+    /// The keyboard's wait for a full-screen program to redraw at new rows (slide-then-swap): frames of its pane at
+    /// other rows than those on screen aren't drawn until it's over, so the pane keeps its last picture.
+    private var keyboardWait: (paneID: String, wait: TerminalRedrawWait, seen: (revision: UInt64, rows: UInt16)?)?
+    private var keyboardWaitTimer: Task<Void, Never>?
     private var paintsPopupRevision: UInt64 = 0
     /// The popup open as the frames drawn last tell, and the tab of the frame that showed it: Herdr sends a
     /// popup only to a client on the tab it was opened on (`server/headless/render.rs`), and takes its input
@@ -1194,6 +1196,7 @@ actor HerdrTerminalEngine {
     }
 
     private func endRequests() {
+        endKeyboardWait(drawing: false)
         endFind()
         findBlocksInput = false
         unpaintedFindReveal = nil
@@ -1233,6 +1236,8 @@ actor HerdrTerminalEngine {
     @discardableResult
     fileprivate func start(_ view: HerdrView, within deadline: Duration, connection: UInt64) -> UInt64? {
         guard state == .running, connection == self.connection, let outbox, release == nil else { return nil }
+        // The request holds its frames from here on and draws the one that completes it.
+        endKeyboardWait(drawing: false)
         endFind()
         let snapshot = presentation.snapshot
         switch view {
@@ -2057,10 +2062,13 @@ actor HerdrTerminalEngine {
         lane.dropSteps(of: request.id)
     }
 
-    /// The screen's size changed while a request is in progress: only a frame at the new size completes
-    /// it, as Herdr's client drops its evidence on a resize.
-    fileprivate func resize(columns: UInt16, rows: UInt16, connection: UInt64) {
-        guard connection == self.connection, request?.inProgress == true else { return }
+    /// The screen's size changed. A change of rows for the keyboard (`redrawOf`, the pane on screen) waits for that
+    /// pane's program to redraw at them; any other resize ends such a wait. While a request is in progress only a
+    /// frame at the new size completes it, as Herdr's client drops its evidence on a resize.
+    fileprivate func resize(columns: UInt16, rows: UInt16, redrawOf paneID: String?, connection: UInt64) {
+        guard connection == self.connection else { return }
+        waitForKeyboardRedraw(of: paneID, rows: rows)
+        guard request?.inProgress == true else { return }
         request?.columns = max(columns, 1)
         request?.rows = max(rows, 1)
         request?.received = nil
@@ -2171,14 +2179,6 @@ actor HerdrTerminalEngine {
         }
     }
 
-    /// Reports each paint of `paneID`'s new content while the keyboard swap waits for its program's redraw; nil
-    /// stops. Only a newer `revision` than the last applies, since the owner's calls may arrive out of order.
-    func watchKeyboardPane(_ paneID: String?, revision: UInt64) {
-        guard revision > keyboardWatchRevision else { return }
-        keyboardWatchRevision = revision
-        keyboardPaneID = paneID
-    }
-
     /// Ends the engine: nothing is painted or woken again, and every producer is freed. Renderers keep
     /// the terminals they hold until they close.
     func stop() {
@@ -2225,11 +2225,91 @@ actor HerdrTerminalEngine {
         guard let (snapshot, surface) = presentation.presented,
               PaintedSurface(of: surface) != paintedSurface
         else { return }
-        if !holdsFrames { draw(surface, snapshot: snapshot) }
+        if !holdsFrames, !keyboardWaitHolds(surface, snapshot: snapshot) { draw(surface, snapshot: snapshot) }
         if request?.inProgress == true {
             request?.received = (surface.projectionRevision, surface.frame.width, surface.frame.height)
             completeIfReady()
         }
+    }
+
+    // MARK: Keyboard redraw wait
+
+    private func waitForKeyboardRedraw(of paneID: String?, rows: UInt16) {
+        // Herdr answers a resize with a whole frame at the new size, which draws as usual.
+        guard let paneID, state == .running, let layout, layout.panes.map(\.paneID) == [paneID] else {
+            endKeyboardWait(drawing: false)
+            return
+        }
+        if var current = keyboardWait, current.paneID == paneID {
+            current.wait.retarget(rows)
+            keyboardWait = current
+        } else {
+            endKeyboardWait(drawing: true)
+            guard rows != layout.rows else { return }
+            keyboardWait = (paneID, TerminalRedrawWait(shownRows: layout.rows, targetRows: rows, askedAt: .now), nil)
+        }
+        GhosttyRuntimeTrace.perf("herdrhold.ask pane=\(paneID) rows=\(rows)")
+        armKeyboardWaitTimer()
+    }
+
+    /// Whether the keyboard's wait keeps `surface` off screen. A surface that shows anything but the waiting pane,
+    /// alone in an unzoomed tab, with no popup and on the alternate screen, ends the wait and shows as it comes.
+    private func keyboardWaitHolds(_ surface: HerdrPaneSurfaceFrame, snapshot: HerdrSnapshot) -> Bool {
+        guard var current = keyboardWait else { return false }
+        let tab = snapshot.tabs.first { $0.tabID == snapshot.focusedTabID }
+        guard let tab, !tab.zoomed, surface.popup == nil,
+              snapshot.panes.filter({ $0.tabID == tab.tabID }).map(\.paneID) == [current.paneID],
+              let pane = surface.panes.first(where: { $0.paneID == current.paneID }), pane.alternateScreenActive
+        else {
+            endKeyboardWait(drawing: false)
+            return false
+        }
+        let now = ContinuousClock.now
+        var verdict = current.wait.rowsChanged(to: surface.frame.height, drawn: true, at: now)
+        // The gate runs for every new snapshot too: only new rows or a new revision of the pane's content tell
+        // what its program drew.
+        if current.seen?.revision != pane.contentRevision || current.seen?.rows != surface.frame.height {
+            current.seen = (pane.contentRevision, surface.frame.height)
+            verdict = current.wait.progressed(
+                revision: pane.contentRevision, busy: !pane.contentRevision.isMultiple(of: 2), at: now
+            )
+        }
+        keyboardWait = current
+        switch verdict {
+        case .live:
+            return false
+        case .hold:
+            armKeyboardWaitTimer()
+            return true
+        case .show:
+            endKeyboardWait(drawing: false)
+            return false
+        }
+    }
+
+    private func armKeyboardWaitTimer() {
+        keyboardWaitTimer?.cancel()
+        guard let due = keyboardWait?.wait.due else { return }
+        keyboardWaitTimer = Task { [weak self] in
+            try? await Task.sleep(until: due, clock: .continuous)
+            guard !Task.isCancelled else { return }
+            await self?.keyboardWaitTimerFired()
+        }
+    }
+
+    private func keyboardWaitTimerFired() {
+        guard let current = keyboardWait else { return }
+        if current.wait.verdict(at: .now) == .show { endKeyboardWait(drawing: true) } else { armKeyboardWaitTimer() }
+    }
+
+    /// Ends the wait; `drawing` draws the newest frame it kept off screen.
+    private func endKeyboardWait(drawing: Bool) {
+        keyboardWaitTimer?.cancel()
+        keyboardWaitTimer = nil
+        guard let current = keyboardWait else { return }
+        keyboardWait = nil
+        GhosttyRuntimeTrace.perf("herdrhold.end pane=\(current.paneID) drawing=\(drawing)")
+        if drawing { paintPresented() }
     }
 
     private func draw(_ surface: HerdrPaneSurfaceFrame, snapshot: HerdrSnapshot) {
@@ -2331,9 +2411,6 @@ actor HerdrTerminalEngine {
         painting.content = content
         wake(&painting, target: target)
         terminals[target] = painting
-        if let keyboardPaneID, target == .pane(keyboardPaneID), let content {
-            continuation.yield(.keyboardPanePainted(revision: content.revision, connection: connection))
-        }
         return false
     }
 
@@ -2399,7 +2476,8 @@ actor HerdrTerminalEngine {
                     paneID: paneID,
                     innerRect: surface.panes.first { $0.paneID == paneID }?.innerRect,
                     name: Self.name(ofPane: paneID, in: snapshot),
-                    path: snapshot.currentDirectory(ofPane: paneID) ?? ""
+                    path: snapshot.currentDirectory(ofPane: paneID) ?? "",
+                    alternateScreen: surface.panes.first { $0.paneID == paneID }?.alternateScreenActive ?? false
                 )
             },
             borders: borders,

@@ -1795,7 +1795,7 @@ private final class PaneWakeCounter {
 
     var callbacks: TmuxSessionController.Callbacks {
         var callbacks = TmuxSessionController.Callbacks()
-        callbacks.onActivePaneChanged = { [self] paneID in
+        callbacks.onActivePaneChanged = { [self] paneID, _, _ in
             MainActor.assumeIsolated {
                 if paneID == 0 { count += 1 }
             }

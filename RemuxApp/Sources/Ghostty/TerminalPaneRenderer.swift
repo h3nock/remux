@@ -61,6 +61,8 @@ final class TerminalPaneRenderer {
     private var renderer: NativeRenderer?
     private(set) var managedSurface: GhosttyManagedSurface?
     private var presented = false
+    /// The renderer draws nothing new while set, so its last frame stays on screen (`setHoldsFrame`).
+    private var holdsFrame = false
     private var focused = false
     private var sceneActive = true
     private var lifecycle = Lifecycle.active
@@ -418,6 +420,14 @@ final class TerminalPaneRenderer {
         applyPresentationActivity()
     }
 
+    /// Keeps the frame on screen while the pane's terminal passes through states that mustn't show, by drawing
+    /// nothing new until released; focus and readiness are unchanged.
+    func setHoldsFrame(_ holds: Bool) {
+        guard lifecycle != .closed, lifecycle != .closing, holds != holdsFrame else { return }
+        holdsFrame = holds
+        applyPresentationActivity()
+    }
+
     func setFocused(_ focused: Bool) {
         guard lifecycle != .closed, lifecycle != .closing else { return }
         guard self.focused != focused else { return }
@@ -434,6 +444,11 @@ final class TerminalPaneRenderer {
 
     func refreshInteractionState() {
         managedSurface?.refreshInteractionState()
+    }
+
+    /// The terminal's interaction state as its renderer reads it now, whether or not a view holds it yet.
+    var interactionState: GhosttySurfaceInteractionState? {
+        renderer?.control.interactionState()
     }
 
     @discardableResult
@@ -737,10 +752,10 @@ final class TerminalPaneRenderer {
         let active = focused && visible
         if let managedSurface {
             managedSurface.setFocused(active)
-            managedSurface.setVisible(visible)
+            managedSurface.setVisible(visible && !holdsFrame)
         } else {
             _ = renderer?.control.setFocused(active)
-            _ = renderer?.control.setVisible(visible)
+            _ = renderer?.control.setVisible(visible && !holdsFrame)
         }
         if let layer = GhosttyIOSurfaceFrame.rendererLayer(in: view.layer) {
             recordFirstFrameIfPublished(on: layer)

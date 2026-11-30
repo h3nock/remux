@@ -269,7 +269,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                     // While the terminal itself holds the software keyboard, the area above it, for a
                     // backend that resizes a full-screen program to it (slide-then-swap).
                     let keyboardViewportRequest: GhosttyKeyboardViewportRequest? =
-                        isSelected && scenePhase == .active
+                        isSelected && scenePhase != .background
                         && inputCoordinator.keyboardOwner == .terminal
                         && inputCoordinator.isSoftwareKeyboardVisible
                         && softwareKeyboardOverlapHeight > 0
@@ -442,7 +442,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                             context: viewportTraceContext
                         )
                     }
-                    .onChange(of: keyboardViewportRequest) { _, request in
+                    .onChange(of: keyboardViewportRequest, initial: true) { _, request in
                         model.updateKeyboardViewport(request)
                     }
                     .onChange(of: liveTerminalViewportSize) { _, newValue in
