@@ -316,8 +316,12 @@ engine on the same bytes.
   its remote-history route all go away.
 - **Fidelity.** The phone's terminal state matches the server's:
   - modes, kitty keyboard flags, synchronized output and hyperlinks;
-  - kitty graphics, because the snapshot decoder handles images [fork:
-    decoder progress kinds for images in upstream `snapshot.h`].
+  - kitty graphics: upstream's snapshot decoder reports images, per the
+    progress kinds in upstream `snapshot.h`. That the fork's restore keeps
+    them is [inferred].
+  - Scrollback travelling in Rex's snapshot is [inferred] from Snapshot v1
+    covering scrollback and from Hashimoto's remarks about native scrollback.
+    See section 7, item 2.
 - **Cost.** Bandwidth is just program output, as with SSH. The server never
   re-renders per client, and the phone never re-paints cells.
 
@@ -374,6 +378,14 @@ yet linked as products. [remux]
   2. `HTTPRequestEncoder` and `ByteToMessageHandler(HTTPResponseDecoder)`;
   3. `NIOHTTPClientUpgradeHandler`;
   4. `WebSocketFrameEncoder` and `WebSocketFrameDecoder`, with client masking.
+- `WebSocketFrameDecoder` and the client upgrader default to
+  `maxFrameSize = 1 << 14` (16 KiB). [swift-nio 2.98.0 source]
+  - Raise it to at least 64 KiB for data and to the welcome's
+    `max_message_bytes` (1 MiB) for control.
+  - Add `NIOWebSocketFrameAggregator` so control messages split into
+    continuation frames arrive whole.
+  - Data messages carry no meaning at their boundaries, so frames can go to the
+    filter as they arrive.
 - `URLSessionWebSocketTask` can't run over an SSH channel. Use it only for the
   Tailscale route.
 
@@ -509,9 +521,18 @@ and does not block attach.
 | Focus in and out | `block.event` `{type:"focus",payload:{action:"in"/"out"}}` | |
 | Scrolling the normal screen | **Local.** The viewport scrolls the replica's own scrollback. | Herdr has no equivalent. |
 
-**Ordering.** `block.event` and `client.key` run in arrival order on one
-connection. [spec] Remux's command-completion awaits
-(`sendKeyEventAwaitingCommandCompletion`) map onto awaiting the response.
+**Ordering and latency.**
+
+- `block.event` and `client.key` run in arrival order on one connection.
+  [spec] Pipeline them: send each keystroke without waiting for the previous
+  response, and let the server keep the order. Remux's command-completion
+  awaits (`sendKeyEventAwaitingCommandCompletion`) then await only their own
+  response.
+- `terminal.write` is not ordered, so the mouse and wheel fallback must keep
+  one write in flight per block. That limits it to one write per round trip.
+  Merge every report queued while a write is in flight into the next write,
+  so a flick's reports are batched rather than dropped or delayed one by one.
+  Rex's iOS app sends 300–600 reports a second after a flick. [remux: 7be39d1]
 
 ### 4.5 Size ownership: a policy for phones
 
@@ -526,21 +547,37 @@ connection. [spec] Remux's command-completion awaits
   `restore`).
 - Every change sends `block_owner_changed`.
 
+A `terminal.resize` from a client that doesn't own the block is stored and
+applies only once that client becomes the owner. `terminal.size` lists every
+client's last requested size. [spec]
+
+**Remux can't draw another client's grid yet.**
+
+- Every pane the phone shows today is at the phone's own grid. tmux follows
+  the client size Remux sets, and Herdr follows the phone's size or its direct
+  attach lock.
+- With `backend_sized_grid` on, a surface whose view holds a different grid
+  *keeps its last frame* and does not draw the new grid. [fork header,
+  `ghostty_terminal_surface_config_s`] [remux: `TerminalPaneRenderer.swift:793`]
+- So showing a Mac-sized grid on the phone (scaled to fit, or panned) is
+  **new UI work**, not an existing mechanism.
+
 **What the phone should do:**
 
-1. **On attach,** claim every visible block with `request`.
-   - Unowned blocks (no Mac attached) follow the phone at once.
-   - Blocks the Mac owns stay at the Mac's size. The phone draws that grid with
-     `backend_sized_grid`, fitted to width with horizontal pan, the same
-     surface behaviour as for a tmux pane of another size. [remux:
-     `backend_sized_grid = true`]
-2. **When the user wants a fit,** for example when the keyboard opens on a
-   pane or they tap "Fit to phone", take the focused block with `take`, then
-   `terminal.resize` to the phone's grid.
-   - This is the counterpart of `claimActiveTmuxViewportIfNeeded` and
+1. **Default, as tmux parity: take what is shown.**
+   - While a session is in the foreground, `take` the blocks of the shown
+     window, then `terminal.resize` them to the phone's grid.
+   - This matches what Remux's tmux attach does today. tmux's default
+     `window-size latest` resizes windows to the most recently active client,
+     which is the phone.
+   - It is the counterpart of `claimActiveTmuxViewportIfNeeded` and
      `reclaimActiveTmuxViewport`.
-   - Show that the Mac's pane is now at phone size. Every
-     `block_owner_changed` names the owner.
+   - Show that a Mac pane is at phone size. Every `block_owner_changed` names
+     the owner.
+2. **Optional "Don't resize my Mac" mode.**
+   - Claim with `request` only. Unowned blocks follow the phone; blocks the Mac
+     owns stay at the Mac's size.
+   - This needs the new draw-at-another-grid UI described above (milestone 4).
 3. **On background, leaving the session or closing the screen,** call
    `session.disown_block`, so ownership goes back to the Mac in line.
    - rex-start owns the focused pane and disowns everything when inactive.
@@ -593,9 +630,22 @@ connection. [spec] Remux's command-completion awaits
   - For blocks with no stream, call `terminal.format` in VT format and feed the
     result once into a small throwaway producer. This gives an accurate static
     thumbnail with no long-lived stream.
-- **Compression.** Use `permessage-deflate` on control only; data is never
-  compressed. [spec] Bulk output is already as small as the program wrote it.
-  SSH compression is optional.
+  - Limits on that approach:
+    - `format` returns the screen *and the scrollback*, with no screen-only
+      option. [spec]
+    - Always set `max_bytes`. Without it, a large history fails with
+      `too_large`. With it, the reply returns the first part and an `id` for
+      `blob_read`.
+    - The spec says `modes` and `ports` "don't wake an idle terminal" and says
+      nothing similar for `format`. `format` may un-park a parked terminal.
+      [inferred]
+    - So fetch previews only for tiles actually on screen. Opening the stream
+      instead costs one snapshot, which may be cheaper.
+- **Compression.** Data is never compressed. [spec] Bulk output is already as
+  small as the program wrote it.
+  - SwiftNIO's `NIOWebSocket` has no `permessage-deflate`, so control goes
+    uncompressed too, which the server accepts. [spec]
+  - SSH compression is optional if JSON volume matters.
 - **Back-pressure.** With streamlocal or exec channels, reading on demand
   bounds the server through the SSH window (2 MiB), as `HerdrSSHBridge` does
   today. [remux] The server then holds output, and after 60 s away
@@ -718,7 +768,12 @@ This is a mechanical change that makes the Rex work additive.
 `SavedWorkspace.init(from:)` decodes `backend` with
 `decodeIfPresent(SessionBackend.self, …) ?? .tmux`, and `JSONFileStore` decodes
 `[Record]` in one pass. An older build that meets `"backend": "rex"` therefore
-throws, and loses **every** saved workspace, not only the Rex one.
+throws `JSONFileStoreError.decodeFailed` for the whole file.
+
+What the user sees: at launch, `RemuxRootModel` catches the error and goes to
+the failed state ("Remux could not decode workspaces.json"), and the library
+doesn't load at all. Nothing is overwritten, so upgrading again recovers.
+That is no data loss, but the app is unusable after a downgrade.
 
 Before or with the first Rex build:
 
@@ -763,10 +818,9 @@ Before or with the first Rex build:
 
 ## 6. Milestones
 
-1. **Fork and NIO-SSH groundwork.**
+1. **Fork groundwork.**
    - Add the producer snapshot-restore API (section 4.3), with tests against
      captured streams.
-   - Add `direct-streamlocal@openssh.com` to `swift-nio-ssh`.
    - Link `NIOWebSocket` and `NIOHTTP1`.
    - Make workspace decoding tolerant of unknown backends (section 5.6).
 2. **Headless Rex core (unit-tested with fixtures).**
@@ -774,7 +828,9 @@ Before or with the first Rex build:
      the `seq` merge, reconnect tokens.
    - `RexDataStream`: ticket, HELLO, WELCOME, REJECT, RESUME, close codes.
    - `RexStreamFilter`, `RexPaneReplica`.
-   - The exec-relay transport first, then streamlocal.
+   - Transport: the exec relay first, which needs no fork change. Then add
+     `direct-streamlocal@openssh.com` to `swift-nio-ssh` and switch to it
+     before release.
 3. **Single-pane attach.**
    - `RexSessionDiscovery`, `SessionBackend.rex`, `RexScreenModel` and the
      adapter.
@@ -782,7 +838,8 @@ Before or with the first Rex build:
      selection and copy, recovery.
 4. **Full topology.**
    - Windows and tabs, splits and zoom from `session.view`.
-   - The ownership policy.
+   - The ownership policy, including drawing another client's grid for
+     "Don't resize my Mac" mode (section 4.5).
    - Previews through `terminal.format`.
    - Floating layers as popups.
 5. **Rex-native features.** Agent status, ports and localhost preview, uploads,
@@ -793,8 +850,8 @@ Before or with the first Rex build:
 
 ## 7. Needs a live Rex server
 
-The owner has Rex on a Mac and a phone. Commit messages such as 7be39d1
-measure Rex's own iOS scrolling.
+Commit 7be39d1 already measures Rex's iOS app, so these checks can run
+against a real server.
 
 1. Capture `/api/help` and `/llms.txt` from the target server build. Settle
    the `mouse`, `wheel` and `key` payload schemas for `block.event`.
