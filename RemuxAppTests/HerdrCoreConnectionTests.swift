@@ -192,6 +192,30 @@ final class HerdrCoreConnectionTests: XCTestCase {
         XCTAssertEqual(laterName, "still open")
     }
 
+    /// A result Remux can't read fails its call alone; a channel it names is closed, and what came early on it
+    /// is dropped.
+    func testAChannelResultThatDoesntReadFailsAloneAndClosesItsChannel() async throws {
+        let ends = EndRecorder()
+        let (transport, connection) = try await opened(onEnd: ends.record)
+        let subscribing = try await connection.subscribe(snapshot: CoreTestSnapshot.self, event: CoreTestEvent.self)
+        await transport.serve(Self.frame(3, CoreTest.event(6)))
+        await transport.serve(Self.reply(1, #"{"channel":3,"seq":"five","terminals":[]}"#))
+        let unreadable = HerdrCoreWireError.invalidMessage("the result of events.subscribe")
+        await Self.assertThrows(unreadable) { _ = try await subscribing.value }
+
+        let attaching = try await connection.attach(CoreTestAttachParams(terminal: "t1", cols: 60, rows: 12), returning: CoreTestAttachReply.self)
+        await transport.serve(Self.reply(2, #"{"channel":4,"terminal":"t1"}"#))
+        await Self.assertThrows(HerdrCoreWireError.invalidMessage("the result of terminal.attach")) { _ = try await attaching.value }
+
+        let written = try await Self.waitForWritten(transport) { $0.contains(.close(3)) && $0.contains(.close(4)) }
+        XCTAssertEqual(written.filter { $0.kind == .close }, [.close(3), .close(4)])
+        let later = try await connection.call("terminal.get", CoreTestNamed(name: "t1"), returning: CoreTestNamed.self)
+        await transport.serve(Self.reply(3, #"{"name":"still open"}"#))
+        let name = try await later.value.name
+        XCTAssertEqual(name, "still open")
+        XCTAssertEqual(ends.reasons, [])
+    }
+
     // MARK: - Frames before their channel's announcement
 
     /// `events.subscribe` opens its channel unpaused, so events can go out before its answer (`api.rs`
@@ -710,6 +734,20 @@ final class HerdrCoreConnectionTests: XCTestCase {
             XCTFail("didn't throw", file: file, line: line)
         } catch {
             XCTAssertEqual(error as? HerdrCoreCallError, expected, "\(error)", file: file, line: line)
+        }
+    }
+
+    private static func assertThrows(
+        _ expected: HerdrCoreWireError,
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ body: () async throws -> Void
+    ) async {
+        do {
+            try await body()
+            XCTFail("didn't throw", file: file, line: line)
+        } catch {
+            XCTAssertEqual(error as? HerdrCoreWireError, expected, "\(error)", file: file, line: line)
         }
     }
 

@@ -285,9 +285,7 @@ actor HerdrCoreConnection {
         snapshot: Snapshot.Type,
         event: Event.Type
     ) throws -> HerdrCoreCall<HerdrCoreSubscription<Snapshot, Event>> {
-        try request("events.subscribe", HerdrCoreNoParams(), decode: {
-            try $0.decode(HerdrCoreSubscribed<Snapshot>.self, forKey: .result)
-        }, open: { [weak self] value in
+        try request("events.subscribe", HerdrCoreNoParams(), decode: Self.opening(HerdrCoreSubscribed<Snapshot>.self), open: { [weak self] value in
             let subscribed = value as! HerdrCoreSubscribed<Snapshot>
             let (notifications, continuation) = AsyncThrowingStream<HerdrCoreNotification<Snapshot, Event>, Error>
                 .makeStream()
@@ -306,7 +304,7 @@ actor HerdrCoreConnection {
         _ params: some Encodable & Sendable,
         returning: Reply.Type
     ) throws -> HerdrCoreCall<HerdrCoreAttachment<Reply>> {
-        try request("terminal.attach", params, decode: { try $0.decode(Reply.self, forKey: .result) }, open: { [weak self] value in
+        try request("terminal.attach", params, decode: Self.opening(Reply.self), open: { [weak self] value in
             let reply = value as! Reply
             let (events, continuation) = AsyncThrowingStream<HerdrCoreStreamEvent, Error>.makeStream()
             self?.closeWhenAbandoned(continuation, channel: reply.channel)
@@ -316,6 +314,27 @@ actor HerdrCoreConnection {
                 result: HerdrCoreAttachment(reply: reply, stream: HerdrCoreStream(channel: reply.channel, events: events))
             )
         })
+    }
+
+    /// Decodes a channel-opening call's result. One that isn't its type still names the channel core opened where
+    /// it can, so that channel is closed instead of left streaming to nobody.
+    private static func opening<Reply: HerdrCoreChannelReply>(_ type: Reply.Type) -> HerdrCoreRPC.ResultDecoder {
+        { container in
+            do {
+                return try container.decode(Reply.self, forKey: .result)
+            } catch {
+                guard let opened = try? container.decode(OpenedChannel.self, forKey: .result) else { throw error }
+                throw UnreadableOpening(channel: opened.channel)
+            }
+        }
+    }
+
+    private struct OpenedChannel: Decodable {
+        let channel: UInt32
+    }
+
+    private struct UnreadableOpening: Error {
+        let channel: UInt32
     }
 
     /// A stream its reader drops, or stops reading, closes its channel. Core never numbers a channel twice
@@ -512,7 +531,12 @@ actor HerdrCoreConnection {
         switch outcome {
         case .error(let error):
             _ = call.complete(.failure(error))
-        case .result(.failure):
+        case .result(.failure(let error)):
+            // One record core describes differently fails its own call, not every pane on the connection.
+            if let unreadable = error as? UnreadableOpening {
+                early[unreadable.channel] = nil
+                send(.close(unreadable.channel))
+            }
             _ = call.complete(.failure(HerdrCoreWireError.invalidMessage("the result of \(call.method)")))
         case .result(.success(let value)):
             guard let open = call.open else {
