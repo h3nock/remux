@@ -1,0 +1,661 @@
+import Foundation
+import Synchronization
+import XCTest
+@testable import Remux
+
+/// One framed connection to core over an in-memory bridge: the recorded 0.1.22 conversation replayed, and made-up
+/// streams for what a recording can't hold on demand.
+final class HerdrCoreConnectionTests: XCTestCase {
+    /// Long enough that no outcome depends on scheduling delays.
+    private let relaxed = HerdrCoreConnection.Timing(reply: .seconds(60), subscription: .seconds(60))
+
+    // MARK: - Opening
+
+    func testTheOpeningWriteCarriesTheHelloThenTheQueuedCalls() async throws {
+        let transport = FakeBridgeTransport()
+        let connection = HerdrCoreConnection(transport: transport, timing: relaxed)
+        let list = try await connection.call("terminal.list", HerdrCoreNoParams(), returning: CoreTestNamed.self)
+        let subscription = try await connection.subscribe(snapshot: CoreTestSnapshot.self, event: CoreTestEvent.self)
+        await transport.serve(try Self.hello())
+        let hello = try await connection.open()
+        XCTAssertEqual(hello.version, "0.1.22")
+
+        let opening = try await transport.written(0)
+        XCTAssertEqual(opening, HerdrCoreWire.hello
+            + Self.frame(0, #"{"id":1,"jsonrpc":"2.0","method":"terminal.list","params":{}}"#)
+            + Self.frame(0, #"{"id":2,"jsonrpc":"2.0","method":"events.subscribe","params":{}}"#))
+
+        await transport.serve(Self.reply(1, #"{"name":"list"}"#))
+        let listed = try await list.value
+        XCTAssertEqual(listed.name, "list")
+        let doc = try await connection.call("doc.get", CoreTestNamed(name: "herdr-app"), returning: CoreTestNamed.self)
+        let next = try await transport.written(1)
+        XCTAssertEqual(next, Self.frame(0, #"{"id":3,"jsonrpc":"2.0","method":"doc.get","params":{"name":"herdr-app"}}"#))
+        await transport.finishServing()
+        await Self.assertThrows(.closed) { _ = try await doc.value }
+        await Self.assertThrows(.closed) { _ = try await subscription.value }
+    }
+
+    func testGivingUpOnTheOpeningEndsTheConnection() async throws {
+        let transport = FakeBridgeTransport()
+        let ends = EndRecorder()
+        let connection = HerdrCoreConnection(transport: transport, timing: relaxed, onEnd: ends.record)
+        let list = try await connection.call("terminal.list", HerdrCoreNoParams(), returning: CoreTestNamed.self)
+        let opening = Task { try await connection.open() }
+        _ = try await transport.written(0)
+        opening.cancel()
+        await Self.assertThrows(CancellationError.self) { _ = try await opening.value }
+        await Self.assertThrows(.closed) { _ = try await list.value }
+        let closed = await transport.closed()
+        XCTAssertTrue(closed)
+        let closes = await transport.closes
+        XCTAssertEqual(closes, [.givenUpWhileOpening])
+        XCTAssertEqual(ends.reasons, [.closed])
+    }
+
+    func testARefusedHelloFailsTheOpenAndTheQueuedCalls() async throws {
+        let transport = FakeBridgeTransport()
+        let ends = EndRecorder()
+        let connection = HerdrCoreConnection(transport: transport, timing: relaxed, onEnd: ends.record)
+        let list = try await connection.call("terminal.list", HerdrCoreNoParams(), returning: CoreTestNamed.self)
+        await transport.serve(Array((#"{"error":{"code":-32000,"data":{"hint":"this core speaks generation 2","kind":"unsupported_generation"},"message":"protocol generation 1 not supported"},"id":0,"jsonrpc":"2.0"}"# + "\n").utf8))
+        let refusal = HerdrCoreConnectionError.refused(HerdrCoreCallError(
+            code: -32000, kind: "unsupported_generation", message: "protocol generation 1 not supported", hint: "this core speaks generation 2"
+        ))
+        await Self.assertThrows(refusal) { _ = try await connection.open() }
+        await Self.assertThrows(refusal) { _ = try await list.value }
+        let closed = await transport.closed()
+        XCTAssertTrue(closed)
+        let closes = await transport.closes
+        XCTAssertEqual(closes, [.finished])
+        XCTAssertEqual(ends.reasons, [refusal])
+    }
+
+    func testAHelloMustAnswerItsIdAndOfferWhatRemuxCalls() async throws {
+        let cases: [([UInt8], String)] = [
+            (try Self.hello(id: 3), "its first reply isn't the hello's"),
+            (try Self.hello { $0["methods"] = ($0["methods"] as? [String] ?? []).filter { $0 != "events.subscribe" } }, "it lacks events.subscribe"),
+        ]
+        for (line, reason) in cases {
+            let transport = FakeBridgeTransport()
+            let connection = HerdrCoreConnection(transport: transport, timing: relaxed)
+            await transport.serve(line)
+            await Self.assertThrows(.incompatible(reason)) { _ = try await connection.open() }
+        }
+    }
+
+    // MARK: - The recorded conversation
+
+    /// The recording's two attaches and its subscription, with every frame where core sent it, whatever the read
+    /// sizes. The recording numbered its hello 1; Remux numbers it 0, so its ids are read one lower.
+    func testReplaysTheRecordedConversationTheSameWhateverTheReadSizes() async throws {
+        let recording = try CoreRecording.load()
+        let stream = try Self.numberedFromZero(recording)
+        let whole = try await replay(stream, inChunksOf: stream.count)
+        for size in [1, 7, 64] {
+            let chunked = try await replay(stream, inChunksOf: size)
+            XCTAssertEqual(chunked, whole, "read \(size) bytes at a time")
+        }
+
+        let payloads = recording.expected.server.frames.map(\.bytes)
+        let first = CoreTestAttachReply(channel: 1, terminal: .init(address: "t1", cols: 60, rows: 12), automaticInput: true, resizeNotifications: false)
+        XCTAssertEqual(whole, Replayed(
+            version: recording.expected.hello.version,
+            attaches: [first, CoreTestAttachReply(channel: 2, terminal: first.terminal, automaticInput: true, resizeNotifications: false)],
+            streams: [
+                [.data(payloads[1]), .closed(nil)],
+                [.data(payloads[4]), .data(payloads[5]), .data(payloads[6]), .data(payloads[7]), .data(payloads[10]), .closed(nil)],
+            ],
+            snapshot: CoreTestSnapshot(seq: 5, terminals: [.init(address: "t1")]),
+            notifications: [
+                .event(CoreTestEvent(seq: 6, type: "size", terminal: "t1")),
+                .event(CoreTestEvent(seq: 7, type: "size", terminal: "t1")),
+            ],
+            notificationsEnd: .closed,
+            ends: [.closed],
+            closes: [.finished]
+        ))
+    }
+
+    private struct Replayed: Equatable {
+        let version: String
+        let attaches: [CoreTestAttachReply]
+        let streams: [[HerdrCoreStreamEvent]]
+        let snapshot: CoreTestSnapshot
+        let notifications: [HerdrCoreNotification<CoreTestSnapshot, CoreTestEvent>]
+        let notificationsEnd: HerdrCoreConnectionError?
+        let ends: [HerdrCoreConnectionError]
+        let closes: [HerdrBridgeCloseCause]
+    }
+
+    private func replay(_ stream: [UInt8], inChunksOf size: Int) async throws -> Replayed {
+        let transport = FakeBridgeTransport()
+        let ends = EndRecorder()
+        let connection = HerdrCoreConnection(transport: transport, timing: relaxed, onEnd: ends.record)
+        let first = try await connection.attach(CoreTestAttachParams(terminal: "t1", cols: 60, rows: 12), returning: CoreTestAttachReply.self)
+        let second = try await connection.attach(CoreTestAttachParams(terminal: "t1", cols: 60, rows: 12, history: 50), returning: CoreTestAttachReply.self)
+        let subscribing = try await connection.subscribe(snapshot: CoreTestSnapshot.self, event: CoreTestEvent.self)
+        await transport.serve(stream, inChunksOf: size)
+        await transport.finishServing()
+        let hello = try await connection.open()
+        let attaches = [try await first.value, try await second.value]
+        let subscription = try await subscribing.value
+        var streams: [[HerdrCoreStreamEvent]] = []
+        for attachment in attaches {
+            let (events, end) = try await Self.drain(attachment.stream.events)
+            XCTAssertNil(end, "a stream core closed finishes")
+            streams.append(events)
+        }
+        let (notifications, notificationsEnd) = try await Self.drain(subscription.notifications)
+        _ = await transport.closed()
+        return Replayed(
+            version: hello.version,
+            attaches: attaches.map(\.reply),
+            streams: streams,
+            snapshot: subscription.snapshot,
+            notifications: notifications,
+            notificationsEnd: notificationsEnd,
+            ends: ends.reasons,
+            closes: await transport.closes
+        )
+    }
+
+    // MARK: - Replies
+
+    func testRepliesReachTheirCallsInWhateverOrderTheyCome() async throws {
+        let (transport, connection) = try await opened()
+        let one = try await connection.call("terminal.get", CoreTestNamed(name: "t1"), returning: CoreTestNamed.self)
+        let two = try await connection.call("terminal.get", CoreTestNamed(name: "t2"), returning: CoreTestNamed.self)
+        await transport.serve(Self.reply(2, #"{"name":"two"}"#))
+        await transport.serve(Self.reply(1, #"{"name":"one"}"#))
+        let answers = [try await one.value.name, try await two.value.name]
+        XCTAssertEqual(answers, ["one", "two"])
+    }
+
+    func testAnErrorReplyFailsOnlyItsCall() async throws {
+        let (transport, connection) = try await opened()
+        let missing = try await connection.call("terminal.get", CoreTestNamed(name: "t9"), returning: CoreTestNamed.self)
+        let present = try await connection.call("terminal.get", CoreTestNamed(name: "t1"), returning: CoreTestNamed.self)
+        await transport.serve(Self.frame(0, #"{"error":{"code":-32000,"data":{"hint":"see `hc ls --all`","kind":"not_found"},"message":"no terminal t9"},"id":1,"jsonrpc":"2.0"}"#))
+        await transport.serve(Self.reply(2, #"{"name":"t1"}"#))
+        do {
+            _ = try await missing.value
+            XCTFail("answered")
+        } catch let error as HerdrCoreCallError {
+            XCTAssertEqual(error, HerdrCoreCallError(code: -32000, kind: "not_found", message: "no terminal t9", hint: "see `hc ls --all`"))
+        }
+        let name = try await present.value.name
+        XCTAssertEqual(name, "t1")
+        let later = try await connection.call("terminal.get", CoreTestNamed(name: "t1"), returning: CoreTestNamed.self)
+        await transport.serve(Self.reply(3, #"{"name":"still open"}"#))
+        let laterName = try await later.value.name
+        XCTAssertEqual(laterName, "still open")
+    }
+
+    // MARK: - Frames before their channel's announcement
+
+    /// `events.subscribe` opens its channel unpaused, so events can go out before its answer (`api.rs`
+    /// `events_subscribe`). They follow the snapshot, in order, a line split across two of them included.
+    func testEventsBeforeTheSubscriptionsAnswerAreHeldThenFollowTheSnapshot() async throws {
+        let (transport, connection) = try await opened()
+        let subscribing = try await connection.subscribe(snapshot: CoreTestSnapshot.self, event: CoreTestEvent.self)
+        let early = Array((CoreTest.event(6) + CoreTest.event(7)).utf8)
+        let cut = early.count - 20
+        await transport.serve(Self.frame(3, Array(early[..<cut])))
+        await transport.serve(Self.frame(3, Array(early[cut...])))
+        await transport.serve(Self.reply(1, #"{"channel":3,"seq":5,"terminals":[]}"#))
+        await transport.serve(Self.frame(3, CoreTest.event(8)))
+        await transport.finishServing()
+        let subscription = try await subscribing.value
+        XCTAssertEqual(subscription.snapshot.seq, 5)
+        let (notifications, end) = try await Self.drain(subscription.notifications)
+        XCTAssertEqual(notifications.map(\.seq), [6, 7, 8])
+        XCTAssertEqual(end, .closed)
+    }
+
+    func testFramesForAChannelNothingIsOpeningAreDropped() async throws {
+        let (transport, connection) = try await opened()
+        await transport.serve(Self.frame(4, "before"))
+        // The read after that one: the frame has been taken.
+        _ = await transport.waitForReads(3)
+        let attaching = try await connection.attach(CoreTestAttachParams(terminal: "t1", cols: 60, rows: 12), returning: CoreTestAttachReply.self)
+        await transport.serve(Self.reply(1, Self.attachResult(channel: 4)) + Self.frame(4, "after"))
+        await transport.finishServing()
+        let (events, _) = try await Self.drain(try await attaching.value.stream.events)
+        XCTAssertEqual(events, [.data(Array("after".utf8))])
+    }
+
+    /// A failed attach across machines closes the channel it made before its error goes (`remote/viewers.rs`
+    /// `attach`), so held frames can belong to a channel no reply announces. Core never numbers a channel twice
+    /// (`wire.rs` `Conn::new_channel`); this stream does, to show the leftovers are gone.
+    func testHeldFramesForAChannelNeverAnnouncedAreDiscarded() async throws {
+        let (transport, connection) = try await opened()
+        let failing = try await connection.attach(CoreTestAttachParams(terminal: "far/t1", cols: 60, rows: 12), returning: CoreTestAttachReply.self)
+        await transport.serve(Self.frame(5, "stray") + HerdrCoreFrame.close(5).bytes)
+        await transport.serve(Self.frame(0, #"{"error":{"code":-32000,"data":{"hint":"","kind":"unavailable"},"message":"lost the line"},"id":1,"jsonrpc":"2.0"}"#))
+        await Self.assertThrows(HerdrCoreCallError(code: -32000, kind: "unavailable", message: "lost the line", hint: "")) {
+            _ = try await failing.value
+        }
+        let attaching = try await connection.attach(CoreTestAttachParams(terminal: "t1", cols: 60, rows: 12), returning: CoreTestAttachReply.self)
+        await transport.serve(Self.reply(2, Self.attachResult(channel: 5)) + Self.frame(5, "mine"))
+        await transport.finishServing()
+        let (events, _) = try await Self.drain(try await attaching.value.stream.events)
+        XCTAssertEqual(events, [.data(Array("mine".utf8))])
+    }
+
+    // MARK: - Event order
+
+    func testStaleEventsAreDroppedMissedReplacesTheSnapshotAndAGapEndsTheConnection() async throws {
+        let ends = EndRecorder()
+        let (transport, connection) = try await opened(onEnd: ends.record)
+        let subscription = try await subscribed(transport, connection, id: 1, seq: 5)
+        let waiting = try await connection.call("terminal.list", HerdrCoreNoParams(), returning: CoreTestNamed.self)
+        let lines = CoreTest.event(5) + CoreTest.event(6) + CoreTest.missed(9, terminals: ["t2"]) + CoreTest.event(9)
+            + CoreTest.event(10) + CoreTest.event(12)
+        await transport.serve(Self.frame(3, lines))
+        let gap = HerdrCoreConnectionError.wire(.eventGap(after: 10, at: 12))
+        let (notifications, end) = try await Self.drain(subscription.notifications)
+        XCTAssertEqual(notifications, [
+            .event(CoreTestEvent(seq: 6, type: "status", terminal: "t1")),
+            .missed(CoreTestSnapshot(seq: 9, terminals: [.init(address: "t2")])),
+            .event(CoreTestEvent(seq: 10, type: "status", terminal: "t1")),
+        ])
+        XCTAssertEqual(end, gap)
+        await Self.assertThrows(gap) { _ = try await waiting.value }
+        let closed = await transport.closed()
+        XCTAssertTrue(closed)
+        XCTAssertEqual(ends.reasons, [gap])
+    }
+
+    func testAHeartbeatAheadOfTheLastEventEndsTheConnection() async throws {
+        let (transport, connection) = try await opened()
+        let subscription = try await subscribed(transport, connection, id: 1, seq: 5)
+        await transport.serve(Self.frame(3, CoreTest.heartbeat(5) + CoreTest.event(6) + CoreTest.heartbeat(6) + CoreTest.heartbeat(8)))
+        let (notifications, end) = try await Self.drain(subscription.notifications)
+        XCTAssertEqual(notifications.map(\.seq), [6])
+        XCTAssertEqual(end, .wire(.eventGap(after: 6, at: 8)))
+    }
+
+    // MARK: - Cancellation
+
+    func testAnAttachGivenUpBeforeItsReplyHasItsChannelClosed() async throws {
+        let (transport, connection) = try await opened()
+        _ = try await connection.attach(CoreTestAttachParams(terminal: "t1", cols: 60, rows: 12), returning: CoreTestAttachReply.self)
+        let cancelled = try await connection.attach(CoreTestAttachParams(terminal: "t2", cols: 60, rows: 12), returning: CoreTestAttachReply.self)
+        let waiter = Task { try await cancelled.value }
+        waiter.cancel()
+        await Self.assertThrows(CancellationError.self) { _ = try await waiter.value }
+
+        await transport.serve(Self.reply(1, Self.attachResult(channel: 4)))
+        await transport.serve(Self.reply(2, Self.attachResult(channel: 5)))
+        let written = try await Self.waitForWritten(transport) { $0.contains(.close(4)) && $0.contains(.close(5)) }
+        XCTAssertEqual(Set(written.filter { $0.kind == .close }.map(\.channel)), [4, 5])
+    }
+
+    /// An observer's grid comes as RESIZE ahead of the paint it applies to, and a program's end as CLOSE with its
+    /// reason (`runtime.rs` `finish`).
+    func testAnAttachStreamCarriesItsGridItsBytesAndItsEndInOrder() async throws {
+        let (transport, connection) = try await opened()
+        let attaching = try await connection.attach(CoreTestAttachParams(terminal: "t1", cols: 60, rows: 12), returning: CoreTestAttachReply.self)
+        await transport.serve(Self.reply(1, Self.attachResult(channel: 4)))
+        let attachment = try await attaching.value
+        let end = #"{"exit_code":3,"finished_ms":1795817933490,"reason":"exited","signal":null}"#
+        await transport.serve(HerdrCoreFrame.resize(4, columns: 300, rows: 2).bytes + Self.frame(4, "paint")
+            + HerdrCoreFrame(channel: 4, kind: .close, payload: Array(end.utf8)).bytes)
+        let (events, finish) = try await Self.drain(attachment.stream.events)
+        XCTAssertEqual(events, [
+            .resize(columns: 300, rows: 2),
+            .data(Array("paint".utf8)),
+            .closed(HerdrCoreStreamEnd(reason: "exited", exitCode: 3, signal: nil)),
+        ])
+        XCTAssertNil(finish)
+    }
+
+    func testAStreamNobodyReadsIsClosedWhenItsNextFrameComes() async throws {
+        let (transport, connection) = try await opened()
+        let attaching = try await connection.attach(CoreTestAttachParams(terminal: "t1", cols: 60, rows: 12), returning: CoreTestAttachReply.self)
+        await transport.serve(Self.reply(1, Self.attachResult(channel: 4)))
+        _ = try await attaching.value
+        await transport.serve(Self.frame(4, "unread"))
+        let written = try await Self.waitForWritten(transport) { $0.contains(.close(4)) }
+        XCTAssertEqual(written.filter { $0.kind == .close }, [.close(4)])
+    }
+
+    // MARK: - Ending
+
+    func testACutMidFrameEndsTheConnectionOnceAndFailsEverything() async throws {
+        let ends = EndRecorder()
+        let (transport, connection) = try await opened(onEnd: ends.record)
+        let subscription = try await subscribed(transport, connection, id: 1, seq: 5)
+        let attaching = try await connection.attach(CoreTestAttachParams(terminal: "t1", cols: 60, rows: 12), returning: CoreTestAttachReply.self)
+        await transport.serve(Self.reply(2, Self.attachResult(channel: 4)))
+        let attachment = try await attaching.value
+        let waiting = try await connection.call("terminal.list", HerdrCoreNoParams(), returning: CoreTestNamed.self)
+        await transport.serve(Array(Self.frame(4, "cut short").prefix(12)))
+        await transport.finishServing()
+
+        let truncated = HerdrCoreConnectionError.wire(.truncated)
+        await Self.assertThrows(truncated) { _ = try await waiting.value }
+        let (_, attachEnd) = try await Self.drain(attachment.stream.events)
+        XCTAssertEqual(attachEnd, truncated)
+        let (_, eventsEnd) = try await Self.drain(subscription.notifications)
+        XCTAssertEqual(eventsEnd, truncated)
+        let closed = await transport.closed()
+        XCTAssertTrue(closed)
+        let closes = await transport.closes
+        XCTAssertEqual(closes, [.finished])
+        XCTAssertEqual(ends.reasons, [truncated])
+        let late = try await connection.call("terminal.list", HerdrCoreNoParams(), returning: CoreTestNamed.self)
+        await Self.assertThrows(truncated) { _ = try await late.value }
+        XCTAssertFalse(connection.send(.data(4, Array("k".utf8))))
+    }
+
+    func testTheConnectionEndsOnceHoweverManyWaysItEnds() async throws {
+        let ends = EndRecorder()
+        let (transport, connection) = try await opened(onEnd: ends.record)
+        let waiting = try await connection.call("terminal.list", HerdrCoreNoParams(), returning: CoreTestNamed.self)
+        await transport.failWrites(with: HerdrBridgeError.channel("gone"))
+        async let closing: Void = connection.close()
+        async let eof: Void = transport.finishServing()
+        connection.send(.data(0, Array("{}".utf8)))
+        _ = await (closing, eof)
+        await connection.close()
+        let closed = await transport.closed()
+        XCTAssertTrue(closed)
+        // Room for a second ending to show itself.
+        try await Task.sleep(for: .milliseconds(100))
+
+        let reasons = ends.reasons
+        XCTAssertEqual(reasons.count, 1)
+        let reason = try XCTUnwrap(reasons.first)
+        await Self.assertThrows(reason) { _ = try await waiting.value }
+        let closes = await transport.closes
+        XCTAssertEqual(closes.count, 1)
+    }
+
+    // MARK: - Credit
+
+    /// The event channel is credited by itself in batches, the start of a line longer than the window included,
+    /// so the line can finish. An attach stream is credited only as its reader says.
+    func testCreditGoesInBatchesItselfOnTheEventChannelAndAsItsReaderSaysOnAnAttach() async throws {
+        let (transport, connection) = try await opened()
+        let subscription = try await subscribed(transport, connection, id: 1, seq: 0)
+        let attaching = try await connection.attach(CoreTestAttachParams(terminal: "t1", cols: 60, rows: 12), returning: CoreTestAttachReply.self)
+        await transport.serve(Self.reply(2, Self.attachResult(channel: 4)))
+        // Held, since a stream nobody reads is closed.
+        let attachment = try await attaching.value
+
+        let long = Array(#"{"jsonrpc":"2.0","method":"event","params":{"data":{"title":""#.utf8)
+            + [UInt8](repeating: UInt8(ascii: "a"), count: HerdrCoreWire.window + 40_000)
+            + Array(#""},"seq":1,"terminal":"t1","type":"title"}}"#.utf8) + [0x0A]
+        let chunk = 16 * 1024
+        let frames = stride(from: 0, to: long.count, by: chunk).map { Array(long[$0..<min($0 + chunk, long.count)]) }
+        // Core stops at its window until credited; what was credited before then lets the line go on.
+        let windowFrames = HerdrCoreWire.window / chunk
+        for frame in frames[..<windowFrames] {
+            await transport.serve(Self.frame(3, frame))
+        }
+        try await Self.waitForWritten(transport) { $0.filter { $0.kind == .credit }.count == windowFrames * chunk / HerdrCoreWire.creditBatch }
+        for frame in frames[windowFrames...] {
+            await transport.serve(Self.frame(3, frame))
+        }
+        await transport.serve(Self.frame(3, CoreTest.heartbeat(1) + CoreTest.heartbeat(1)))
+        await transport.serve(Self.frame(4, [UInt8](repeating: 0x41, count: 90_000)))
+        let sync = try await connection.call("terminal.get", CoreTestNamed(name: "t1"), returning: CoreTestNamed.self)
+        await transport.serve(Self.reply(3, #"{"name":"t1"}"#))
+        _ = try await sync.value
+
+        connection.credit(4, bytes: 10_000)
+        connection.credit(4, bytes: 60_000)
+        connection.credit(4, bytes: 5)
+        connection.flushCredit(4)
+        connection.flushCredit(4)
+        await connection.closeChannel(4)
+        connection.credit(4, bytes: 70_000)
+        connection.flushCredit(4)
+        connection.send(.focus(9, focused: true))
+        let written = try await Self.waitForWritten(transport) { $0.last == .focus(9, focused: true) }
+
+        let batch = UInt32(HerdrCoreWire.creditBatch)
+        XCTAssertEqual(written.filter { $0.kind == .credit }, [
+            .credit(3, count: batch), .credit(3, count: batch), .credit(3, count: batch), .credit(3, count: batch),
+            .credit(4, count: 70_000), .credit(4, count: 5),
+        ])
+        await transport.finishServing()
+        let (notifications, _) = try await Self.drain(subscription.notifications)
+        XCTAssertEqual(notifications.map(\.seq), [1])
+        withExtendedLifetime(attachment) {}
+    }
+
+    // MARK: - Silence
+
+    func testSilenceEndsTheConnectionOnlyWhileAReplyIsAwaited() async throws {
+        let clock = ManualClock()
+        let ends = EndRecorder()
+        let (transport, connection) = try await opened(clock: clock, onEnd: ends.record)
+        clock.advance(by: .seconds(3600))
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(ends.reasons, [], "no deadline while nothing is awaited")
+
+        let waiting = try await connection.call("terminal.list", HerdrCoreNoParams(), returning: CoreTestNamed.self)
+        clock.advance(by: .seconds(9))
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(ends.reasons, [], "silence counts from the call")
+        clock.advance(by: .seconds(2))
+        await Self.assertThrows(.unresponsive) { _ = try await waiting.value }
+        let closed = await transport.closed()
+        XCTAssertTrue(closed)
+        let closes = await transport.closes
+        XCTAssertEqual(closes, [.unresponsive])
+    }
+
+    func testASubscriptionLastsWhileHeartbeatsComeAndEndsWhenTheyStop() async throws {
+        let clock = ManualClock()
+        let ends = EndRecorder()
+        let (transport, connection) = try await opened(clock: clock, onEnd: ends.record)
+        let subscription = try await subscribed(transport, connection, id: 1, seq: 5)
+        clock.advance(by: .seconds(44))
+        await transport.serve(Self.frame(3, CoreTest.heartbeat(5)))
+        // The read after the hello, the subscription's answer and the heartbeat: the heartbeat has been taken.
+        _ = await transport.waitForReads(4)
+        clock.advance(by: .seconds(44))
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(ends.reasons, [], "the heartbeat 44 s in moved the deadline on")
+        clock.advance(by: .seconds(2))
+        let (_, end) = try await Self.drain(subscription.notifications)
+        XCTAssertEqual(end, .unresponsive)
+        let closed = await transport.closed()
+        XCTAssertTrue(closed)
+        let closes = await transport.closes
+        XCTAssertEqual(closes, [.unresponsive])
+    }
+
+    // MARK: - Helpers
+
+    private func opened<C: Clock>(
+        clock: C = ContinuousClock(),
+        onEnd: @escaping @Sendable (HerdrCoreConnectionError) -> Void = { _ in }
+    ) async throws -> (FakeBridgeTransport, HerdrCoreConnection) where C.Instant == ContinuousClock.Instant {
+        let transport = FakeBridgeTransport()
+        let timing = HerdrCoreConnection.Timing(reply: .seconds(10), subscription: .seconds(45))
+        let connection = HerdrCoreConnection(transport: transport, timing: timing, clock: clock, onEnd: onEnd)
+        await transport.serve(try Self.hello())
+        _ = try await connection.open()
+        return (transport, connection)
+    }
+
+    /// A subscription on channel 3 whose snapshot is at `seq`; `id` is the call's.
+    private func subscribed(
+        _ transport: FakeBridgeTransport,
+        _ connection: HerdrCoreConnection,
+        id: UInt64,
+        seq: UInt64
+    ) async throws -> HerdrCoreSubscription<CoreTestSnapshot, CoreTestEvent> {
+        let subscribing = try await connection.subscribe(snapshot: CoreTestSnapshot.self, event: CoreTestEvent.self)
+        await transport.serve(Self.reply(id, #"{"channel":3,"seq":\#(seq),"terminals":[]}"#))
+        return try await subscribing.value
+    }
+
+    /// The recorded hello reply, answering `id`, with its result edited.
+    private static func hello(id: UInt64 = 0, editing edit: (inout [String: Any]) -> Void = { _ in }) throws -> [UInt8] {
+        let recording = try CoreRecording.load()
+        let line = Data(recording.server[..<(recording.expected.server.lines[0].length - 1)])
+        var reply = try XCTUnwrap(try JSONSerialization.jsonObject(with: line) as? [String: Any])
+        var result = try XCTUnwrap(reply["result"] as? [String: Any])
+        edit(&result)
+        reply["result"] = result
+        reply["id"] = id
+        return Array(try JSONSerialization.data(withJSONObject: reply)) + [0x0A]
+    }
+
+    /// The recorded server stream with every reply's id one lower, in place: the hello's 1 and the calls' 2 to 4
+    /// are each one digit, so every recorded length holds.
+    private static func numberedFromZero(_ recording: CoreRecording) throws -> [UInt8] {
+        var stream = recording.server
+        let prefix = Array(#"{"id":"#.utf8)
+        let replies = [recording.expected.server.lines[0].offset]
+            + recording.expected.server.frames.filter { $0.channel == 0 }.map { $0.offset + HerdrCoreWire.headerLength }
+        for start in replies {
+            XCTAssertEqual(Array(stream[start..<(start + prefix.count)]), prefix)
+            let digit = start + prefix.count
+            XCTAssertTrue((UInt8(ascii: "1")...UInt8(ascii: "9")).contains(stream[digit]))
+            XCTAssertEqual(stream[digit + 1], UInt8(ascii: ","))
+            stream[digit] -= 1
+        }
+        return stream
+    }
+
+    private static func attachResult(channel: UInt32) -> String {
+        #"{"automatic_input":true,"channel":\#(channel),"resize_notifications":false,"terminal":{"address":"t1","cols":60,"rows":12}}"#
+    }
+
+    private static func reply(_ id: UInt64, _ result: String) -> [UInt8] {
+        frame(0, #"{"id":\#(id),"jsonrpc":"2.0","result":\#(result)}"#)
+    }
+
+    private static func frame(_ channel: UInt32, _ text: String) -> [UInt8] {
+        frame(channel, Array(text.utf8))
+    }
+
+    private static func frame(_ channel: UInt32, _ payload: [UInt8]) -> [UInt8] {
+        HerdrCoreFrame.data(channel, payload).bytes
+    }
+
+    /// Every frame written after the hello line.
+    private static func writtenFrames(_ transport: FakeBridgeTransport) async throws -> [HerdrCoreFrame] {
+        var bytes: [UInt8] = []
+        for index in 0..<(await transport.writtenCount) {
+            bytes += try await transport.written(index)
+        }
+        return try CoreRecording.split(bytes, inChunksOf: bytes.count).frames
+    }
+
+    /// The frames written, once they satisfy `done`, waiting up to two seconds.
+    @discardableResult
+    private static func waitForWritten(
+        _ transport: FakeBridgeTransport,
+        until done: ([HerdrCoreFrame]) -> Bool
+    ) async throws -> [HerdrCoreFrame] {
+        for _ in 0..<200 {
+            let frames = try await writtenFrames(transport)
+            if done(frames) { return frames }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let frames = try await writtenFrames(transport)
+        XCTFail("not written: \(frames.map { "\($0.channel)/\($0.kind.rawValue)" })")
+        return frames
+    }
+
+    private struct TimedOut: Error {}
+
+    /// Everything a stream yields and how it ended (nil when it finished), within five seconds.
+    private static func drain<Element: Sendable>(
+        _ stream: AsyncThrowingStream<Element, Error>
+    ) async throws -> ([Element], HerdrCoreConnectionError?) {
+        try await withThrowingTaskGroup(of: ([Element], HerdrCoreConnectionError?).self) { group in
+            group.addTask {
+                var elements: [Element] = []
+                do {
+                    for try await element in stream {
+                        elements.append(element)
+                    }
+                    return (elements, nil)
+                } catch let error as HerdrCoreConnectionError {
+                    return (elements, error)
+                }
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(5))
+                throw TimedOut()
+            }
+            defer { group.cancelAll() }
+            return try await group.next()!
+        }
+    }
+
+    private static func assertThrows(
+        _ expected: HerdrCoreConnectionError,
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ body: () async throws -> Void
+    ) async {
+        do {
+            try await body()
+            XCTFail("didn't throw", file: file, line: line)
+        } catch {
+            XCTAssertEqual(error as? HerdrCoreConnectionError, expected, "\(error)", file: file, line: line)
+        }
+    }
+
+    private static func assertThrows(
+        _ expected: HerdrCoreCallError,
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ body: () async throws -> Void
+    ) async {
+        do {
+            try await body()
+            XCTFail("didn't throw", file: file, line: line)
+        } catch {
+            XCTAssertEqual(error as? HerdrCoreCallError, expected, "\(error)", file: file, line: line)
+        }
+    }
+
+    private static func assertThrows<E: Error>(
+        _ expected: E.Type,
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ body: () async throws -> Void
+    ) async {
+        do {
+            try await body()
+            XCTFail("didn't throw", file: file, line: line)
+        } catch {
+            XCTAssertTrue(error is E, "\(error)", file: file, line: line)
+        }
+    }
+}
+
+private struct CoreTestNamed: Codable, Sendable {
+    let name: String
+}
+
+/// Every reason a connection's `onEnd` heard.
+private final class EndRecorder: Sendable {
+    private let heard = Mutex<[HerdrCoreConnectionError]>([])
+
+    var reasons: [HerdrCoreConnectionError] { heard.withLock { $0 } }
+
+    func record(_ reason: HerdrCoreConnectionError) {
+        heard.withLock { $0.append(reason) }
+    }
+}
+
+private extension HerdrCoreNotification {
+    var seq: UInt64 {
+        switch self {
+        case .event(let event): event.seq
+        case .missed(let snapshot): snapshot.seq
+        }
+    }
+}

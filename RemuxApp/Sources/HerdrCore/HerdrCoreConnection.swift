@@ -1,0 +1,635 @@
+import Foundation
+import Synchronization
+
+/// Why a connection to core ended.
+enum HerdrCoreConnectionError: Error, Equatable, LocalizedError {
+    /// The bridge failed as it reports it: the program missing on the server, or the SSH channel.
+    case bridge(HerdrBridgeError)
+    /// The stream failed another way; the text is for the person.
+    case transport(String)
+    case wire(HerdrCoreWireError)
+    /// Core refused the hello.
+    case refused(HerdrCoreCallError)
+    /// Core's hello says it can't serve Remux.
+    case incompatible(String)
+    /// Nothing came from core in time.
+    case unresponsive
+    /// The stream ended, or its owner closed the connection.
+    case closed
+
+    var errorDescription: String? {
+        switch self {
+        case .bridge(let error): error.errorDescription
+        case .transport(let detail): detail
+        case .wire(let error): error.errorDescription
+        case .refused(let error): "Herdr core refused the connection: \(error.message)"
+        case .incompatible(let reason): "This Herdr core can't serve Remux: \(reason)."
+        case .unresponsive: "Herdr core stopped responding."
+        case .closed: "The connection to Herdr core ended."
+        }
+    }
+}
+
+/// A call core has been asked, to wait on once.
+struct HerdrCoreCall<Value: Sendable>: Sendable {
+    fileprivate let values: AsyncThrowingStream<Value, Error>
+
+    /// Core's result. Throws its refusal (`HerdrCoreCallError`), what ended the connection, or
+    /// `CancellationError` when the waiting task is cancelled. A call given up whose result opens a channel has
+    /// that channel closed when the result comes.
+    var value: Value {
+        get async throws {
+            for try await value in values { return value }
+            throw CancellationError()
+        }
+    }
+}
+
+/// What an attach stream carries, in the order core sent it.
+enum HerdrCoreStreamEvent: Equatable, Sendable {
+    /// Terminal bytes, which the reader credits once consumed (`HerdrCoreConnection.credit(_:bytes:)`).
+    case data([UInt8])
+    /// The terminal's grid, for an observer whose attach confirmed `resize_notifications`: it applies before the
+    /// data after it.
+    case resize(columns: UInt16, rows: UInt16)
+    /// Core ended the stream; nothing follows. Nil when it gave no reason it could read.
+    case closed(HerdrCoreStreamEnd?)
+}
+
+/// Why core ended a stream: how the terminal's program ended (`runtime.rs` `finish`).
+struct HerdrCoreStreamEnd: Decodable, Equatable, Sendable {
+    /// `exited`, `killed`, `server_stop`, `signaled` and so on, as a terminal record's `reason`.
+    let reason: String
+    let exitCode: Int32?
+    let signal: Int32?
+
+    private enum CodingKeys: String, CodingKey {
+        case reason, signal
+        case exitCode = "exit_code"
+    }
+}
+
+/// One channel's stream. It finishes after `.closed`, and throws what ended the connection if that came first.
+struct HerdrCoreStream: Sendable {
+    let channel: UInt32
+    let events: AsyncThrowingStream<HerdrCoreStreamEvent, Error>
+}
+
+struct HerdrCoreAttachment<Reply: HerdrCoreChannelReply>: Sendable {
+    let reply: Reply
+    let stream: HerdrCoreStream
+}
+
+struct HerdrCoreSubscription<Snapshot: HerdrCoreSequenced, Event: HerdrCoreSequenced>: Sendable {
+    let channel: UInt32
+    let snapshot: Snapshot
+    /// The changes after `snapshot`, in order; throws what ended the connection.
+    let notifications: AsyncThrowingStream<HerdrCoreNotification<Snapshot, Event>, Error>
+}
+
+/// One framed connection to a core over one bridge: the hello, calls on channel 0, and the channels they
+/// open. It owns the bridge from the start, and only it closes it.
+///
+/// Everything goes out through one locked outbox, in the order it was queued, from any thread without waiting for
+/// the actor; one writer hands the bridge everything queued in one write. Calls queued before `open()` go in the
+/// hello's write, behind it. One reader routes what comes back: replies by id, since core runs calls side by side
+/// (`server.rs` `read_frames`), and each channel's frames to its stream in order.
+///
+/// It ends once, however it ends (`close()`, the bridge's end or failure, bytes that aren't core's, a refused
+/// hello, or silence): every waiting call fails, every stream finishes, its tasks stop and the bridge closes.
+actor HerdrCoreConnection {
+    struct Timing: Sendable {
+        /// Silence that ends the connection while a reply is awaited: core answers the calls Remux makes at once.
+        var reply: Duration = .seconds(10)
+        /// Silence that ends it while a subscription is open and no reply is awaited: three of the heartbeats core
+        /// sends a quiet subscription (`server.rs` `heartbeat_every`, 15 s).
+        var subscription: Duration = .seconds(45)
+    }
+
+    private struct Pending {
+        let method: String
+        let decode: HerdrCoreRPC.ResultDecoder
+        /// For a call whose result opens a channel: what receives the channel's frames, and what the call returns.
+        let open: ((any Sendable) -> Opened)?
+        /// Hands the caller its result or its failure; false when the caller has gone.
+        let complete: (Result<any Sendable, Error>) -> Bool
+    }
+
+    private struct Opened {
+        let channel: UInt32
+        let receiver: Receiver
+        let result: any Sendable
+    }
+
+    private enum Receiver {
+        case stream(AsyncThrowingStream<HerdrCoreStreamEvent, Error>.Continuation)
+        case events(any EventReceiver)
+
+        var isEvents: Bool {
+            if case .events = self { return true }
+            return false
+        }
+
+        func finish(throwing error: Error?) {
+            switch self {
+            case .stream(let continuation): continuation.finish(throwing: error)
+            case .events(let receiver): receiver.finish(throwing: error)
+            }
+        }
+    }
+
+    /// What waits to be written and what each open channel is owed, under one lock, so frames and credit go out
+    /// in the order they were queued.
+    private struct Outbox {
+        var bytes = HerdrCoreWire.hello
+        /// Bytes consumed on each open channel and not yet credited.
+        var owed: [UInt32: Int] = [:]
+        var isClosed = false
+
+        mutating func queue(_ frame: HerdrCoreFrame) -> Bool {
+            guard !isClosed else { return false }
+            frame.append(to: &bytes)
+            return true
+        }
+
+        mutating func credit(_ channel: UInt32, _ count: Int, flush: Bool) -> Bool {
+            guard !isClosed, count >= 0, let before = owed[channel] else { return false }
+            let total = before + count
+            guard total > 0, flush || total >= HerdrCoreWire.creditBatch else {
+                owed[channel] = total
+                return false
+            }
+            owed[channel] = 0
+            HerdrCoreFrame.credit(channel, count: UInt32(clamping: total)).append(to: &bytes)
+            return true
+        }
+
+        mutating func take() -> [UInt8] {
+            let taken = bytes
+            bytes = []
+            return taken
+        }
+    }
+
+    private nonisolated let transport: any HerdrBridgeTransport
+    private let timing: Timing
+    private let now: @Sendable () -> ContinuousClock.Instant
+    private let sleep: @Sendable (ContinuousClock.Instant) async throws -> Void
+    private let onEnd: @Sendable (HerdrCoreConnectionError) -> Void
+    private nonisolated let outbox = Mutex(Outbox())
+    private nonisolated let writes: AsyncStream<Void>
+    private nonisolated let wakeWriter: AsyncStream<Void>.Continuation
+    private let encoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return encoder
+    }()
+    private let decoder = JSONDecoder()
+
+    private var splitter = HerdrCoreFrameSplitter()
+    private var framed = false
+    private var nextID: UInt64 = 1
+    private var pending: [UInt64: Pending] = [:]
+    private var receivers: [UInt32: Receiver] = [:]
+    /// Frames for channels not announced yet, in order, kept only while a call that opens a channel waits for its
+    /// reply. Bounded by core: it sends a channel nobody has credited no more than its window.
+    private var early: [UInt32: [HerdrCoreFrame]] = [:]
+    private var ending: HerdrCoreConnectionError?
+    private var reader: Task<Void, Never>?
+    private var writer: Task<Void, Never>?
+    private var deadline: Task<Void, Never>?
+    /// The silence limit the deadline holds, and when it began to apply.
+    private var armed: (limit: Duration, since: ContinuousClock.Instant)?
+    private var lastHeard: ContinuousClock.Instant
+
+    /// `onEnd` hears once why the connection ended, however it ended.
+    init<C: Clock>(
+        transport: any HerdrBridgeTransport,
+        timing: Timing = Timing(),
+        clock: C = ContinuousClock(),
+        onEnd: @escaping @Sendable (HerdrCoreConnectionError) -> Void = { _ in }
+    ) where C.Instant == ContinuousClock.Instant {
+        self.transport = transport
+        self.timing = timing
+        self.onEnd = onEnd
+        now = { clock.now }
+        sleep = { try await clock.sleep(until: $0, tolerance: nil) }
+        lastHeard = clock.now
+        (writes, wakeWriter) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
+    }
+
+    // MARK: - Opening
+
+    /// Writes the hello and every call queued before it, in one write, and returns core's hello once it is checked:
+    /// it must answer id 0, speak generation 1, switch to framed mode, and offer what Remux uses. A refused or
+    /// unfit hello ends the connection, and the queued calls fail with why. Cancelling it ends the connection.
+    func open() async throws -> HerdrCoreHello {
+        precondition(reader == nil, "A connection opens once.")
+        if let ending { throw ending }
+        let hello: HerdrCoreCall<HerdrCoreHello> = register(HerdrCoreWire.helloID, method: "hello", decode: {
+            try $0.decode(HerdrCoreHello.self, forKey: .result)
+        })
+        lastHeard = now()
+        writer = Task { await self.writeQueued() }
+        reader = Task { await self.readUntilEnd() }
+        wakeWriter.yield()
+        updateDeadline()
+        do {
+            return try await withTaskCancellationHandler {
+                try await hello.value
+            } onCancel: {
+                Task { await self.end(.closed, cause: .givenUpWhileOpening) }
+            }
+        } catch {
+            // The ending a cancellation starts can reach the hello before the cancellation does.
+            if Task.isCancelled { throw CancellationError() }
+            throw error
+        }
+    }
+
+    /// Ends the connection, as `onEnd` then hears.
+    func close() async {
+        await end(.closed, cause: .finished)
+    }
+
+    // MARK: - Calls
+
+    /// Asks core `method` behind everything queued before it, without waiting for the answer.
+    func call<Value: Decodable & Sendable>(
+        _ method: String,
+        _ params: some Encodable & Sendable,
+        returning: Value.Type = Value.self
+    ) throws -> HerdrCoreCall<Value> {
+        try request(method, params, decode: { try $0.decode(Value.self, forKey: .result) })
+    }
+
+    /// Subscribes to every change, unfiltered, so each event reaches it in order (`HerdrCoreEventReader`). The
+    /// channel opens unpaused, so events can come before the answer (`api.rs` `events_subscribe`); they are held
+    /// and follow the snapshot. Its channel is credited as it arrives.
+    func subscribe<Snapshot: HerdrCoreSequenced, Event: HerdrCoreSequenced>(
+        snapshot: Snapshot.Type,
+        event: Event.Type
+    ) throws -> HerdrCoreCall<HerdrCoreSubscription<Snapshot, Event>> {
+        try request("events.subscribe", HerdrCoreNoParams(), decode: {
+            try $0.decode(HerdrCoreSubscribed<Snapshot>.self, forKey: .result)
+        }, open: { value in
+            let subscribed = value as! HerdrCoreSubscribed<Snapshot>
+            let (notifications, continuation) = AsyncThrowingStream<HerdrCoreNotification<Snapshot, Event>, Error>
+                .makeStream()
+            return Opened(
+                channel: subscribed.channel,
+                receiver: .events(EventChannel(reader: HerdrCoreEventReader(after: subscribed.snapshot), continuation: continuation)),
+                result: HerdrCoreSubscription(channel: subscribed.channel, snapshot: subscribed.snapshot, notifications: notifications)
+            )
+        })
+    }
+
+    /// Attaches to a terminal. Its stream gets no credit but what its reader gives (`credit(_:bytes:)`), so a
+    /// stream nobody draws stops at core's window.
+    func attach<Reply: HerdrCoreChannelReply>(
+        _ params: some Encodable & Sendable,
+        returning: Reply.Type
+    ) throws -> HerdrCoreCall<HerdrCoreAttachment<Reply>> {
+        try request("terminal.attach", params, decode: { try $0.decode(Reply.self, forKey: .result) }, open: { value in
+            let reply = value as! Reply
+            let (events, continuation) = AsyncThrowingStream<HerdrCoreStreamEvent, Error>.makeStream()
+            return Opened(
+                channel: reply.channel,
+                receiver: .stream(continuation),
+                result: HerdrCoreAttachment(reply: reply, stream: HerdrCoreStream(channel: reply.channel, events: events))
+            )
+        })
+    }
+
+    private func request<Value: Sendable>(
+        _ method: String,
+        _ params: some Encodable & Sendable,
+        decode: @escaping HerdrCoreRPC.ResultDecoder,
+        open: ((any Sendable) -> Opened)? = nil
+    ) throws -> HerdrCoreCall<Value> {
+        let payload = try [UInt8](encoder.encode(HerdrCoreRPC.Request(id: nextID, method: method, params: params)))
+        // Core ends the connection on a longer frame, so only this call is refused, as core refuses its own
+        // (`remote.rs` `call_into`).
+        guard payload.count <= HerdrCoreWire.maximumPayload else {
+            throw HerdrCoreWireError.frameTooLarge(payload.count)
+        }
+        let call: HerdrCoreCall<Value> = register(nextID, method: method, decode: decode, open: open)
+        nextID += 1
+        if ending == nil {
+            send(.data(0, payload))
+            updateDeadline()
+        }
+        return call
+    }
+
+    private func register<Value: Sendable>(
+        _ id: UInt64,
+        method: String,
+        decode: @escaping HerdrCoreRPC.ResultDecoder,
+        open: ((any Sendable) -> Opened)? = nil
+    ) -> HerdrCoreCall<Value> {
+        let (values, continuation) = AsyncThrowingStream<Value, Error>.makeStream()
+        if let ending {
+            continuation.finish(throwing: ending)
+        } else {
+            pending[id] = Pending(method: method, decode: decode, open: open) { result in
+                switch result {
+                case .success(let value):
+                    defer { continuation.finish() }
+                    if case .terminated = continuation.yield(value as! Value) { return false }
+                    return true
+                case .failure(let error):
+                    continuation.finish(throwing: error)
+                    return true
+                }
+            }
+        }
+        return HerdrCoreCall(values: values)
+    }
+
+    // MARK: - Sending on channels
+
+    /// Queues a frame behind everything queued before it, without waiting. False after the connection ended, or
+    /// for a payload longer than core takes, which would end the connection.
+    @discardableResult
+    nonisolated func send(_ frame: HerdrCoreFrame) -> Bool {
+        guard frame.payload.count <= HerdrCoreWire.maximumPayload else { return false }
+        let queued = outbox.withLock { $0.queue(frame) }
+        if queued { wakeWriter.yield() }
+        return queued
+    }
+
+    /// `bytes` of an open channel were consumed: core is credited once `HerdrCoreWire.creditBatch` is owed.
+    nonisolated func credit(_ channel: UInt32, bytes: Int) {
+        if outbox.withLock({ $0.credit(channel, bytes, flush: false) }) { wakeWriter.yield() }
+    }
+
+    /// Credits core now for everything consumed on the channel and not yet credited.
+    nonisolated func flushCredit(_ channel: UInt32) {
+        if outbox.withLock({ $0.credit(channel, 0, flush: true) }) { wakeWriter.yield() }
+    }
+
+    /// Leaves a channel: its stream finishes, and its bytes still on their way are dropped. Core detaches it and
+    /// answers with an empty CLOSE (`server.rs` `read_frames`).
+    func closeChannel(_ channel: UInt32) {
+        guard let receiver = receivers.removeValue(forKey: channel) else { return }
+        receiver.finish(throwing: nil)
+        early[channel] = nil
+        outbox.withLock { _ = $0.owed.removeValue(forKey: channel) }
+        send(.close(channel))
+        updateDeadline()
+    }
+
+    // MARK: - Writing and reading
+
+    private nonisolated func writeQueued() async {
+        for await _ in writes {
+            let bytes = outbox.withLock { $0.take() }
+            guard !bytes.isEmpty else { continue }
+            do {
+                try await transport.write(bytes)
+            } catch {
+                await end(Self.connectionError(error), cause: .finished)
+                return
+            }
+        }
+    }
+
+    private func readUntilEnd() async {
+        do {
+            while ending == nil {
+                guard let chunk = try await transport.read() else {
+                    throw splitter.isEmpty ? HerdrCoreConnectionError.closed : .wire(.truncated)
+                }
+                guard ending == nil else { return }
+                lastHeard = now()
+                splitter.append(chunk)
+                if !framed {
+                    guard let line = try splitter.nextLine() else { continue }
+                    try receiveHello(line)
+                    framed = true
+                }
+                while ending == nil, let frame = try splitter.nextFrame() {
+                    try receive(frame)
+                }
+            }
+        } catch {
+            await end(Self.connectionError(error), cause: .finished)
+        }
+    }
+
+    /// The plain-mode line answers the hello alone; core reads what follows it as frames.
+    private func receiveHello(_ line: [UInt8]) throws {
+        let reply = try decodeReply(line, what: "the hello")
+        guard reply.id == HerdrCoreWire.helloID, let outcome = reply.outcome else {
+            throw HerdrCoreConnectionError.incompatible("its first reply isn't the hello's")
+        }
+        switch outcome {
+        case .error(let error):
+            throw HerdrCoreConnectionError.refused(error)
+        case .result(.failure):
+            throw HerdrCoreConnectionError.incompatible("its hello isn't core's")
+        case .result(.success(let value)):
+            let hello = value as! HerdrCoreHello
+            if let reason = hello.incompatibility { throw HerdrCoreConnectionError.incompatible(reason) }
+            _ = pending.removeValue(forKey: HerdrCoreWire.helloID)?.complete(.success(hello))
+            updateDeadline()
+        }
+    }
+
+    private func receive(_ frame: HerdrCoreFrame) throws {
+        if frame.channel == 0 {
+            if frame.kind == .data { try receiveReply(frame.payload) }
+            return
+        }
+        guard let receiver = receivers[frame.channel] else {
+            if isOpeningAChannel { early[frame.channel, default: []].append(frame) }
+            return
+        }
+        switch (receiver, frame.kind) {
+        case (.events(let events), .data):
+            guard try events.receive(frame.payload, using: decoder) else { return closeChannel(frame.channel) }
+            credit(frame.channel, bytes: frame.payload.count)
+        case (.stream(let stream), .data):
+            if case .terminated = stream.yield(.data(frame.payload)) { closeChannel(frame.channel) }
+        case (.stream(let stream), .resize) where frame.payload.count == 4:
+            let payload = frame.payload
+            let resize = HerdrCoreStreamEvent.resize(
+                columns: UInt16(payload[0]) | UInt16(payload[1]) << 8,
+                rows: UInt16(payload[2]) | UInt16(payload[3]) << 8
+            )
+            if case .terminated = stream.yield(resize) { closeChannel(frame.channel) }
+        case (_, .close):
+            receivers[frame.channel] = nil
+            outbox.withLock { _ = $0.owed.removeValue(forKey: frame.channel) }
+            if case .stream(let stream) = receiver {
+                // The stream is over whatever its reason says.
+                let end = frame.payload.isEmpty ? nil : try? decoder.decode(HerdrCoreStreamEnd.self, from: Data(frame.payload))
+                stream.yield(.closed(end))
+            }
+            receiver.finish(throwing: nil)
+            updateDeadline()
+        default:
+            break
+        }
+    }
+
+    private func receiveReply(_ payload: [UInt8]) throws {
+        let reply = try decodeReply(payload, what: "a reply")
+        guard let id = reply.id, let outcome = reply.outcome, let call = pending.removeValue(forKey: id) else { return }
+        defer {
+            if !isOpeningAChannel { early.removeAll() }
+            updateDeadline()
+        }
+        switch outcome {
+        case .error(let error):
+            _ = call.complete(.failure(error))
+        case .result(.failure):
+            _ = call.complete(.failure(HerdrCoreWireError.invalidMessage("the result of \(call.method)")))
+        case .result(.success(let value)):
+            guard let open = call.open else {
+                _ = call.complete(.success(value))
+                return
+            }
+            let opened = open(value)
+            receivers[opened.channel] = opened.receiver
+            outbox.withLock { $0.owed[opened.channel] = 0 }
+            if call.complete(.success(opened.result)) {
+                for frame in early.removeValue(forKey: opened.channel) ?? [] {
+                    try receive(frame)
+                }
+            } else {
+                // Its caller gave up, but core opened the channel all the same.
+                closeChannel(opened.channel)
+            }
+        }
+    }
+
+    private func decodeReply(_ payload: [UInt8], what: String) throws -> HerdrCoreRPC.Reply {
+        decoder.userInfo[HerdrCoreRPC.resultDecoders] = pending.mapValues(\.decode)
+        do {
+            return try decoder.decode(HerdrCoreRPC.Reply.self, from: Data(payload))
+        } catch {
+            throw HerdrCoreWireError.invalidMessage(what)
+        }
+    }
+
+    /// A call that opens a channel waits for its reply, so frames for a channel not announced yet may be its.
+    private var isOpeningAChannel: Bool {
+        pending.values.contains { $0.open != nil }
+    }
+
+    // MARK: - Silence
+
+    /// One deadline at most, and none while nothing is awaited.
+    private var silenceLimit: Duration? {
+        if !pending.isEmpty { return timing.reply }
+        if receivers.values.contains(where: \.isEvents) { return timing.subscription }
+        return nil
+    }
+
+    private func updateDeadline() {
+        guard ending == nil, reader != nil else { return }
+        guard let limit = silenceLimit else {
+            deadline?.cancel()
+            deadline = nil
+            armed = nil
+            return
+        }
+        // A deadline armed with a shorter limit wakes in time, and finds the longer one then.
+        if let armed, armed.limit <= limit {
+            self.armed = (limit, armed.since)
+            return
+        }
+        armed = (limit, now())
+        deadline?.cancel()
+        deadline = Task { await self.endOnSilence() }
+    }
+
+    private func endOnSilence() async {
+        while !Task.isCancelled, ending == nil, let armed, let limit = silenceLimit {
+            let due = max(lastHeard, armed.since) + limit
+            if now() >= due {
+                await end(.unresponsive, cause: .unresponsive)
+                return
+            }
+            try? await sleep(due)
+        }
+    }
+
+    // MARK: - Ending
+
+    private func end(_ reason: HerdrCoreConnectionError, cause: HerdrBridgeCloseCause) async {
+        guard ending == nil else { return }
+        ending = reason
+        outbox.withLock { outbox in
+            outbox.isClosed = true
+            outbox.bytes = []
+            outbox.owed = [:]
+        }
+        wakeWriter.finish()
+        let tasks = [reader, writer, deadline]
+        deadline = nil
+        armed = nil
+        let calls = pending.values
+        pending.removeAll()
+        early.removeAll()
+        for call in calls {
+            _ = call.complete(.failure(reason))
+        }
+        let ended = receivers.values
+        receivers.removeAll()
+        for receiver in ended {
+            receiver.finish(throwing: reason)
+        }
+        onEnd(reason)
+        // The bridge's close is what ends a read or a write waiting on it; the tasks stop after it, since one of
+        // them may be running this.
+        await transport.close(cause)
+        for task in tasks {
+            task?.cancel()
+        }
+    }
+
+    private static func connectionError(_ error: Error) -> HerdrCoreConnectionError {
+        switch error {
+        case let error as HerdrCoreConnectionError: error
+        case let error as HerdrCoreWireError: .wire(error)
+        case let error as HerdrBridgeError: .bridge(error)
+        case let error as LocalizedError: .transport(error.errorDescription ?? "The connection to Herdr core failed.")
+        default: .transport("The connection to Herdr core failed: \(String(describing: error)).")
+        }
+    }
+}
+
+/// An events channel's reader and its subscriber, as the connection holds them whatever their types.
+private protocol EventReceiver: AnyObject {
+    /// Delivers what `payload` completes; false once nobody reads the subscription.
+    func receive(_ payload: [UInt8], using decoder: JSONDecoder) throws -> Bool
+    func finish(throwing error: Error?)
+}
+
+private final class EventChannel<Snapshot: HerdrCoreSequenced, Event: HerdrCoreSequenced>: EventReceiver {
+    private var reader: HerdrCoreEventReader<Snapshot, Event>
+    private let continuation: AsyncThrowingStream<HerdrCoreNotification<Snapshot, Event>, Error>.Continuation
+
+    init(
+        reader: HerdrCoreEventReader<Snapshot, Event>,
+        continuation: AsyncThrowingStream<HerdrCoreNotification<Snapshot, Event>, Error>.Continuation
+    ) {
+        self.reader = reader
+        self.continuation = continuation
+    }
+
+    func receive(_ payload: [UInt8], using decoder: JSONDecoder) throws -> Bool {
+        var read = true
+        try reader.take(payload, using: decoder) { notification in
+            if case .terminated = continuation.yield(notification) { read = false }
+        }
+        return read
+    }
+
+    func finish(throwing error: Error?) {
+        continuation.finish(throwing: error)
+    }
+}
