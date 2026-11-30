@@ -687,8 +687,18 @@ final class HerdrCoreConnectionTests: XCTestCase {
     func testTheDeadlineWakesOnlyForTheSoonestWait() async throws {
         let clock = RecordingClock()
         let ends = EndRecorder()
-        let (transport, connection) = try await opened(clock: clock, onEnd: ends.record)
-        let idle = await clock.sleeps { !$0.contains { $0.outcome == .running } }
+        let transport = FakeBridgeTransport()
+        let connection = HerdrCoreConnection(transport: transport, clock: clock, onEnd: ends.record)
+        // The hello's answer waits until its deadline's sleep is recorded, and the idle record until that sleep's
+        // cancellation is, so no record of it can land after.
+        let hello = clock.now + .seconds(10)
+        let opening = Task { try await connection.open() }
+        let helloArmed = await clock.sleeps { $0 == [RecordingClock.Sleep(until: hello, outcome: .running)] }
+        XCTAssertEqual(helloArmed, [RecordingClock.Sleep(until: hello, outcome: .running)], "the hello's deadline armed")
+        await transport.serve(try Self.hello())
+        _ = try await opening.value
+        let idle = await clock.sleeps { $0 == [RecordingClock.Sleep(until: hello, outcome: .cancelled)] }
+        XCTAssertEqual(idle, [RecordingClock.Sleep(until: hello, outcome: .cancelled)], "the hello's deadline cancelled")
         clock.advance(by: .seconds(3600))
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(clock.recorded, idle, "nothing ran while nothing was awaited")
