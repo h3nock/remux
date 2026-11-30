@@ -76,7 +76,6 @@ struct HerdrCoreFrame: Equatable, Sendable {
     }
 
     func append(to bytes: inout [UInt8]) {
-        bytes.reserveCapacity(bytes.count + HerdrCoreWire.headerLength + payload.count)
         Self.append(channel, to: &bytes)
         bytes.append(kind.rawValue)
         Self.append(UInt32(payload.count), to: &bytes)
@@ -141,12 +140,10 @@ struct HerdrCoreFrameSplitter {
 
     /// The next line without its newline, or nil until all of it has arrived.
     mutating func nextLine() throws(HerdrCoreWireError) -> [UInt8]? {
-        guard let end = buffer[start...].firstIndex(of: 0x0A) else {
-            guard buffer.count - start <= HerdrCoreWire.maximumLine else {
-                throw .lineTooLong(buffer.count - start)
-            }
-            return nil
-        }
+        let end = buffer[start...].firstIndex(of: 0x0A)
+        let length = (end ?? buffer.count) - start
+        guard length <= HerdrCoreWire.maximumLine else { throw .lineTooLong(length) }
+        guard let end else { return nil }
         let line = Array(buffer[start..<end])
         consume(end + 1 - start)
         return line
@@ -176,10 +173,11 @@ struct HerdrCoreFrameSplitter {
             | UInt32(buffer[index + 3]) << 24
     }
 
+    /// A buffer that grew for one large frame isn't kept for the connection's life.
     private mutating func consume(_ count: Int) {
         start += count
         if start == buffer.count {
-            buffer.removeAll(keepingCapacity: true)
+            buffer.removeAll(keepingCapacity: buffer.capacity <= 64 * 1024)
             start = 0
         } else if start >= 64 * 1024 {
             buffer.removeFirst(start)
@@ -390,14 +388,16 @@ struct HerdrCoreEventReader<Snapshot: HerdrCoreSequenced, Event: HerdrCoreSequen
     ) throws {
         guard let last = payload.lastIndex(of: 0x0A) else {
             partial.append(contentsOf: payload)
-            try checkPartial()
+            try check(partial.count)
             return
         }
-        var whole = partial
+        var whole: [UInt8] = []
+        swap(&whole, &partial)
         whole.append(contentsOf: payload[...last])
         partial = Array(payload[(last + 1)...])
-        try checkPartial()
+        try check(partial.count)
         for line in whole.split(separator: 0x0A) {
+            try check(line.count)
             let decoded: Line
             do {
                 decoded = try decoder.decode(Line.self, from: Data(line))
@@ -421,8 +421,8 @@ struct HerdrCoreEventReader<Snapshot: HerdrCoreSequenced, Event: HerdrCoreSequen
         }
     }
 
-    private func checkPartial() throws(HerdrCoreWireError) {
-        guard partial.count <= HerdrCoreWire.maximumLine else { throw .lineTooLong(partial.count) }
+    private func check(_ lineLength: Int) throws(HerdrCoreWireError) {
+        guard lineLength <= HerdrCoreWire.maximumLine else { throw .lineTooLong(lineLength) }
     }
 
     /// One line (`events.rs` `notification`, `heartbeat_line`).

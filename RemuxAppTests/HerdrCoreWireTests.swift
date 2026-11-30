@@ -136,18 +136,36 @@ final class HerdrCoreWireTests: XCTestCase {
     }
 
     func testRefusesALineLongerThanCoreWrites() throws {
+        let tooLong = HerdrCoreWire.maximumLine + 1
         var splitter = HerdrCoreFrameSplitter()
         splitter.append([UInt8](repeating: 0x20, count: HerdrCoreWire.maximumLine))
         XCTAssertNil(try splitter.nextLine())
         splitter.append([0x20])
-        XCTAssertThrowsError(try splitter.nextLine()) {
-            XCTAssertEqual($0 as? HerdrCoreWireError, .lineTooLong(HerdrCoreWire.maximumLine + 1))
-        }
+        XCTAssertThrowsError(try splitter.nextLine()) { XCTAssertEqual($0 as? HerdrCoreWireError, .lineTooLong(tooLong)) }
 
         var reader = HerdrCoreEventReader<CoreTestSnapshot, CoreTestEvent>(after: CoreTestSnapshot(seq: 0, terminals: []))
         XCTAssertEqual(try reader.notifications(in: [UInt8](repeating: 0x20, count: HerdrCoreWire.maximumLine), using: decoder), [])
         XCTAssertThrowsError(try reader.notifications(in: [0x20], using: decoder)) {
-            XCTAssertEqual($0 as? HerdrCoreWireError, .lineTooLong(HerdrCoreWire.maximumLine + 1))
+            XCTAssertEqual($0 as? HerdrCoreWireError, .lineTooLong(tooLong))
+        }
+    }
+
+    /// A line too long is refused when its newline comes in the same read, not only while it waits for one.
+    func testRefusesALineLongerThanCoreWritesThatEndsInTheSameRead() throws {
+        let tooLong = HerdrCoreWire.maximumLine + 1
+        let line = [UInt8](repeating: 0x20, count: tooLong) + [0x0A]
+        var splitter = HerdrCoreFrameSplitter()
+        splitter.append(line)
+        XCTAssertThrowsError(try splitter.nextLine()) { XCTAssertEqual($0 as? HerdrCoreWireError, .lineTooLong(tooLong)) }
+
+        var reader = HerdrCoreEventReader<CoreTestSnapshot, CoreTestEvent>(after: CoreTestSnapshot(seq: 0, terminals: []))
+        XCTAssertThrowsError(try reader.notifications(in: line, using: decoder)) {
+            XCTAssertEqual($0 as? HerdrCoreWireError, .lineTooLong(tooLong))
+        }
+        var continued = HerdrCoreEventReader<CoreTestSnapshot, CoreTestEvent>(after: CoreTestSnapshot(seq: 0, terminals: []))
+        XCTAssertEqual(try continued.notifications(in: Array(line[..<10]), using: decoder), [])
+        XCTAssertThrowsError(try continued.notifications(in: Array(line[10...]), using: decoder), "the start of the line came earlier") {
+            XCTAssertEqual($0 as? HerdrCoreWireError, .lineTooLong(tooLong))
         }
     }
 
@@ -227,6 +245,18 @@ final class HerdrCoreWireTests: XCTestCase {
         XCTAssertThrowsError(try ahead.notifications(in: Array(CoreTest.heartbeat(11).utf8), using: decoder)) {
             XCTAssertEqual($0 as? HerdrCoreWireError, .eventGap(after: 10, at: 11))
         }
+    }
+
+    /// Core sends `missed` without a new number when a linked machine's documents are lost (`events.rs`
+    /// `documents_missed`), so it can repeat the newest event's.
+    func testAMissedAtTheNewestNumberIsDelivered() throws {
+        var reader = HerdrCoreEventReader<CoreTestSnapshot, CoreTestEvent>(after: CoreTestSnapshot(seq: 5, terminals: []))
+        let lines = CoreTest.event(6) + CoreTest.missed(6, terminals: ["t1"]) + CoreTest.event(7)
+        XCTAssertEqual(try reader.notifications(in: Array(lines.utf8), using: decoder), [
+            .event(CoreTestEvent(seq: 6, type: "status", terminal: "t1")),
+            .missed(CoreTestSnapshot(seq: 6, terminals: [.init(address: "t1")])),
+            .event(CoreTestEvent(seq: 7, type: "status", terminal: "t1")),
+        ])
     }
 
     func testAnEventLineSurvivesAnySplit() throws {
