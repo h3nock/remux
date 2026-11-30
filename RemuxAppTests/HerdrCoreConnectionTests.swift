@@ -53,6 +53,20 @@ final class HerdrCoreConnectionTests: XCTestCase {
         XCTAssertEqual(ends.reasons, [.closed])
     }
 
+    /// A cancelled opener hears that it was cancelled, even when the connection had already ended.
+    func testACancelledOpenThrowsCancellationEvenAfterTheEnd() async throws {
+        let transport = FakeBridgeTransport()
+        let connection = HerdrCoreConnection(transport: transport, timing: relaxed)
+        await connection.close()
+        let opening = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await connection.open()
+        }
+        await Self.assertThrows(CancellationError.self) { _ = try await opening.value }
+        let writes = await transport.writtenCount
+        XCTAssertEqual(writes, 0)
+    }
+
     func testARefusedHelloFailsTheOpenAndTheQueuedCalls() async throws {
         let transport = FakeBridgeTransport()
         let ends = EndRecorder()

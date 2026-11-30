@@ -243,13 +243,13 @@ actor HerdrCoreConnection {
     /// throws `CancellationError`, however far the opening got.
     func open() async throws -> HerdrCoreHello {
         precondition(reader == nil, "A connection opens once.")
-        if let ending {
-            await teardown?.value
-            throw ending
-        }
         if Task.isCancelled {
             await close()
             throw CancellationError()
+        }
+        if let ending {
+            await teardown?.value
+            throw ending
         }
         let hello: HerdrCoreCall<HerdrCoreHello> = register(
             HerdrCoreWire.helloID,
