@@ -350,6 +350,92 @@ final class HerdrCoreConnectionTests: XCTestCase {
         XCTAssertFalse(connection.send(.data(4, Array("k".utf8))))
     }
 
+    func testAWriteFailureAloneEndsTheConnection() async throws {
+        let ends = EndRecorder()
+        let (transport, connection) = try await opened(onEnd: ends.record)
+        await transport.failWrites(with: HerdrBridgeError.channel("gone"))
+        let waiting = try await connection.call("terminal.list", HerdrCoreNoParams(), returning: CoreTestNamed.self)
+        let failed = HerdrCoreConnectionError.bridge(.channel("gone"))
+        await Self.assertThrows(failed) { _ = try await waiting.value }
+        let closes = await transport.closes
+        XCTAssertEqual(closes, [.finished], "the bridge knows its own channel failed")
+        XCTAssertEqual(ends.reasons, [failed])
+    }
+
+    /// Whoever hears of the end may reconnect at once, so the bridge has closed by then.
+    func testTheBridgeClosesBeforeAnyoneHearsOfTheEnd() async throws {
+        let transport = ClosingTransport()
+        let heard = Flags()
+        let connection = HerdrCoreConnection(transport: transport, timing: relaxed) { _ in
+            heard.append(transport.hasClosed)
+        }
+        await transport.inner.serve(try Self.hello())
+        _ = try await connection.open()
+        let waiting = try await connection.call("terminal.list", HerdrCoreNoParams(), returning: CoreTestNamed.self)
+        await transport.inner.finishServing()
+        await Self.assertThrows(.closed) { _ = try await waiting.value }
+        XCTAssertTrue(transport.hasClosed, "the call failed after the bridge closed")
+        XCTAssertEqual(heard.values, [true])
+    }
+
+    func testAnEndingDuringTheTeardownWaitsForIt() async throws {
+        let transport = ClosingTransport(holdingClose: true)
+        let connection = HerdrCoreConnection(transport: transport, timing: relaxed)
+        await transport.inner.serve(try Self.hello())
+        _ = try await connection.open()
+        let first = Task { await connection.close() }
+        await transport.waitForCloseToStart()
+        let returned = Flags()
+        let second = Task {
+            await connection.close()
+            returned.append(true)
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(returned.values, [], "a second close returned while the bridge was still closing")
+        await transport.release()
+        await first.value
+        await second.value
+        XCTAssertEqual(returned.values, [true])
+        let started = await transport.closesStarted
+        XCTAssertEqual(started, 1)
+    }
+
+    /// Only a hello out and unanswered leaves the path in doubt.
+    func testTheBridgeHearsWhetherTheHelloWasOutWhenTheConnectionIsGivenUp() async throws {
+        let unopened = FakeBridgeTransport()
+        await HerdrCoreConnection(transport: unopened, timing: relaxed).close()
+        let unopenedCloses = await unopened.closes
+        let unopenedWrites = await unopened.writtenCount
+        XCTAssertEqual(unopenedCloses, [.finished])
+        XCTAssertEqual(unopenedWrites, 0)
+
+        let cancelledFirst = FakeBridgeTransport()
+        let cancelledConnection = HerdrCoreConnection(transport: cancelledFirst, timing: relaxed)
+        let cancelledOpening = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await cancelledConnection.open()
+        }
+        await Self.assertThrows(CancellationError.self) { _ = try await cancelledOpening.value }
+        let cancelledCloses = await cancelledFirst.closes
+        let cancelledWrites = await cancelledFirst.writtenCount
+        XCTAssertEqual(cancelledCloses, [.finished])
+        XCTAssertEqual(cancelledWrites, 0, "nothing was written")
+
+        let unanswered = FakeBridgeTransport()
+        let unansweredConnection = HerdrCoreConnection(transport: unanswered, timing: relaxed)
+        let opening = Task { try await unansweredConnection.open() }
+        _ = try await unanswered.written(0)
+        await unansweredConnection.close()
+        await Self.assertThrows(.closed) { _ = try await opening.value }
+        let unansweredCloses = await unanswered.closes
+        XCTAssertEqual(unansweredCloses, [.givenUpWhileOpening])
+
+        let (answered, answeredConnection) = try await opened()
+        await answeredConnection.close()
+        let answeredCloses = await answered.closes
+        XCTAssertEqual(answeredCloses, [.finished])
+    }
+
     func testTheConnectionEndsOnceHoweverManyWaysItEnds() async throws {
         let ends = EndRecorder()
         let (transport, connection) = try await opened(onEnd: ends.record)
@@ -638,6 +724,62 @@ final class HerdrCoreConnectionTests: XCTestCase {
 
 private struct CoreTestNamed: Codable, Sendable {
     let name: String
+}
+
+/// Values recorded from any thread, in order.
+private final class Flags: Sendable {
+    private let recorded = Mutex<[Bool]>([])
+
+    var values: [Bool] { recorded.withLock { $0 } }
+
+    func append(_ value: Bool) {
+        recorded.withLock { $0.append(value) }
+    }
+}
+
+/// A `FakeBridgeTransport` that says when its close has finished, and can hold a close until released.
+private actor ClosingTransport: HerdrBridgeTransport {
+    let inner = FakeBridgeTransport()
+    private nonisolated let closed = Mutex(false)
+    private var holding: Bool
+    private var held: CheckedContinuation<Void, Never>?
+    private(set) var closesStarted = 0
+
+    init(holdingClose: Bool = false) {
+        holding = holdingClose
+    }
+
+    nonisolated var hasClosed: Bool { closed.withLock { $0 } }
+
+    func read() async throws -> [UInt8]? {
+        try await inner.read()
+    }
+
+    func write(_ bytes: [UInt8]) async throws {
+        try await inner.write(bytes)
+    }
+
+    func close(_ cause: HerdrBridgeCloseCause) async {
+        closesStarted += 1
+        if holding {
+            await withCheckedContinuation { held = $0 }
+        }
+        await inner.close(cause)
+        closed.withLock { $0 = true }
+    }
+
+    func release() {
+        holding = false
+        held?.resume()
+        held = nil
+    }
+
+    /// Returns once a close has started, or after two seconds.
+    func waitForCloseToStart() async {
+        for _ in 0..<200 where closesStarted == 0 {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
 }
 
 /// Every reason a connection's `onEnd` heard.

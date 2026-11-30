@@ -96,7 +96,8 @@ struct HerdrCoreSubscription<Snapshot: HerdrCoreSequenced, Event: HerdrCoreSeque
 /// (`server.rs` `read_frames`), and each channel's frames to its stream in order.
 ///
 /// It ends once, however it ends (`close()`, the bridge's end or failure, bytes that aren't core's, a refused
-/// hello, or silence): every waiting call fails, every stream finishes, its tasks stop and the bridge closes.
+/// hello, or silence): the bridge closes, then every waiting call fails, every stream finishes, `onEnd` hears why
+/// and its tasks stop.
 actor HerdrCoreConnection {
     struct Timing: Sendable {
         /// Silence that ends the connection while a reply is awaited: core answers the calls Remux makes at once.
@@ -195,6 +196,7 @@ actor HerdrCoreConnection {
     /// reply. Bounded by core: it sends a channel nobody has credited no more than its window.
     private var early: [UInt32: [HerdrCoreFrame]] = [:]
     private var ending: HerdrCoreConnectionError?
+    private var teardown: Task<Void, Never>?
     private var reader: Task<Void, Never>?
     private var writer: Task<Void, Never>?
     private var deadline: Task<Void, Never>?
@@ -202,7 +204,7 @@ actor HerdrCoreConnection {
     private var armed: (limit: Duration, since: ContinuousClock.Instant)?
     private var lastHeard: ContinuousClock.Instant
 
-    /// `onEnd` hears once why the connection ended, however it ended.
+    /// `onEnd` hears once why the connection ended, however it ended, once its bridge has closed.
     init<C: Clock>(
         transport: any HerdrBridgeTransport,
         timing: Timing = Timing(),
@@ -222,10 +224,15 @@ actor HerdrCoreConnection {
 
     /// Writes the hello and every call queued before it, in one write, and returns core's hello once it is checked:
     /// it must answer id 0, speak generation 1, switch to framed mode, and offer what Remux uses. A refused or
-    /// unfit hello ends the connection, and the queued calls fail with why. Cancelling it ends the connection.
+    /// unfit hello ends the connection, and the queued calls fail with why. Cancelling it ends the connection and
+    /// throws `CancellationError`, however far the opening got.
     func open() async throws -> HerdrCoreHello {
         precondition(reader == nil, "A connection opens once.")
         if let ending { throw ending }
+        if Task.isCancelled {
+            await close()
+            throw CancellationError()
+        }
         let hello: HerdrCoreCall<HerdrCoreHello> = register(HerdrCoreWire.helloID, method: "hello", decode: {
             try $0.decode(HerdrCoreHello.self, forKey: .result)
         })
@@ -235,21 +242,29 @@ actor HerdrCoreConnection {
         wakeWriter.yield()
         updateDeadline()
         do {
-            return try await withTaskCancellationHandler {
+            let answered = try await withTaskCancellationHandler {
                 try await hello.value
             } onCancel: {
-                Task { await self.end(.closed, cause: .givenUpWhileOpening) }
+                Task { await self.close() }
             }
+            guard !Task.isCancelled else { throw CancellationError() }
+            return answered
         } catch {
             // The ending a cancellation starts can reach the hello before the cancellation does.
-            if Task.isCancelled { throw CancellationError() }
-            throw error
+            guard Task.isCancelled else { throw error }
+            await close()
+            throw CancellationError()
         }
     }
 
-    /// Ends the connection, as `onEnd` then hears.
+    /// Ends the connection and returns once it has ended, as `onEnd` then hears.
     func close() async {
-        await end(.closed, cause: .finished)
+        await end(.closed, cause: givenUpCause)
+    }
+
+    /// What giving up says of the path: unknown while the hello is out and unanswered, nothing otherwise.
+    private var givenUpCause: HerdrBridgeCloseCause {
+        reader != nil && !framed ? .givenUpWhileOpening : .finished
     }
 
     // MARK: - Calls
@@ -559,8 +574,11 @@ actor HerdrCoreConnection {
 
     // MARK: - Ending
 
+    /// The bridge closes before anyone hears of the end: an invalidating close hands the SSH connection back as
+    /// not reusable before it returns (`HerdrSSHBridge.close`), so a reconnect that follows can't be given it. An
+    /// ending that comes meanwhile waits for the same teardown.
     private func end(_ reason: HerdrCoreConnectionError, cause: HerdrBridgeCloseCause) async {
-        guard ending == nil else { return }
+        if let teardown { return await teardown.value }
         ending = reason
         outbox.withLock { outbox in
             outbox.isClosed = true
@@ -568,27 +586,31 @@ actor HerdrCoreConnection {
             outbox.owed = [:]
         }
         wakeWriter.finish()
+        let calls = Array(pending.values)
+        let ended = Array(receivers.values)
+        pending.removeAll()
+        receivers.removeAll()
+        early.removeAll()
+        // The bridge's close is what ends a read or a write waiting on it; the tasks stop after it, since one of
+        // them may be running this.
         let tasks = [reader, writer, deadline]
         deadline = nil
         armed = nil
-        let calls = pending.values
-        pending.removeAll()
-        early.removeAll()
-        for call in calls {
-            _ = call.complete(.failure(reason))
+        let teardown = Task {
+            await transport.close(cause)
+            for call in calls {
+                _ = call.complete(.failure(reason))
+            }
+            for receiver in ended {
+                receiver.finish(throwing: reason)
+            }
+            onEnd(reason)
+            for task in tasks {
+                task?.cancel()
+            }
         }
-        let ended = receivers.values
-        receivers.removeAll()
-        for receiver in ended {
-            receiver.finish(throwing: reason)
-        }
-        onEnd(reason)
-        // The bridge's close is what ends a read or a write waiting on it; the tasks stop after it, since one of
-        // them may be running this.
-        await transport.close(cause)
-        for task in tasks {
-            task?.cancel()
-        }
+        self.teardown = teardown
+        await teardown.value
     }
 
     private static func connectionError(_ error: Error) -> HerdrCoreConnectionError {
