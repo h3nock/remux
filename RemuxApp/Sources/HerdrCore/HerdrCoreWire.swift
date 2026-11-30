@@ -180,7 +180,11 @@ struct HerdrCoreFrameSplitter {
             buffer.removeAll(keepingCapacity: buffer.capacity <= 64 * 1024)
             start = 0
         } else if start >= 64 * 1024 {
-            buffer.removeFirst(start)
+            if buffer.capacity > 64 * 1024, buffer.count - start <= 64 * 1024 {
+                buffer = Array(buffer[start...])
+            } else {
+                buffer.removeFirst(start)
+            }
             start = 0
         }
     }
