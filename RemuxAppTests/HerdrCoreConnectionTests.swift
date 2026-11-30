@@ -670,25 +670,31 @@ final class HerdrCoreConnectionTests: XCTestCase {
     /// The deadline sleeps until the soonest wait and wakes for nothing else: not while idle, and not for a call
     /// already answered.
     func testTheDeadlineWakesOnlyForTheSoonestWait() async throws {
-        let clock = CountingClock()
+        let clock = RecordingClock()
         let ends = EndRecorder()
         let (transport, connection) = try await opened(clock: clock, onEnd: ends.record)
-        try await Task.sleep(for: .milliseconds(50))
-        let idle = clock.sleeps
+        let idle = await clock.sleeps { !$0.contains { $0.outcome == .running } }
         clock.advance(by: .seconds(3600))
         try await Task.sleep(for: .milliseconds(50))
-        XCTAssertEqual(clock.sleeps, idle, "nothing is awaited")
+        XCTAssertEqual(clock.recorded, idle, "nothing ran while nothing was awaited")
+        XCTAssertEqual(idle.filter { $0.outcome == .completed }, [])
 
         // Held, since a subscription its reader lets go of is closed.
         let subscription = try await subscribed(transport, connection, id: 1, seq: 5)
+        let now = clock.now
         let call = try await connection.call("terminal.get", CoreTestNamed(name: "t1"), returning: CoreTestNamed.self)
+        let callArmed = await clock.sleeps { $0.contains { $0.until == now + .seconds(10) && $0.outcome == .running } }
+        XCTAssertTrue(callArmed.contains { $0.until == now + .seconds(10) && $0.outcome == .running }, "the call's deadline armed")
         await transport.serve(Self.reply(2, #"{"name":"t1"}"#))
         _ = try await call.value
-        try await Task.sleep(for: .milliseconds(50))
-        let subscribedOnly = clock.sleeps
+        let rearmed = await clock.sleeps { $0.filter { $0.outcome == .running }.map(\.until) == [now + .seconds(45)] }
+        XCTAssertEqual(rearmed.filter { $0.outcome == .running }.map(\.until), [now + .seconds(45)], "only the subscription's")
+
         clock.advance(by: .seconds(11))
         try await Task.sleep(for: .milliseconds(50))
-        XCTAssertEqual(clock.sleeps, subscribedOnly, "the answered call's ten seconds passing wakes nothing")
+        let after = clock.recorded
+        XCTAssertEqual(after.filter { $0.outcome == .running }.map(\.until), [now + .seconds(45)])
+        XCTAssertEqual(after.filter { $0.outcome == .completed }, [], "nothing woke at the call's ten seconds")
         XCTAssertEqual(ends.reasons, [])
         withExtendedLifetime(subscription) {}
     }
@@ -946,12 +952,22 @@ private struct CoreTestNamed: Codable, Sendable {
     let name: String
 }
 
-/// A `ManualClock` that counts the sleeps begun on it.
-private final class CountingClock: Clock {
-    private let base = ManualClock()
-    private let begun = Mutex(0)
+/// A `ManualClock` that records every sleep begun on it: until when, and whether it ran out, was cancelled, or still
+/// runs.
+private final class RecordingClock: Clock {
+    enum Outcome: Equatable {
+        case running, completed, cancelled
+    }
 
-    var sleeps: Int { begun.withLock { $0 } }
+    struct Sleep: Equatable {
+        let until: ContinuousClock.Instant
+        var outcome: Outcome
+    }
+
+    private let base = ManualClock()
+    private let sleeps = Mutex<[Sleep]>([])
+
+    var recorded: [Sleep] { sleeps.withLock { $0 } }
     var now: ContinuousClock.Instant { base.now }
     var minimumResolution: Duration { .zero }
 
@@ -960,8 +976,25 @@ private final class CountingClock: Clock {
     }
 
     func sleep(until deadline: ContinuousClock.Instant, tolerance: Duration? = nil) async throws {
-        begun.withLock { $0 += 1 }
-        try await base.sleep(until: deadline, tolerance: tolerance)
+        let index = sleeps.withLock { sleeps in
+            sleeps.append(Sleep(until: deadline, outcome: .running))
+            return sleeps.count - 1
+        }
+        do {
+            try await base.sleep(until: deadline, tolerance: tolerance)
+            sleeps.withLock { $0[index].outcome = .completed }
+        } catch {
+            sleeps.withLock { $0[index].outcome = .cancelled }
+            throw error
+        }
+    }
+
+    /// The sleeps once they satisfy `done`, or after two seconds.
+    func sleeps(until done: ([Sleep]) -> Bool) async -> [Sleep] {
+        for _ in 0..<200 where !done(recorded) {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return recorded
     }
 }
 

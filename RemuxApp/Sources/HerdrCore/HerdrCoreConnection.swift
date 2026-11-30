@@ -42,8 +42,8 @@ struct HerdrCoreCall<Value: Sendable>: Sendable {
     fileprivate let values: AsyncThrowingStream<Value, Error>
 
     /// Core's result. Throws its refusal (`HerdrCoreCallError`), `HerdrCoreNoReply` when it didn't come in time,
-    /// what ended the connection, or `CancellationError` when the waiting task is cancelled. A call given up whose result opens a channel has
-    /// that channel closed when the result comes.
+    /// what ended the connection, or `CancellationError` when the waiting task is cancelled. A call given up whose
+    /// result opens a channel has that channel closed when the result comes.
     var value: Value {
         get async throws {
             for try await value in values { return value }
