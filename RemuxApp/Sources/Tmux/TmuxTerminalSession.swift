@@ -286,6 +286,7 @@ final class TmuxTerminalSession: ObservableObject {
 
     private func handleActivePaneChanged(_ paneID: TmuxPaneID) {
         surfacesByPaneID[paneID]?.renderer.refreshInteractionState()
+        releaseKeyboardWindowIfLeftAlternateScreen(paneID)
     }
 
     private func handleRendererFailure(_ paneID: TmuxPaneID) {
@@ -607,6 +608,17 @@ final class TmuxTerminalSession: ObservableObject {
         controller.clearKeyboardWindowSize(watching: nil) { _ in }
     }
 
+    /// After a swap, a program leaving the alternate screen changes no topology: its pane's output gives the
+    /// size back.
+    private func releaseKeyboardWindowIfLeftAlternateScreen(_ paneID: TmuxPaneID) {
+        guard keyboardSwap == nil, let sized = keyboardSizedWindow, let topology, topology.activeWindowID == sized.id,
+              topology.windows.first(where: { $0.id == sized.id })?.activePaneID == paneID,
+              surfacesByPaneID[paneID]?.renderer.managedSurface?.controlSurface.interactionState().alternateScreen == false
+        else { return }
+        keyboardSizedWindow = nil
+        controller.clearKeyboardWindowSize(watching: nil) { _ in }
+    }
+
     /// No redraw in time: the hold ends and the newest topology shows. A size tmux has applied shows as
     /// it is, and the program's redraw lands in it. One tmux hasn't applied yet leaves the slide live,
     /// and its size shows when tmux applies it: the size isn't given back while the keyboard is up,
@@ -626,11 +638,13 @@ final class TmuxTerminalSession: ObservableObject {
         keyboardSwapDeadline = nil
         keyboardQuiet?.cancel()
         keyboardQuiet = nil
-        let staged = keyboardSwap?.staged
+        let staged = keyboardSwap?.staged, paneID = keyboardSwap?.paneID
         GhosttyRuntimeTrace.perf("kbdswap.end \(reason) publish=\(staged != nil)")
         keyboardSwap = nil
         controller.stopWatchingPane()
         if let staged { handleTopology(staged) }
+        // A program that left the alternate screen during the hold may print nothing more.
+        if let paneID { releaseKeyboardWindowIfLeftAlternateScreen(paneID) }
     }
 
     // MARK: Composite presentation
