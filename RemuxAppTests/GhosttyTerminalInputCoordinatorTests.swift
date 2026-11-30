@@ -643,6 +643,15 @@ final class GhosttyTerminalInputCoordinatorTests: XCTestCase {
         XCTAssertFalse(controller.isControlArmed)
     }
 
+    func testInputControllerSendsAToolbarKeysTextWithTheModifiersItHolds() {
+        var controller = GhosttyTerminalInputController()
+
+        XCTAssertEqual(controller.receiveText("c", holding: .control), "\u{03}")
+        controller.toggleModifier(.shift)
+        XCTAssertEqual(controller.receiveText("p", holding: .option), "\u{1B}P")
+        XCTAssertTrue(controller.armedModifiers.isEmpty)
+    }
+
     func testInputControllerUnsupportedControlTextFallsBackAndClearsControl() {
         var controller = GhosttyTerminalInputController()
         controller.toggleModifier(.control)

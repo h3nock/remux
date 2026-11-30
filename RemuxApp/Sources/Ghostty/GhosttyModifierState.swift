@@ -16,26 +16,28 @@ struct GhosttyModifierState: Equatable {
         armed.subtract(modifiers)
     }
 
-    /// Text that is one key takes every armed modifier: Shift capitalizes a letter, Control makes its
-    /// control character, and Alt puts ESC before it, as a terminal sends Meta. Longer text, such as an
-    /// input method's commit, goes as it is. Either way the modifiers are used up.
-    mutating func apply(to text: String) -> String {
-        guard !armed.isEmpty else { return text }
+    /// Text that is one key takes every armed modifier, and the ones a toolbar key holds with it: Shift
+    /// capitalizes a letter, Control makes its control character, and Alt puts ESC before it, as a terminal
+    /// sends Meta. Longer text, such as an input method's commit, goes as it is. Either way the armed
+    /// modifiers are used up.
+    mutating func apply(to text: String, holding held: ShortcutModifiers = []) -> String {
+        let modifiers = armed.union(held)
+        guard !modifiers.isEmpty else { return text }
         defer { armed = [] }
         guard text.unicodeScalars.count == 1 else { return text }
 
         var output = text
-        if armed.contains(.shift) {
+        if modifiers.contains(.shift) {
             // A letter takes its capital when that is one character too; a digit, a symbol or ß stays as it is.
             let capital = output.uppercased()
             if capital.unicodeScalars.count == 1 {
                 output = capital
             }
         }
-        if armed.contains(.control) {
+        if modifiers.contains(.control) {
             output = Self.controlText(for: output) ?? output
         }
-        if armed.contains(.option) {
+        if modifiers.contains(.option) {
             output = "\u{1B}" + output
         }
         return output
