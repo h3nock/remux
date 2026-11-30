@@ -696,6 +696,8 @@ final class HerdrCoreConnectionTests: XCTestCase {
 
         // Held, since a subscription its reader lets go of is closed.
         let subscription = try await subscribed(transport, connection, id: 1, seq: 5)
+        // A call made a second after the subscribe has a deadline no sleep of the subscribe's can share.
+        clock.advance(by: .seconds(1))
         let now = clock.now
         let call = try await connection.call("terminal.get", CoreTestNamed(name: "t1"), returning: CoreTestNamed.self)
         let callArmed = await clock.sleeps { $0.contains { $0.until == now + .seconds(10) && $0.outcome == .running } }
