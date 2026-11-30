@@ -548,24 +548,111 @@ final class HerdrCoreConnectionTests: XCTestCase {
 
     // MARK: - Silence
 
-    func testSilenceEndsTheConnectionOnlyWhileAReplyIsAwaited() async throws {
+    /// A call core doesn't answer in time fails alone: the connection, its subscription and its other calls go on.
+    func testACallCoreDoesntAnswerInTimeFailsAlone() async throws {
         let clock = ManualClock()
         let ends = EndRecorder()
         let (transport, connection) = try await opened(clock: clock, onEnd: ends.record)
-        clock.advance(by: .seconds(3600))
-        try await Task.sleep(for: .milliseconds(50))
-        XCTAssertEqual(ends.reasons, [], "no deadline while nothing is awaited")
+        let subscription = try await subscribed(transport, connection, id: 1, seq: 5)
+        let slow = try await connection.call("terminal.list", HerdrCoreNoParams(), returning: CoreTestNamed.self)
+        let patient = try await connection.call("terminal.get", CoreTestNamed(name: "far/t1"), returning: CoreTestNamed.self, timeout: .seconds(30))
+        clock.advance(by: .seconds(11))
+        await Self.assertThrows(HerdrCoreNoReply(method: "terminal.list")) { _ = try await slow.value }
 
-        let waiting = try await connection.call("terminal.list", HerdrCoreNoParams(), returning: CoreTestNamed.self)
-        clock.advance(by: .seconds(9))
-        try await Task.sleep(for: .milliseconds(50))
-        XCTAssertEqual(ends.reasons, [], "silence counts from the call")
-        clock.advance(by: .seconds(2))
-        await Self.assertThrows(.unresponsive) { _ = try await waiting.value }
-        let closed = await transport.closed()
-        XCTAssertTrue(closed)
+        await transport.serve(Self.reply(3, #"{"name":"far/t1"}"#) + Self.reply(2, #"{"name":"late"}"#))
+        let name = try await patient.value.name
+        XCTAssertEqual(name, "far/t1")
+        await transport.serve(Self.frame(3, CoreTest.event(6)))
+        await transport.finishServing()
+        let (notifications, _) = try await Self.drain(subscription.notifications)
+        XCTAssertEqual(notifications.map(\.seq), [6])
+        XCTAssertEqual(ends.reasons, [.closed], "only the stream's end ended it")
+    }
+
+    func testAnAttachThatRanOutHasItsChannelClosedWhenItsReplyComes() async throws {
+        let clock = ManualClock()
+        let ends = EndRecorder()
+        let (transport, connection) = try await opened(clock: clock, onEnd: ends.record)
+        let attaching = try await connection.attach(CoreTestAttachParams(terminal: "t1", cols: 60, rows: 12), returning: CoreTestAttachReply.self)
+        clock.advance(by: .seconds(11))
+        await Self.assertThrows(HerdrCoreNoReply(method: "terminal.attach")) { _ = try await attaching.value }
+        await transport.serve(Self.reply(1, Self.attachResult(channel: 4)) + Self.frame(4, "paint"))
+        let written = try await Self.waitForWritten(transport) { $0.contains(.close(4)) }
+        XCTAssertEqual(written.filter { $0.kind == .close }, [.close(4)])
+        XCTAssertEqual(ends.reasons, [])
+    }
+
+    func testAHelloCoreDoesntAnswerInTimeEndsTheConnection() async throws {
+        let clock = ManualClock()
+        let ends = EndRecorder()
+        let transport = FakeBridgeTransport()
+        let connection = HerdrCoreConnection(transport: transport, clock: clock, onEnd: ends.record)
+        let opening = Task { try await connection.open() }
+        _ = try await transport.written(0)
+        clock.advance(by: .seconds(11))
+        await Self.assertThrows(.unresponsive) { _ = try await opening.value }
         let closes = await transport.closes
         XCTAssertEqual(closes, [.unresponsive])
+        XCTAssertEqual(ends.reasons, [.unresponsive])
+    }
+
+    /// The deadline sleeps until the soonest wait and wakes for nothing else: not while idle, and not for a call
+    /// already answered.
+    func testTheDeadlineWakesOnlyForTheSoonestWait() async throws {
+        let clock = CountingClock()
+        let ends = EndRecorder()
+        let (transport, connection) = try await opened(clock: clock, onEnd: ends.record)
+        try await Task.sleep(for: .milliseconds(50))
+        let idle = clock.sleeps
+        clock.advance(by: .seconds(3600))
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(clock.sleeps, idle, "nothing is awaited")
+
+        // Held, since a subscription its reader lets go of is closed.
+        let subscription = try await subscribed(transport, connection, id: 1, seq: 5)
+        let call = try await connection.call("terminal.get", CoreTestNamed(name: "t1"), returning: CoreTestNamed.self)
+        await transport.serve(Self.reply(2, #"{"name":"t1"}"#))
+        _ = try await call.value
+        try await Task.sleep(for: .milliseconds(50))
+        let subscribedOnly = clock.sleeps
+        clock.advance(by: .seconds(11))
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(clock.sleeps, subscribedOnly, "the answered call's ten seconds passing wakes nothing")
+        XCTAssertEqual(ends.reasons, [])
+        withExtendedLifetime(subscription) {}
+    }
+
+    /// In the background nothing runs out; back in front, every wait starts over.
+    func testInTheBackgroundNothingRunsOutAndInFrontEveryWaitStartsOver() async throws {
+        let clock = ManualClock()
+        let ends = EndRecorder()
+        let (transport, connection) = try await opened(clock: clock, onEnd: ends.record)
+        let subscription = try await subscribed(transport, connection, id: 1, seq: 5)
+        let waiting = try await connection.call("terminal.list", HerdrCoreNoParams(), returning: CoreTestNamed.self)
+        let failed = Flags()
+        let waiter = Task {
+            do { _ = try await waiting.value } catch { failed.append(error is HerdrCoreNoReply) }
+        }
+        await connection.setAppActive(false)
+        clock.advance(by: .seconds(3600))
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(failed.values, [], "nothing ran out in the background")
+        XCTAssertEqual(ends.reasons, [])
+
+        await connection.setAppActive(true)
+        clock.advance(by: .seconds(9))
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(failed.values, [], "the call's wait started over in front")
+        clock.advance(by: .seconds(2))
+        await waiter.value
+        XCTAssertEqual(failed.values, [true])
+        clock.advance(by: .seconds(30))
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(ends.reasons, [], "the subscription's silence started over in front too")
+        clock.advance(by: .seconds(5))
+        let (_, end) = try await Self.drain(subscription.notifications)
+        XCTAssertEqual(end, .unresponsive)
+        XCTAssertEqual(ends.reasons, [.unresponsive])
     }
 
     func testASubscriptionLastsWhileHeartbeatsComeAndEndsWhenTheyStop() async throws {
@@ -754,6 +841,20 @@ final class HerdrCoreConnectionTests: XCTestCase {
         }
     }
 
+    private static func assertThrows(
+        _ expected: HerdrCoreNoReply,
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ body: () async throws -> Void
+    ) async {
+        do {
+            try await body()
+            XCTFail("didn't throw", file: file, line: line)
+        } catch {
+            XCTAssertEqual(error as? HerdrCoreNoReply, expected, "\(error)", file: file, line: line)
+        }
+    }
+
     private static func assertThrows<E: Error>(
         _ expected: E.Type,
         file: StaticString = #filePath,
@@ -771,6 +872,25 @@ final class HerdrCoreConnectionTests: XCTestCase {
 
 private struct CoreTestNamed: Codable, Sendable {
     let name: String
+}
+
+/// A `ManualClock` that counts the sleeps begun on it.
+private final class CountingClock: Clock {
+    private let base = ManualClock()
+    private let begun = Mutex(0)
+
+    var sleeps: Int { begun.withLock { $0 } }
+    var now: ContinuousClock.Instant { base.now }
+    var minimumResolution: Duration { .zero }
+
+    func advance(by duration: Duration) {
+        base.advance(by: duration)
+    }
+
+    func sleep(until deadline: ContinuousClock.Instant, tolerance: Duration? = nil) async throws {
+        begun.withLock { $0 += 1 }
+        try await base.sleep(until: deadline, tolerance: tolerance)
+    }
 }
 
 /// Values recorded from any thread, in order.
