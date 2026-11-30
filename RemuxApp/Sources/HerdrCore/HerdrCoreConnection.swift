@@ -252,6 +252,7 @@ actor HerdrCoreConnection {
         }
         if let ending {
             await teardown?.value
+            try Task.checkCancellation()
             throw ending
         }
         let hello: HerdrCoreCall<HerdrCoreHello> = register(

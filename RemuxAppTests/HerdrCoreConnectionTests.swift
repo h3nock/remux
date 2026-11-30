@@ -67,6 +67,21 @@ final class HerdrCoreConnectionTests: XCTestCase {
         XCTAssertEqual(writes, 0)
     }
 
+    /// An opener cancelled while it waits for the connection's teardown hears that it was cancelled.
+    func testAnOpenCancelledWhileTheConnectionClosesThrowsCancellation() async throws {
+        let transport = ClosingTransport(holdingClose: true)
+        let connection = HerdrCoreConnection(transport: transport, timing: relaxed)
+        let closing = Task { await connection.close() }
+        try await transport.waitForCloseToStart()
+        let opening = Task { try await connection.open() }
+        // Room for the opener to reach the teardown and wait on it.
+        try await Task.sleep(for: .milliseconds(50))
+        opening.cancel()
+        await transport.release()
+        await closing.value
+        await Self.assertThrows(CancellationError.self) { _ = try await opening.value }
+    }
+
     func testARefusedHelloFailsTheOpenAndTheQueuedCalls() async throws {
         let transport = FakeBridgeTransport()
         let ends = EndRecorder()
