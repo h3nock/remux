@@ -243,7 +243,10 @@ actor HerdrCoreConnection {
     /// throws `CancellationError`, however far the opening got.
     func open() async throws -> HerdrCoreHello {
         precondition(reader == nil, "A connection opens once.")
-        if let ending { throw ending }
+        if let ending {
+            await teardown?.value
+            throw ending
+        }
         if Task.isCancelled {
             await close()
             throw CancellationError()
@@ -411,7 +414,12 @@ actor HerdrCoreConnection {
     ) -> HerdrCoreCall<Value> {
         let (values, continuation) = AsyncThrowingStream<Value, Error>.makeStream()
         if let ending {
-            continuation.finish(throwing: ending)
+            // Like every call that was waiting, it hears of the end once the bridge has closed.
+            let teardown = self.teardown
+            Task {
+                await teardown?.value
+                continuation.finish(throwing: ending)
+            }
         } else {
             pending[id] = Pending(
                 method: method,

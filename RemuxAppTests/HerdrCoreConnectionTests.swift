@@ -395,9 +395,10 @@ final class HerdrCoreConnectionTests: XCTestCase {
         XCTAssertEqual(ends.reasons, [failed])
     }
 
-    /// Whoever hears of the end may reconnect at once, so the bridge has closed by then.
-    func testTheBridgeClosesBeforeAnyoneHearsOfTheEnd() async throws {
-        let transport = ClosingTransport()
+    /// Whoever hears of the end may reconnect at once, so nothing hears of it while the bridge is still closing: not
+    /// a waiting call, not a call made meanwhile, not `onEnd`.
+    func testNothingHearsOfTheEndUntilTheBridgeHasClosed() async throws {
+        let transport = ClosingTransport(holdingClose: true)
         let heard = Flags()
         let connection = HerdrCoreConnection(transport: transport, timing: relaxed) { _ in
             heard.append(transport.hasClosed)
@@ -405,9 +406,27 @@ final class HerdrCoreConnectionTests: XCTestCase {
         await transport.inner.serve(try Self.hello())
         _ = try await connection.open()
         let waiting = try await connection.call("terminal.list", HerdrCoreNoParams(), returning: CoreTestNamed.self)
+        let failures = Flags()
+        let waiter = Task {
+            do { _ = try await waiting.value } catch { failures.append(transport.hasClosed) }
+        }
         await transport.inner.finishServing()
-        await Self.assertThrows(.closed) { _ = try await waiting.value }
-        XCTAssertTrue(transport.hasClosed, "the call failed after the bridge closed")
+        await transport.waitForCloseToStart()
+        let late = try await connection.call("terminal.list", HerdrCoreNoParams(), returning: CoreTestNamed.self)
+        let lateFailures = Flags()
+        let lateWaiter = Task {
+            do { _ = try await late.value } catch { lateFailures.append(transport.hasClosed) }
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(failures.values, [], "the waiting call heard while the bridge was closing")
+        XCTAssertEqual(lateFailures.values, [], "a call made meanwhile heard while the bridge was closing")
+        XCTAssertEqual(heard.values, [], "onEnd heard while the bridge was closing")
+
+        await transport.release()
+        await waiter.value
+        await lateWaiter.value
+        XCTAssertEqual(failures.values, [true])
+        XCTAssertEqual(lateFailures.values, [true])
         XCTAssertEqual(heard.values, [true])
     }
 
@@ -753,6 +772,7 @@ final class HerdrCoreConnectionTests: XCTestCase {
         for index in 0..<(await transport.writtenCount) {
             bytes += try await transport.written(index)
         }
+        guard !bytes.isEmpty else { return [] }
         return try CoreRecording.split(bytes, inChunksOf: bytes.count).frames
     }
 
