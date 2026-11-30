@@ -103,9 +103,9 @@ struct TerminalToolbarLetter: Hashable, Sendable {
     var capital: String { text.uppercased() }
 }
 
-/// What a letter key holds with its letter. Shift shows as the letter's capital. There is no Ctrl with Shift: Ctrl
-/// makes the same control character from a letter in either case. Shift alone makes a capital, a character key.
-enum TerminalToolbarLetterModifiers: String, CaseIterable, Sendable {
+/// What a letter key holds with its letter. Shift shows as the letter's capital. Shift alone makes a capital, a
+/// character key.
+enum TerminalToolbarLetterModifiers: CaseIterable, Sendable {
     case control
     case controlShift
     case alt
@@ -130,6 +130,11 @@ enum TerminalToolbarLetterModifiers: String, CaseIterable, Sendable {
     /// A capital: Ctrl with one sends what Ctrl with its small letter does, and it still reads as the capital.
     var holdsShift: Bool {
         self == .controlShift || self == .altShift
+    }
+
+    /// The letter as a key holding these modifiers shows it: its capital with Shift.
+    func legend(for letter: TerminalToolbarLetter) -> String {
+        holdsShift ? letter.capital : letter.text
     }
 }
 
@@ -229,9 +234,7 @@ enum TerminalToolbarKey: Hashable, Sendable {
         case .combo(let modifier, let key):
             "\(modifier[keyPath: modifierName]) + \(key.shortcutKey.toolbarName)"
         case .letter(let modifiers, let letter):
-            modifiers.holdsShift
-                ? "\(modifiers.modifier[keyPath: modifierName]) + Shift + \(letter.capital)"
-                : "\(modifiers.modifier[keyPath: modifierName]) + \(letter.text)"
+            "\(modifiers.modifier[keyPath: modifierName]) + \(modifiers.holdsShift ? "Shift + " : "")\(modifiers.legend(for: letter))"
         case .character(let character):
             character.text
         }
@@ -247,7 +250,7 @@ enum TerminalToolbarKey: Hashable, Sendable {
         case .combo(let modifier, let key):
             modifier.mark + key.shortcutKey.toolbarTitle
         case .letter(let modifiers, let letter):
-            modifiers.modifier.mark + (modifiers.holdsShift ? letter.capital : letter.text)
+            modifiers.modifier.mark + modifiers.legend(for: letter)
         case .character(let character):
             character.text
         }
@@ -266,10 +269,7 @@ enum TerminalToolbarKey: Hashable, Sendable {
             key.shortcutKey.toolbarSymbol.map { .modifierThenSymbol(modifier: modifier.symbolName, symbol: $0) }
                 ?? .modifierThenName(modifier: modifier.symbolName, name: key.shortcutKey.toolbarTitle)
         case .letter(let modifiers, let letter):
-            .modifierThenName(
-                modifier: modifiers.modifier.symbolName,
-                name: modifiers.holdsShift ? letter.capital : letter.text
-            )
+            .modifierThenName(modifier: modifiers.modifier.symbolName, name: modifiers.legend(for: letter))
         case .character(let character):
             .name(character.text)
         }
@@ -320,49 +320,16 @@ extension TerminalToolbarKey: Codable {
         case .combo(let modifier, let key):
             "\(modifier.rawValue)+\(key.rawValue)"
         case .letter(let modifiers, let letter):
-            switch modifiers {
-            case .control: "control+\(letter.text)"
-            case .controlShift: "control+shift+\(letter.text)"
-            case .alt: "alt+\(letter.text)"
-            case .altShift: "alt+shift+\(letter.text)"
-            }
+            "\(modifiers.modifier.rawValue)+\(modifiers.holdsShift ? "shift+" : "")\(letter.text)"
         case .character(let character):
             Self.characterPrefix + character.text
         }
     }
 
+    /// The key saved under `raw`. Every key a slot can hold has one name, so the names read back are the ones written.
     init?(savedName raw: String) {
-        if let modifier = TerminalToolbarModifier(rawValue: raw) {
-            self = .modifier(modifier)
-        } else if let key = ShortcutKey(rawValue: raw) {
-            self = .key(key)
-        } else if raw == "shiftTab" {
-            self = .shiftTab
-        } else if raw.hasPrefix(Self.characterPrefix) {
-            guard let character = TerminalToolbarCharacter(String(raw.dropFirst(Self.characterPrefix.count))) else {
-                return nil
-            }
-            self = .character(character)
-        } else {
-            let parts = raw.split(separator: "+", omittingEmptySubsequences: false).map(String.init)
-            switch parts.count {
-            case 2:
-                guard let modifier = TerminalToolbarModifier(rawValue: parts[0]) else { return nil }
-                if let key = TerminalToolbarComboKey(rawValue: parts[1]) {
-                    self = .combo(modifier, key)
-                } else if modifier != .shift, parts[1].count == 1, let letter = parts[1].first.flatMap({ TerminalToolbarLetter($0) }) {
-                    self = .letter(modifier == .control ? .control : .alt, letter)
-                } else {
-                    return nil
-                }
-            case 3:
-                guard ["control", "alt"].contains(parts[0]), parts[1] == "shift", parts[2].count == 1,
-                      let letter = parts[2].first.flatMap({ TerminalToolbarLetter($0) }) else { return nil }
-                self = .letter(parts[0] == "control" ? .controlShift : .altShift, letter)
-            default:
-                return nil
-            }
-        }
+        guard let key = Self.allCases.first(where: { $0.savedName == raw }) else { return nil }
+        self = key
     }
 }
 
@@ -493,23 +460,14 @@ struct TerminalToolbarKeys: Equatable, Codable, Sendable {
         }
     }
 
-    private enum CodingKeys: String, CodingKey {
-        case pages
-    }
-
     /// A key this build doesn't know, saved by a newer build, takes the default key in its place; a page with no
     /// default to fall back on is left out. Every other key keeps what was saved.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let pages = try container.decode([DecodedPage].self, forKey: .pages)
         self.init(pages: pages.enumerated().compactMap { index, page in
-            page.resolved(falling: Self.default.pages.indices.contains(index) ? Self.default.pages[index] : nil)
+            page.resolved(fallback: Self.default.pages.indices.contains(index) ? Self.default.pages[index] : nil)
         })
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(pages, forKey: .pages)
     }
 
     private struct DecodedPage: Decodable {
@@ -528,16 +486,13 @@ struct TerminalToolbarKeys: Equatable, Codable, Sendable {
             third = try? container?.decode(TerminalToolbarKey.self, forKey: .third)
         }
 
-        func resolved(falling fallback: TerminalToolbarKeyPage?) -> TerminalToolbarKeyPage? {
-            if let first, let second, let third {
-                return TerminalToolbarKeyPage(first: first, second: second, third: third)
-            }
-            guard let fallback else { return nil }
-            return TerminalToolbarKeyPage(
-                first: first ?? fallback.first,
-                second: second ?? fallback.second,
-                third: third ?? fallback.third
-            )
+        /// The page as saved, with any key this build doesn't know taken from `fallback`; nil when one is missing and
+        /// there is no fallback.
+        func resolved(fallback: TerminalToolbarKeyPage?) -> TerminalToolbarKeyPage? {
+            guard let first = first ?? fallback?.first,
+                  let second = second ?? fallback?.second,
+                  let third = third ?? fallback?.third else { return nil }
+            return TerminalToolbarKeyPage(first: first, second: second, third: third)
         }
     }
 }

@@ -192,6 +192,19 @@ final class TerminalToolbarKeyTests: XCTestCase {
         XCTAssertEqual(keys.compactSummary, "esc · esc · pgdn")
     }
 
+    func testKeyPagesAreSavedAsPagesOfThreeNamedKeys() throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let keys = TerminalToolbarKeys(pages: [
+            TerminalToolbarKeyPage(first: .control, second: .shiftTab, third: .letter(.altShift, letter("p"))),
+            TerminalToolbarKeyPage(first: .combo(.control, .tab), second: .character(character("/")), third: .pageDown),
+        ])
+        XCTAssertEqual(
+            String(decoding: try encoder.encode(keys), as: UTF8.self),
+            #"{"pages":[{"first":"control","second":"shiftTab","third":"alt+shift+p"},{"first":"control+tab","second":"character:\/","third":"pageDown"}]}"#
+        )
+    }
+
     func testKeyPagesRoundTripAndAKeyThisBuildDoesNotKnowTakesItsDefault() throws {
         let keys = TerminalToolbarKeys(pages: [
             TerminalToolbarKeyPage(first: .alt, second: .letter(.control, letter("c")), third: .pageDown),

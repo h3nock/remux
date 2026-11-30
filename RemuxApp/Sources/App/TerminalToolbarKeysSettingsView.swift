@@ -128,7 +128,7 @@ struct TerminalToolbarKeysSettingsView: View {
         }
         .padding(TerminalToolbarKeyCardMetrics.cellGap)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { old, new in
-            cardBottoms[page] = new.maxY
+            cardBottoms.byPage[page] = new.maxY
             // A key whose name takes a second line grows its card towards the panel.
             if new.height != old.height {
                 revealEditedCard(proxy)
@@ -154,7 +154,7 @@ struct TerminalToolbarKeysSettingsView: View {
     /// A card the panel would cover scrolls up to rest just above it, as a form scrolls a field clear of the keyboard.
     /// A card already clear of the panel stays where it is.
     private func revealEditedCard(_ proxy: ScrollViewProxy) {
-        guard let editingSlot, let bottom = cardBottoms[editingSlot.page], bottom > panelTop else { return }
+        guard let editingSlot, let bottom = cardBottoms.byPage[editingSlot.page], bottom > panelTop else { return }
         withAnimation {
             proxy.scrollTo(editingSlot.page, anchor: .bottom)
         }
@@ -164,17 +164,12 @@ struct TerminalToolbarKeysSettingsView: View {
 /// The foot of each page's card on screen. It is read only as the panel opens or moves, so it is kept out of view
 /// state, where every scrolled frame would redraw the form and the panel.
 private final class TerminalToolbarKeyCardBottoms {
-    private var bottoms: [Int: CGFloat] = [:]
-
-    subscript(page: Int) -> CGFloat? {
-        get { bottoms[page] }
-        set { bottoms[page] = newValue }
-    }
+    var byPage: [Int: CGFloat] = [:]
 }
 
 /// One key on one page.
-struct TerminalToolbarKeySlot: Hashable {
-    enum Position: CaseIterable {
+private struct TerminalToolbarKeySlot: Hashable {
+    enum Position: Int, CaseIterable {
         case first, second, third
 
         var title: String {
@@ -199,7 +194,7 @@ struct TerminalToolbarKeySlot: Hashable {
 
     /// Slots are numbered across pages, as the toolbar numbers its keys.
     var index: Int {
-        page * Position.allCases.count + (Position.allCases.firstIndex(of: position) ?? 0)
+        page * Position.allCases.count + position.rawValue
     }
 }
 
@@ -554,7 +549,7 @@ private struct TerminalToolbarCombinationKeys: View {
                         ForEach(row, id: \.self) { letter in
                             TerminalToolbarKeyTile(
                                 choice: .letter(letterModifiers, letter),
-                                face: .name(letterModifiers.holdsShift ? letter.capital : letter.text),
+                                face: .name(letterModifiers.legend(for: letter)),
                                 key: $key
                             )
                         }
@@ -870,7 +865,7 @@ private extension TerminalToolbarKey {
         case .combo(let modifier, let key):
             (modifier, key.shortcutKey.toolbarSymbol.map { Text(Image(systemName: $0)) } ?? Text(key.shortcutKey.toolbarName))
         case .letter(let modifiers, let letter):
-            (modifiers.modifier, Text(modifiers.holdsShift ? letter.capital : letter.text))
+            (modifiers.modifier, Text(modifiers.legend(for: letter)))
         }
     }
 }
