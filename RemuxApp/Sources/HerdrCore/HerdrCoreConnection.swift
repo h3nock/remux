@@ -303,7 +303,11 @@ actor HerdrCoreConnection {
         returning: Value.Type = Value.self,
         timeout: Duration? = nil
     ) throws -> HerdrCoreCall<Value> {
-        try request(method, params, timeout: timeout, decode: { try $0.decode(Value.self, forKey: .result) })
+        precondition(
+            method != "terminal.attach" && method != "events.subscribe",
+            "\(method) opens a channel: use attach() or subscribe(), which take the channel's frames from the first."
+        )
+        return try request(method, params, timeout: timeout, decode: { try $0.decode(Value.self, forKey: .result) })
     }
 
     /// Subscribes to every change, unfiltered, so each event reaches it in order (`HerdrCoreEventReader`). The
