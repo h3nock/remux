@@ -615,6 +615,26 @@ final class HerdrCoreConnectionTests: XCTestCase {
         XCTAssertEqual(ends.reasons, [])
     }
 
+    /// Frames for channels not announced yet aren't held for an opening that ran out: its own channel is closed when
+    /// its reply comes, and anything else, such as the CLOSE answering a pane that was left, would pile up until then.
+    /// Core never numbers a channel twice (`wire.rs` `Conn::new_channel`); this stream does, to show nothing was held.
+    func testFramesAreNotHeldForAnOpeningThatRanOut() async throws {
+        let clock = ManualClock()
+        let (transport, connection) = try await opened(clock: clock)
+        let expiring = try await connection.attach(CoreTestAttachParams(terminal: "far/t1", cols: 60, rows: 12), returning: CoreTestAttachReply.self, timeout: .seconds(10))
+        clock.advance(by: .seconds(11))
+        await Self.assertThrows(HerdrCoreNoReply(method: "terminal.attach")) { _ = try await expiring.value }
+        let reads = await transport.reads
+        await transport.serve(Self.frame(9, "stray") + HerdrCoreFrame.close(9).bytes)
+        _ = await transport.waitForReads(reads + 1)
+
+        let attaching = try await connection.attach(CoreTestAttachParams(terminal: "t1", cols: 60, rows: 12), returning: CoreTestAttachReply.self)
+        await transport.serve(Self.reply(2, Self.attachResult(channel: 9)) + Self.frame(9, "mine"))
+        await transport.finishServing()
+        let (events, _) = try await Self.drain(try await attaching.value.stream.events)
+        XCTAssertEqual(events, [.data(Array("mine".utf8))])
+    }
+
     func testAHelloCoreDoesntAnswerInTimeEndsTheConnection() async throws {
         let clock = ManualClock()
         let ends = EndRecorder()

@@ -618,9 +618,10 @@ actor HerdrCoreConnection {
         }
     }
 
-    /// A call that opens a channel waits for its reply, so frames for a channel not announced yet may be its.
+    /// A call that opens a channel waits for its reply, so frames for a channel not announced yet may be its. One
+    /// that ran out needs none: its channel is closed when its reply comes.
     private var isOpeningAChannel: Bool {
-        pending.values.contains { $0.open != nil }
+        pending.values.contains { $0.open != nil && !$0.expired }
     }
 
     // MARK: - Deadlines
