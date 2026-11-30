@@ -1939,7 +1939,8 @@ final class HerdrTerminalEngineTests: XCTestCase {
                 case .paneTerminal(let paneID, let terminal): terminals[paneID] = terminal
                 case .paneTerminalFailed, .rendererWakeFailed, .popupTerminalFailed, .popupRendererWakeFailed, .failed:
                     XCTFail("\(fixture.name): \(update)")
-                case .drawn, .paneScroll, .started, .activated, .timedOut, .answered, .zoomAnswered, .showRefused, .popupTerminal, .findChanged:
+                case .drawn, .paneScroll, .started, .activated, .timedOut, .answered, .zoomAnswered, .showRefused, .popupTerminal, .findChanged,
+                     .keyboardPanePainted:
                     break
                 }
             }
