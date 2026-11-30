@@ -298,13 +298,19 @@ actor HerdrCoreConnection {
         })
     }
 
-    /// Attaches to a terminal. Its stream gets no credit but what its reader gives (`credit(_:bytes:)`), so a
-    /// stream nobody draws stops at core's window.
+    /// Attaches to a terminal, once `open()` has returned. Its stream gets no credit but what its reader gives
+    /// (`credit(_:bytes:)`), so a stream nobody draws stops at core's window.
     func attach<Reply: HerdrCoreChannelReply>(
         _ params: some Encodable & Sendable,
         returning: Reply.Type
     ) throws -> HerdrCoreCall<HerdrCoreAttachment<Reply>> {
-        try request("terminal.attach", params, decode: Self.opening(Reply.self), open: { [weak self] value in
+        // Core sets a typing viewer's size before it answers (`viewers.rs` `attach`), and a remembered address may
+        // name another program on another core.
+        precondition(
+            framed || ending != nil,
+            "attach() must wait for open(): an attach resizes its terminal, and only the hello says which core this is."
+        )
+        return try request("terminal.attach", params, decode: Self.opening(Reply.self), open: { [weak self] value in
             let reply = value as! Reply
             let (events, continuation) = AsyncThrowingStream<HerdrCoreStreamEvent, Error>.makeStream()
             self?.closeWhenAbandoned(continuation, channel: reply.channel)

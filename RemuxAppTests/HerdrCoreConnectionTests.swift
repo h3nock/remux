@@ -86,14 +86,16 @@ final class HerdrCoreConnectionTests: XCTestCase {
 
     // MARK: - The recorded conversation
 
-    /// The recording's two attaches and its subscription, with every frame where core sent it, whatever the read
-    /// sizes. The recording numbered its hello 1; Remux numbers it 0, so its ids are read one lower.
+    /// The recording's two attaches and its subscription, made once the hello has answered, with every frame where
+    /// core sent it, whatever the read sizes. The recording numbered its hello 1; Remux numbers it 0, so its ids are
+    /// read one lower.
     func testReplaysTheRecordedConversationTheSameWhateverTheReadSizes() async throws {
         let recording = try CoreRecording.load()
         let stream = try Self.numberedFromZero(recording)
-        let whole = try await replay(stream, inChunksOf: stream.count)
+        let hello = recording.expected.server.lines[0].length
+        let whole = try await replay(stream, helloLength: hello, inChunksOf: stream.count)
         for size in [1, 7, 64] {
-            let chunked = try await replay(stream, inChunksOf: size)
+            let chunked = try await replay(stream, helloLength: hello, inChunksOf: size)
             XCTAssertEqual(chunked, whole, "read \(size) bytes at a time")
         }
 
@@ -128,16 +130,17 @@ final class HerdrCoreConnectionTests: XCTestCase {
         let closes: [HerdrBridgeCloseCause]
     }
 
-    private func replay(_ stream: [UInt8], inChunksOf size: Int) async throws -> Replayed {
+    private func replay(_ stream: [UInt8], helloLength: Int, inChunksOf size: Int) async throws -> Replayed {
         let transport = FakeBridgeTransport()
         let ends = EndRecorder()
         let connection = HerdrCoreConnection(transport: transport, timing: relaxed, onEnd: ends.record)
+        await transport.serve(Array(stream[..<helloLength]), inChunksOf: size)
+        let hello = try await connection.open()
         let first = try await connection.attach(CoreTestAttachParams(terminal: "t1", cols: 60, rows: 12), returning: CoreTestAttachReply.self)
         let second = try await connection.attach(CoreTestAttachParams(terminal: "t1", cols: 60, rows: 12, history: 50), returning: CoreTestAttachReply.self)
         let subscribing = try await connection.subscribe(snapshot: CoreTestSnapshot.self, event: CoreTestEvent.self)
-        await transport.serve(stream, inChunksOf: size)
+        await transport.serve(Array(stream[helloLength...]), inChunksOf: size)
         await transport.finishServing()
-        let hello = try await connection.open()
         let attaches = [try await first.value, try await second.value]
         let subscription = try await subscribing.value
         var streams: [[HerdrCoreStreamEvent]] = []
