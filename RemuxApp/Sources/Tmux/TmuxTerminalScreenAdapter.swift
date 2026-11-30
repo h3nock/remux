@@ -27,6 +27,7 @@ final class TmuxTerminalScreenAdapter: ObservableObject {
     private var activeManagedPaneID: TmuxPaneID?
     private var pendingFocusedPaneID: TmuxPaneID?
     private var initialViewportHandler: ((CGSize, CGFloat, Bool) -> Void)?
+    private var keyboardViewportHandler: ((GhosttyKeyboardViewportRequest?) -> Void)?
     private var latestViewportMeasurement: GhosttyTerminalViewportMeasurement?
     private var cachedTopologySnapshot = GhosttyRuntimeSurfaceTopologySnapshot.empty
 
@@ -41,12 +42,14 @@ final class TmuxTerminalScreenAdapter: ObservableObject {
     func activate(
         session: TmuxTerminalSession,
         zoomMultipaneWindowsByDefault: Bool = false,
-        initialViewportHandler: @escaping (CGSize, CGFloat, Bool) -> Void
+        initialViewportHandler: @escaping (CGSize, CGFloat, Bool) -> Void,
+        keyboardViewportHandler: @escaping (GhosttyKeyboardViewportRequest?) -> Void = { _ in }
     ) {
         self.session = session
         self.controller = session.controller
         setZoomMultipaneWindowsByDefault(zoomMultipaneWindowsByDefault)
         self.initialViewportHandler = initialViewportHandler
+        self.keyboardViewportHandler = keyboardViewportHandler
 
         session.$state
             .sink { [weak self] _ in self?.objectWillChange.send() }
@@ -105,6 +108,7 @@ final class TmuxTerminalScreenAdapter: ObservableObject {
         session = nil
         controller = nil
         initialViewportHandler = nil
+        keyboardViewportHandler = nil
         latestViewportMeasurement = nil
         latestTopology = nil
         cachedTopologySnapshot = Self.emptyTopologySnapshot
@@ -398,6 +402,10 @@ extension TmuxTerminalScreenAdapter: GhosttyTerminalScreenModeling {
         claimActiveViewport: Bool
     ) {
         initialViewportHandler?(size, scale, claimActiveViewport)
+    }
+
+    func updateKeyboardViewport(_ request: GhosttyKeyboardViewportRequest?) {
+        keyboardViewportHandler?(request)
     }
 
     var terminalScreenPresentationProjection: GhosttyTerminalScreenPresentationProjection {

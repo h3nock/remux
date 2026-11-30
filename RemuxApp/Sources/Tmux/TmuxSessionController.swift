@@ -170,6 +170,8 @@ final class TmuxSessionController: @unchecked Sendable {
         var onActivePaneChanged: @Sendable (TmuxPaneID) -> Void = { _ in }
         var onPaneSurfaceFailed: @Sendable (TmuxPaneID, TerminalSurfaceHandle?) -> Void = { _, _ in }
         var onRequestFailed: @Sendable (Request) -> Void = { _ in }
+        /// A change of the pane a keyboard resize watches, with its synchronized-output state.
+        var onWatchedPaneChanged: @Sendable (TmuxPaneID, _ renderHold: Bool, _ renderHoldGeneration: UInt64) -> Void = { _, _, _ in }
     }
 
     /// Pointer values cross actor boundaries only as opaque native identities.
@@ -241,6 +243,13 @@ final class TmuxSessionController: @unchecked Sendable {
     /// Panes whose program holds their drawing (synchronized output), each with the hold it was last seen to begin
     /// and when that hold times out.
     private var renderHolds: [TmuxPaneID: RenderHold] = [:]
+    /// The pane a keyboard resize watches (writer queue).
+    private var watchedPaneID: TmuxPaneID?
+    /// The window this client sized for the software keyboard, and that size (writer queue). Its viewport
+    /// matches at that size, so typing doesn't claim the client's own size for it.
+    private var keyboardWindowSize: (windowID: TmuxWindowID, cols: UInt32, rows: UInt32)?
+    /// Each pane's last synchronized-output generation, the baseline a keyboard resize counts from.
+    private var renderHoldGenerations: [TmuxPaneID: UInt64] = [:]
     private var renderHoldTimer: DispatchSourceTimer?
     private let renderHoldTimeout: DispatchTimeInterval
 
@@ -400,6 +409,9 @@ final class TmuxSessionController: @unchecked Sendable {
             topology = nil
             clientSize = nil
             endRenderHoldTracking()
+            renderHoldGenerations.removeAll()
+            watchedPaneID = nil
+            keyboardWindowSize = nil
             retainedPaneIDs.removeAll()
             assert(surfacesByPaneID.isEmpty, "terminal surfaces must unregister before client free")
             surfacesByPaneID.removeAll()
@@ -542,6 +554,7 @@ final class TmuxSessionController: @unchecked Sendable {
             retainedPaneIDs.remove(paneID)
             surfacesByPaneID.removeValue(forKey: paneID)
             renderHolds.removeValue(forKey: paneID)
+            renderHoldGenerations.removeValue(forKey: paneID)
         }
         let didBecomeReady = state != .ready
         state = .ready
@@ -582,6 +595,11 @@ final class TmuxSessionController: @unchecked Sendable {
         guard let client else { return }
         let paneID = TmuxPaneID(change.pane_id)
         trackRenderHold(of: paneID, held: change.render_hold, generation: change.render_hold_generation)
+        renderHoldGenerations[paneID] = change.render_hold_generation
+        if paneID == watchedPaneID {
+            let held = change.render_hold, generation = change.render_hold_generation
+            DispatchQueue.main.async { self.callbacks.onWatchedPaneChanged(paneID, held, generation) }
+        }
 
         if retainedPaneIDs.insert(paneID).inserted {
             var terminal: ghostty_terminal_t?
@@ -953,6 +971,68 @@ final class TmuxSessionController: @unchecked Sendable {
             }
             if admittedWork { _ = drainOutbound() }
         }
+    }
+
+    enum KeyboardWindowSizeResult: Sendable {
+        case sent
+        /// tmux is older than 3.3, which can't size one window.
+        case unsupported
+        case failed
+    }
+
+    /// Sizes one window for the software keyboard (tmux 3.3+), and reports the given pane's changes
+    /// while it is watched. The completion carries the pane's synchronized-output generation when the
+    /// request went out, the baseline its redraw is counted from.
+    func setKeyboardWindowSize(
+        windowID: TmuxWindowID,
+        cols: UInt16,
+        rows: UInt16,
+        watching paneID: TmuxPaneID,
+        completion: @escaping @Sendable (KeyboardWindowSizeResult, _ baseline: UInt64) -> Void
+    ) {
+        queue.async { [self] in
+            guard let client, !shuttingDown else {
+                DispatchQueue.main.async { completion(.failed, 0) }
+                return
+            }
+            watchedPaneID = paneID
+            let baseline = renderHoldGenerations[paneID] ?? 0
+            let result = ghostty_tmux_client_set_window_size(client, windowID.rawValue, cols, rows)
+            let outcome: KeyboardWindowSizeResult = switch result {
+            case GHOSTTY_TMUX_RESULT_OK: .sent
+            case GHOSTTY_TMUX_RESULT_UNSUPPORTED: .unsupported
+            default: .failed
+            }
+            if outcome == .sent {
+                keyboardWindowSize = (windowID, UInt32(cols), UInt32(rows))
+                _ = drainOutbound()
+            } else {
+                watchedPaneID = nil
+            }
+            DispatchQueue.main.async { completion(outcome, baseline) }
+        }
+    }
+
+    /// Gives the window its size back, watching the pane for its redraw at the full size (nil: no
+    /// redraw to wait for). The completion carries the baseline as for `setKeyboardWindowSize`.
+    func clearKeyboardWindowSize(
+        watching paneID: TmuxPaneID?,
+        completion: @escaping @Sendable (_ baseline: UInt64) -> Void
+    ) {
+        queue.async { [self] in
+            guard let client, !shuttingDown else { return }
+            watchedPaneID = paneID
+            let baseline = paneID.flatMap { renderHoldGenerations[$0] } ?? 0
+            if ghostty_tmux_client_clear_window_size(client) == GHOSTTY_TMUX_RESULT_OK {
+                keyboardWindowSize = nil
+                _ = drainOutbound()
+            }
+            DispatchQueue.main.async { completion(baseline) }
+        }
+    }
+
+    func stopWatchingPane() {
+        queue.async { [self] in watchedPaneID = nil }
     }
 
     func requestNewWindow() {
@@ -1416,6 +1496,8 @@ final class TmuxSessionController: @unchecked Sendable {
         }
     }
 
+    /// The active window has the size this client gives it: the client's own, or the keyboard's for the
+    /// window it sized for the software keyboard.
     private var activeViewportMatchesClientSize: Bool {
         guard let clientSize,
               let topology,
@@ -1424,8 +1506,9 @@ final class TmuxSessionController: @unchecked Sendable {
                   $0.id == activeWindowID
               })
         else { return false }
-        return activeWindow.width == clientSize.cols
-            && activeWindow.height == clientSize.rows
+        let keyboardSize = keyboardWindowSize.flatMap { $0.windowID == activeWindowID ? ($0.cols, $0.rows) : nil }
+        let (cols, rows) = keyboardSize ?? (clientSize.cols, clientSize.rows)
+        return activeWindow.width == cols && activeWindow.height == rows
     }
 
     private var awaitingTopologyMutationSettlement: Bool {
@@ -1454,17 +1537,13 @@ final class TmuxSessionController: @unchecked Sendable {
         guard let client,
               outboundSink != nil,
               !shuttingDown,
-              let clientSize,
+              clientSize != nil,
               let topology,
               let activeWindowID = topology.activeWindowID,
-              let activeWindow = topology.windows.first(where: {
-                  $0.id == activeWindowID
-              })
+              topology.windows.contains(where: { $0.id == activeWindowID })
         else { return false }
 
-        let viewportMatches = activeWindow.width == clientSize.cols
-            && activeWindow.height == clientSize.rows
-        if viewportMatches {
+        if activeViewportMatchesClientSize {
             viewportClaimAwaitingTopology = false
             if !force { return false }
         }

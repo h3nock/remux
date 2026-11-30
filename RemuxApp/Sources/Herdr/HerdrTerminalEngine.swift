@@ -137,6 +137,8 @@ enum HerdrEngineUpdate: Sendable {
     /// Each listed pane's scrolling, whenever any of it changed. Kept out of the layout because the
     /// history grows with every line a program prints.
     case paneScroll([String: HerdrPaneScroll])
+    /// The pane watched for the keyboard swap was painted with new content, at this revision.
+    case keyboardPanePainted(revision: UInt64, connection: UInt64)
     /// Ghostty couldn't make or paint the pane's terminal. It isn't painted again until the pane leaves
     /// the layout or a new connection begins; a terminal it already had keeps its last frame.
     case paneTerminalFailed(paneID: String)
@@ -762,6 +764,9 @@ actor HerdrTerminalEngine {
     private var borders: [HerdrBorderLine] = []
     private var bordersMayHaveChanged = true
     private var paintsPopup = false
+    /// The pane whose paints are reported for the keyboard swap (`watchKeyboardPane`).
+    private var keyboardPaneID: String?
+    private var keyboardWatchRevision: UInt64 = 0
     private var paintsPopupRevision: UInt64 = 0
     /// The popup open as the frames drawn last tell, and the tab of the frame that showed it: Herdr sends a
     /// popup only to a client on the tab it was opened on (`server/headless/render.rs`), and takes its input
@@ -2166,6 +2171,14 @@ actor HerdrTerminalEngine {
         }
     }
 
+    /// Reports each paint of `paneID`'s new content while the keyboard swap waits for its program's redraw; nil
+    /// stops. Only a newer `revision` than the last applies, since the owner's calls may arrive out of order.
+    func watchKeyboardPane(_ paneID: String?, revision: UInt64) {
+        guard revision > keyboardWatchRevision else { return }
+        keyboardWatchRevision = revision
+        keyboardPaneID = paneID
+    }
+
     /// Ends the engine: nothing is painted or woken again, and every producer is freed. Renderers keep
     /// the terminals they hold until they close.
     func stop() {
@@ -2318,6 +2331,9 @@ actor HerdrTerminalEngine {
         painting.content = content
         wake(&painting, target: target)
         terminals[target] = painting
+        if let keyboardPaneID, target == .pane(keyboardPaneID), let content {
+            continuation.yield(.keyboardPanePainted(revision: content.revision, connection: connection))
+        }
         return false
     }
 

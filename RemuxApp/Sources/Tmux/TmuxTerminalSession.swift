@@ -119,6 +119,11 @@ final class TmuxTerminalSession: ObservableObject {
             },
             onRequestFailed: { request in
                 MainActor.assumeIsolated { relay.target?.handleRequestFailed(request) }
+            },
+            onWatchedPaneChanged: { paneID, renderHold, generation in
+                MainActor.assumeIsolated {
+                    relay.target?.handleWatchedPaneChanged(paneID, renderHold: renderHold, generation: generation)
+                }
             }
         ), zoomOwner: zoomOwner)
         self.controller = controller
@@ -173,6 +178,9 @@ final class TmuxTerminalSession: ObservableObject {
     func shutdown() async {
         guard !isShutDown else { return }
         isShutDown = true
+        keyboardSwapDeadline?.cancel()
+        keyboardQuiet?.cancel()
+        keyboardSwap = nil
         livePaneIDs.removeAll()
         pendingTerminalsByPaneID.removeAll()
 
@@ -228,6 +236,8 @@ final class TmuxTerminalSession: ObservableObject {
     }
 
     func handleTopology(_ snapshot: TmuxSessionController.TopologySnapshot) {
+        if keyboardSwap != nil, holdKeyboardSwap(through: snapshot) { return }
+        releaseKeyboardWindowIfIneligible(in: snapshot)
         topology = snapshot
         let paneIDs = Set(snapshot.panes.map(\.id))
         livePaneIDs = Set(snapshot.panes.lazy.filter { $0.phase == .live }.map(\.id))
@@ -435,6 +445,192 @@ final class TmuxTerminalSession: ObservableObject {
             columns: isVisibleZoomPane ? window.width : pane.width,
             rows: isVisibleZoomPane ? window.height : pane.height
         )
+    }
+
+    // MARK: Keyboard resize (slide-then-swap)
+
+    /// A window sized for the software keyboard, waiting for its program's redraw. Until then the
+    /// screen keeps the last published topology, so the pane keeps its old size and the renderer
+    /// keeps its old picture (`backend_sized_grid`) while the keyboard slides it. The swap
+    /// publishes the newest topology once, when the program has redrawn at the new size.
+    private struct KeyboardSwap {
+        let windowID: TmuxWindowID
+        let paneID: TmuxPaneID
+        /// The window size the swap waits for.
+        let cols: UInt16
+        let rows: UInt16
+        var staged: TmuxSessionController.TopologySnapshot?
+        /// The pane's synchronized-output generation when the window took the size.
+        var appliedGeneration: UInt64?
+    }
+
+    private var keyboardSwap: KeyboardSwap?
+    private var keyboardSwapDeadline: Task<Void, Never>?
+    /// Counts the program's redraw as done once its pane goes quiet, for programs that mark no redraw.
+    private var keyboardQuiet: Task<Void, Never>?
+    /// The watched pane's synchronized-output generation, from the request's baseline on.
+    private var lastWatchedGeneration: UInt64 = 0
+    /// The window and size set on tmux for the keyboard, owed a clear.
+    private var keyboardSizedWindow: (id: TmuxWindowID, cols: UInt16, rows: UInt16)?
+    /// tmux is older than 3.3, which can't size one window: the keyboard only slides the picture.
+    private var keyboardResizeUnsupported = false
+    private static let keyboardSwapTimeout: Duration = .seconds(1)
+    /// A program that marks no redraw has redrawn once its pane is this quiet after the new size: on a
+    /// mobile link vim's redraw reaches the app within 20 ms of tmux applying the size.
+    private static let keyboardQuietInterval: Duration = .milliseconds(60)
+
+    /// The window size for the rows above the software keyboard, or nil when it is down. Only a
+    /// window with one pane, on the alternate screen, is resized; everything else only slides.
+    func setKeyboardTarget(_ size: (cols: UInt16, rows: UInt16)?) {
+        guard !isShutDown, !keyboardResizeUnsupported else { return }
+        if let size {
+            // A first open, or a new keyboard height after a swap.
+            if keyboardSwap == nil, keyboardSizedWindow.map({ $0.cols != size.cols || $0.rows != size.rows }) ?? true {
+                beginKeyboardOpen(cols: size.cols, rows: size.rows)
+            }
+        } else if keyboardSizedWindow != nil {
+            beginKeyboardClose()
+        }
+    }
+
+    private func keyboardEligiblePane(
+        in topology: TmuxSessionController.TopologySnapshot
+    ) -> (window: TmuxSessionController.WindowInfo, paneID: TmuxPaneID)? {
+        guard let window = topology.windows.first(where: { $0.id == topology.activeWindowID }),
+              let paneID = window.activePaneID,
+              topology.panes.filter({ $0.windowID == window.id }).count == 1,
+              surfacesByPaneID[paneID]?.renderer.managedSurface?.controlSurface.interactionState().alternateScreen == true
+        else { return nil }
+        return (window, paneID)
+    }
+
+    private func beginKeyboardOpen(cols: UInt16, rows: UInt16) {
+        guard let topology, let (window, paneID) = keyboardEligiblePane(in: topology),
+              window.height != UInt32(rows) || window.width != UInt32(cols)
+        else { return }
+        keyboardSwap = KeyboardSwap(windowID: window.id, paneID: paneID, cols: cols, rows: rows)
+        keyboardSizedWindow = (window.id, cols, rows)
+        GhosttyRuntimeTrace.perf("kbdswap.open window=\(window.id) from=\(window.width)x\(window.height) to=\(cols)x\(rows)")
+        startKeyboardSwapDeadline()
+        controller.setKeyboardWindowSize(windowID: window.id, cols: cols, rows: rows, watching: paneID) { [weak self] outcome, baseline in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.lastWatchedGeneration = baseline
+                guard outcome != .sent else { return }
+                self.keyboardSizedWindow = nil
+                if outcome == .unsupported { self.keyboardResizeUnsupported = true }
+                self.endKeyboardSwap(reason: "refused")
+            }
+        }
+    }
+
+    private func beginKeyboardClose() {
+        guard let sized = keyboardSizedWindow else { return }
+        let paneID = keyboardSwap?.paneID ?? topology.flatMap { keyboardEligiblePane(in: $0)?.paneID }
+        keyboardSizedWindow = nil
+        keyboardQuiet?.cancel()
+        guard let paneID, let full = viewportMeasurement?.controlViewport else {
+            controller.clearKeyboardWindowSize(watching: nil) { _ in }
+            endKeyboardSwap(reason: "close")
+            return
+        }
+        controller.clearKeyboardWindowSize(watching: paneID) { [weak self] baseline in
+            MainActor.assumeIsolated { self?.lastWatchedGeneration = baseline }
+        }
+        keyboardSwap = KeyboardSwap(
+            windowID: sized.id, paneID: paneID, cols: full.columns, rows: full.rows, staged: keyboardSwap?.staged
+        )
+        startKeyboardSwapDeadline()
+    }
+
+    /// Keeps the published topology while a swap waits. Returns false when the snapshot ends the
+    /// swap instead: another window shown, a split, or the program leaving the alternate screen gives
+    /// the size back; a new pane shows at once, because tmux hands a pane its terminal once and only
+    /// a published topology takes it.
+    private func holdKeyboardSwap(through snapshot: TmuxSessionController.TopologySnapshot) -> Bool {
+        guard var swap = keyboardSwap else { return false }
+        guard let (window, paneID) = keyboardEligiblePane(in: snapshot),
+              window.id == swap.windowID, paneID == swap.paneID
+        else {
+            if keyboardSizedWindow != nil {
+                keyboardSizedWindow = nil
+                controller.clearKeyboardWindowSize(watching: nil) { _ in }
+            }
+            endKeyboardSwap(reason: "ineligible")
+            return false
+        }
+        let publishedPaneIDs = Set(topology?.panes.map(\.id) ?? [])
+        guard snapshot.panes.allSatisfy({ publishedPaneIDs.contains($0.id) }) else {
+            endKeyboardSwap(reason: "new pane")
+            return false
+        }
+        swap.staged = snapshot
+        if swap.appliedGeneration == nil, window.width == UInt32(swap.cols), window.height == UInt32(swap.rows) {
+            swap.appliedGeneration = lastWatchedGeneration
+            GhosttyRuntimeTrace.perf("kbdswap.applied \(window.width)x\(window.height) generation=\(lastWatchedGeneration)")
+            restartKeyboardQuiet()
+        }
+        keyboardSwap = swap
+        return true
+    }
+
+    fileprivate func handleWatchedPaneChanged(_ paneID: TmuxPaneID, renderHold: Bool, generation: UInt64) {
+        lastWatchedGeneration = generation
+        guard let swap = keyboardSwap, swap.paneID == paneID, let applied = swap.appliedGeneration else { return }
+        // A synchronized-output block is open: its end says the redraw is done.
+        guard !renderHold else {
+            keyboardQuiet?.cancel()
+            return
+        }
+        // A synchronized-output block that began after the window took its size, and has ended.
+        guard generation > applied else {
+            restartKeyboardQuiet()
+            return
+        }
+        endKeyboardSwap(reason: "redrawn")
+    }
+
+    private func restartKeyboardQuiet() {
+        keyboardQuiet?.cancel()
+        keyboardQuiet = Task { [weak self] in
+            try? await Task.sleep(for: Self.keyboardQuietInterval)
+            guard !Task.isCancelled else { return }
+            self?.endKeyboardSwap(reason: "quiet")
+        }
+    }
+
+    /// After a swap the window stays sized while the keyboard is up. Another window shown, a split, or the
+    /// program having left the alternate screen gives the size back, at the next topology tmux reports.
+    private func releaseKeyboardWindowIfIneligible(in snapshot: TmuxSessionController.TopologySnapshot) {
+        guard let sized = keyboardSizedWindow, keyboardEligiblePane(in: snapshot)?.window.id != sized.id else { return }
+        keyboardSizedWindow = nil
+        controller.clearKeyboardWindowSize(watching: nil) { _ in }
+    }
+
+    /// No redraw in time: the hold ends and the newest topology shows. A size tmux has applied shows as
+    /// it is, and the program's redraw lands in it. One tmux hasn't applied yet leaves the slide live,
+    /// and its size shows when tmux applies it: the size isn't given back while the keyboard is up,
+    /// because the program's screen lost the rows the shrink cut and growing it back can't restore them.
+    private func startKeyboardSwapDeadline() {
+        keyboardSwapDeadline?.cancel()
+        keyboardSwapDeadline = Task { [weak self] in
+            try? await Task.sleep(for: Self.keyboardSwapTimeout)
+            guard !Task.isCancelled else { return }
+            self?.endKeyboardSwap(reason: "limit")
+        }
+    }
+
+    /// Ends the hold: the newest topology, if one was held, is published as usual.
+    private func endKeyboardSwap(reason: String) {
+        keyboardSwapDeadline?.cancel()
+        keyboardSwapDeadline = nil
+        keyboardQuiet?.cancel()
+        keyboardQuiet = nil
+        let staged = keyboardSwap?.staged
+        GhosttyRuntimeTrace.perf("kbdswap.end \(reason) publish=\(staged != nil)")
+        keyboardSwap = nil
+        controller.stopWatchingPane()
+        if let staged { handleTopology(staged) }
     }
 
     // MARK: Composite presentation
