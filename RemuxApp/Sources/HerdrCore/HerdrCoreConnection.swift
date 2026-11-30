@@ -287,10 +287,11 @@ actor HerdrCoreConnection {
     ) throws -> HerdrCoreCall<HerdrCoreSubscription<Snapshot, Event>> {
         try request("events.subscribe", HerdrCoreNoParams(), decode: {
             try $0.decode(HerdrCoreSubscribed<Snapshot>.self, forKey: .result)
-        }, open: { value in
+        }, open: { [weak self] value in
             let subscribed = value as! HerdrCoreSubscribed<Snapshot>
             let (notifications, continuation) = AsyncThrowingStream<HerdrCoreNotification<Snapshot, Event>, Error>
                 .makeStream()
+            self?.closeWhenAbandoned(continuation, channel: subscribed.channel)
             return Opened(
                 channel: subscribed.channel,
                 receiver: .events(EventChannel(reader: HerdrCoreEventReader(after: subscribed.snapshot), continuation: continuation)),
@@ -305,15 +306,28 @@ actor HerdrCoreConnection {
         _ params: some Encodable & Sendable,
         returning: Reply.Type
     ) throws -> HerdrCoreCall<HerdrCoreAttachment<Reply>> {
-        try request("terminal.attach", params, decode: { try $0.decode(Reply.self, forKey: .result) }, open: { value in
+        try request("terminal.attach", params, decode: { try $0.decode(Reply.self, forKey: .result) }, open: { [weak self] value in
             let reply = value as! Reply
             let (events, continuation) = AsyncThrowingStream<HerdrCoreStreamEvent, Error>.makeStream()
+            self?.closeWhenAbandoned(continuation, channel: reply.channel)
             return Opened(
                 channel: reply.channel,
                 receiver: .stream(continuation),
                 result: HerdrCoreAttachment(reply: reply, stream: HerdrCoreStream(channel: reply.channel, events: events))
             )
         })
+    }
+
+    /// A stream its reader drops, or stops reading, closes its channel. Core never numbers a channel twice
+    /// (`wire.rs` `Conn::new_channel`), so a close that lands late can't close another.
+    private nonisolated func closeWhenAbandoned<Element: Sendable>(
+        _ continuation: AsyncThrowingStream<Element, Error>.Continuation,
+        channel: UInt32
+    ) {
+        continuation.onTermination = { [weak self] termination in
+            guard case .cancelled = termination else { return }
+            Task { await self?.closeChannel(channel) }
+        }
     }
 
     private func request<Value: Sendable>(
@@ -463,17 +477,16 @@ actor HerdrCoreConnection {
         }
         switch (receiver, frame.kind) {
         case (.events(let events), .data):
-            guard try events.receive(frame.payload, using: decoder) else { return closeChannel(frame.channel) }
+            try events.receive(frame.payload, using: decoder)
             credit(frame.channel, bytes: frame.payload.count)
         case (.stream(let stream), .data):
-            if case .terminated = stream.yield(.data(frame.payload)) { closeChannel(frame.channel) }
+            stream.yield(.data(frame.payload))
         case (.stream(let stream), .resize) where frame.payload.count == 4:
             let payload = frame.payload
-            let resize = HerdrCoreStreamEvent.resize(
+            stream.yield(.resize(
                 columns: UInt16(payload[0]) | UInt16(payload[1]) << 8,
                 rows: UInt16(payload[2]) | UInt16(payload[3]) << 8
-            )
-            if case .terminated = stream.yield(resize) { closeChannel(frame.channel) }
+            ))
         case (_, .close):
             receivers[frame.channel] = nil
             outbox.withLock { _ = $0.owed.removeValue(forKey: frame.channel) }
@@ -626,8 +639,8 @@ actor HerdrCoreConnection {
 
 /// An events channel's reader and its subscriber, as the connection holds them whatever their types.
 private protocol EventReceiver: AnyObject {
-    /// Delivers what `payload` completes; false once nobody reads the subscription.
-    func receive(_ payload: [UInt8], using decoder: JSONDecoder) throws -> Bool
+    /// Delivers what `payload` completes.
+    func receive(_ payload: [UInt8], using decoder: JSONDecoder) throws
     func finish(throwing error: Error?)
 }
 
@@ -643,12 +656,8 @@ private final class EventChannel<Snapshot: HerdrCoreSequenced, Event: HerdrCoreS
         self.continuation = continuation
     }
 
-    func receive(_ payload: [UInt8], using decoder: JSONDecoder) throws -> Bool {
-        var read = true
-        try reader.take(payload, using: decoder) { notification in
-            if case .terminated = continuation.yield(notification) { read = false }
-        }
-        return read
+    func receive(_ payload: [UInt8], using decoder: JSONDecoder) throws {
+        try reader.take(payload, using: decoder) { continuation.yield($0) }
     }
 
     func finish(throwing error: Error?) {

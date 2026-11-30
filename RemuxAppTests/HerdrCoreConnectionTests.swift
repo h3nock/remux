@@ -311,14 +311,20 @@ final class HerdrCoreConnectionTests: XCTestCase {
         XCTAssertNil(finish)
     }
 
-    func testAStreamNobodyReadsIsClosedWhenItsNextFrameComes() async throws {
+    /// A stream its reader lets go of closes its channel at once, with nothing more from core needed.
+    func testAStreamItsReaderDropsIsClosedAtOnce() async throws {
         let (transport, connection) = try await opened()
         let attaching = try await connection.attach(CoreTestAttachParams(terminal: "t1", cols: 60, rows: 12), returning: CoreTestAttachReply.self)
         await transport.serve(Self.reply(1, Self.attachResult(channel: 4)))
         _ = try await attaching.value
-        await transport.serve(Self.frame(4, "unread"))
-        let written = try await Self.waitForWritten(transport) { $0.contains(.close(4)) }
-        XCTAssertEqual(written.filter { $0.kind == .close }, [.close(4)])
+        let afterAttach = try await Self.waitForWritten(transport) { $0.contains(.close(4)) }
+        XCTAssertEqual(afterAttach.filter { $0.kind == .close }, [.close(4)])
+
+        let subscribing = try await connection.subscribe(snapshot: CoreTestSnapshot.self, event: CoreTestEvent.self)
+        await transport.serve(Self.reply(2, #"{"channel":5,"seq":0,"terminals":[]}"#))
+        _ = try await subscribing.value
+        let afterSubscription = try await Self.waitForWritten(transport) { $0.contains(.close(5)) }
+        XCTAssertEqual(afterSubscription.filter { $0.kind == .close }, [.close(4), .close(5)])
     }
 
     // MARK: - Ending
