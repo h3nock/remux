@@ -425,7 +425,7 @@ final class HerdrCoreConnectionTests: XCTestCase {
             do { _ = try await waiting.value } catch { failures.append(transport.hasClosed) }
         }
         await transport.inner.finishServing()
-        await transport.waitForCloseToStart()
+        try await transport.waitForCloseToStart()
         let late = try await connection.call("terminal.list", HerdrCoreNoParams(), returning: CoreTestNamed.self)
         let lateFailures = Flags()
         let lateWaiter = Task {
@@ -450,7 +450,7 @@ final class HerdrCoreConnectionTests: XCTestCase {
         await transport.inner.serve(try Self.hello())
         _ = try await connection.open()
         let first = Task { await connection.close() }
-        await transport.waitForCloseToStart()
+        try await transport.waitForCloseToStart()
         let returned = Flags()
         let second = Task {
             await connection.close()
@@ -1046,11 +1046,14 @@ private actor ClosingTransport: HerdrBridgeTransport {
         held = nil
     }
 
-    /// Returns once a close has started, or after two seconds.
-    func waitForCloseToStart() async {
+    struct CloseNeverStarted: Error {}
+
+    /// Returns once a close has started; throws if none has after two seconds.
+    func waitForCloseToStart() async throws {
         for _ in 0..<200 where closesStarted == 0 {
             try? await Task.sleep(for: .milliseconds(10))
         }
+        guard closesStarted > 0 else { throw CloseNeverStarted() }
     }
 }
 
