@@ -553,6 +553,8 @@ final class HerdrScreenModel {
         pendingReveal = (destination, bootID)
         guard let attempt = shownOpenAttempt else { return true }
         guard let destination = takePendingReveal() else { return false }
+        // A pick of the pane the user is already in, as a tap on the pane on screen, asks nothing of Herdr.
+        if case .place(.pane(let paneID)) = destination, paneID == userPaneID { return true }
         move(attempt, to: destination)
         return true
     }
