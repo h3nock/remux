@@ -2826,6 +2826,8 @@ final class HerdrScreenModel {
     private var keyboardSwap: KeyboardSwap?
     /// The shell's rows while the keyboard keeps it short; nil for the screen's own.
     private var keyboardRows: UInt16?
+    /// The latest rows asked for the keyboard, nil while it is down: rows asked during a swap apply when it ends.
+    private var keyboardTargetRows: UInt16?
     /// The watched pane's newest painted revision.
     private var keyboardPaneRevision: UInt64?
     /// Orders the engine's watch calls, which its actor may take out of order.
@@ -2843,6 +2845,16 @@ final class HerdrScreenModel {
         if let request {
             guard let runtime, let rows = (try? runtime.measureTmuxViewport(size: request.size, scale: request.scale))?.rows
             else { return }
+            keyboardTargetRows = rows
+        } else {
+            keyboardTargetRows = nil
+        }
+        reconcileKeyboardTarget()
+    }
+
+    private func reconcileKeyboardTarget() {
+        guard !stopped else { return }
+        if let rows = keyboardTargetRows {
             if keyboardSwap == nil, keyboardRows != rows { beginKeyboardOpen(rows: rows) }
         } else if keyboardRows != nil {
             beginKeyboardClose()
@@ -2927,7 +2939,7 @@ final class HerdrScreenModel {
         keyboardPaneRevision = revision
         guard let swap = keyboardSwap, let applied = swap.appliedRevision else { return }
         if revision > applied, revision.isMultiple(of: 2) {
-            endKeyboardSwap(showing: true, reason: "redrawn")
+            finishKeyboardSwap(reason: "redrawn")
         } else {
             restartKeyboardQuiet()
         }
@@ -2938,7 +2950,7 @@ final class HerdrScreenModel {
         keyboardQuiet = Task { [weak self] in
             try? await Task.sleep(for: Self.keyboardQuietInterval)
             guard !Task.isCancelled else { return }
-            self?.endKeyboardSwap(showing: true, reason: "quiet")
+            self?.finishKeyboardSwap(reason: "quiet")
         }
     }
 
@@ -2951,8 +2963,15 @@ final class HerdrScreenModel {
         keyboardDeadline = Task { [weak self] in
             try? await Task.sleep(for: Self.keyboardSwapTimeout)
             guard !Task.isCancelled else { return }
-            self?.endKeyboardSwap(showing: true, reason: "limit")
+            self?.finishKeyboardSwap(reason: "limit")
         }
+    }
+
+    /// Ends a swap that ran its course, showing its newest frame, then applies rows asked for while it waited (a
+    /// quick reopen, or the keyboard's height changing as it opens).
+    private func finishKeyboardSwap(reason: String) {
+        endKeyboardSwap(showing: true, reason: reason)
+        reconcileKeyboardTarget()
     }
 
     /// Ends the hold; when `showing`, the newest frame held goes on screen as usual.

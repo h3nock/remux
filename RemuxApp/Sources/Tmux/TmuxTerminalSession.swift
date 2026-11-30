@@ -471,6 +471,10 @@ final class TmuxTerminalSession: ObservableObject {
     private var keyboardQuiet: Task<Void, Never>?
     /// The watched pane's synchronized-output generation, from the request's baseline on.
     private var lastWatchedGeneration: UInt64 = 0
+    /// The watched pane's program is inside a synchronized-output block.
+    private var lastWatchedHold = false
+    /// The latest size asked for the keyboard, nil while it is down: one asked during a swap applies when it ends.
+    private var keyboardTarget: (cols: UInt16, rows: UInt16)?
     /// The window and size set on tmux for the keyboard, owed a clear.
     private var keyboardSizedWindow: (id: TmuxWindowID, cols: UInt16, rows: UInt16)?
     /// tmux is older than 3.3, which can't size one window: the keyboard only slides the picture.
@@ -483,8 +487,13 @@ final class TmuxTerminalSession: ObservableObject {
     /// The window size for the rows above the software keyboard, or nil when it is down. Only a
     /// window with one pane, on the alternate screen, is resized; everything else only slides.
     func setKeyboardTarget(_ size: (cols: UInt16, rows: UInt16)?) {
+        keyboardTarget = size
+        reconcileKeyboardTarget()
+    }
+
+    private func reconcileKeyboardTarget() {
         guard !isShutDown, !keyboardResizeUnsupported else { return }
-        if let size {
+        if let size = keyboardTarget {
             // A first open, or a new keyboard height after a swap.
             if keyboardSwap == nil, keyboardSizedWindow.map({ $0.cols != size.cols || $0.rows != size.rows }) ?? true {
                 beginKeyboardOpen(cols: size.cols, rows: size.rows)
@@ -511,6 +520,7 @@ final class TmuxTerminalSession: ObservableObject {
         else { return }
         keyboardSwap = KeyboardSwap(windowID: window.id, paneID: paneID, cols: cols, rows: rows)
         keyboardSizedWindow = (window.id, cols, rows)
+        lastWatchedHold = false
         GhosttyRuntimeTrace.perf("kbdswap.open window=\(window.id) from=\(window.width)x\(window.height) to=\(cols)x\(rows)")
         startKeyboardSwapDeadline()
         controller.setKeyboardWindowSize(windowID: window.id, cols: cols, rows: rows, watching: paneID) { [weak self] outcome, baseline in
@@ -535,6 +545,8 @@ final class TmuxTerminalSession: ObservableObject {
             endKeyboardSwap(reason: "close")
             return
         }
+        // A close during an open's hold keeps watching the same pane, whose block state still holds.
+        if keyboardSwap == nil { lastWatchedHold = false }
         controller.clearKeyboardWindowSize(watching: paneID) { [weak self] baseline in
             MainActor.assumeIsolated { self?.lastWatchedGeneration = baseline }
         }
@@ -569,7 +581,8 @@ final class TmuxTerminalSession: ObservableObject {
         if swap.appliedGeneration == nil, window.width == UInt32(swap.cols), window.height == UInt32(swap.rows) {
             swap.appliedGeneration = lastWatchedGeneration
             GhosttyRuntimeTrace.perf("kbdswap.applied \(window.width)x\(window.height) generation=\(lastWatchedGeneration)")
-            restartKeyboardQuiet()
+            // A block already open ends with a pane change, which starts the quiet.
+            if !lastWatchedHold { restartKeyboardQuiet() }
         }
         keyboardSwap = swap
         return true
@@ -577,6 +590,7 @@ final class TmuxTerminalSession: ObservableObject {
 
     fileprivate func handleWatchedPaneChanged(_ paneID: TmuxPaneID, renderHold: Bool, generation: UInt64) {
         lastWatchedGeneration = generation
+        lastWatchedHold = renderHold
         guard let swap = keyboardSwap, swap.paneID == paneID, let applied = swap.appliedGeneration else { return }
         // A synchronized-output block is open: its end says the redraw is done.
         guard !renderHold else {
@@ -588,7 +602,7 @@ final class TmuxTerminalSession: ObservableObject {
             restartKeyboardQuiet()
             return
         }
-        endKeyboardSwap(reason: "redrawn")
+        finishKeyboardSwap(reason: "redrawn")
     }
 
     private func restartKeyboardQuiet() {
@@ -596,7 +610,7 @@ final class TmuxTerminalSession: ObservableObject {
         keyboardQuiet = Task { [weak self] in
             try? await Task.sleep(for: Self.keyboardQuietInterval)
             guard !Task.isCancelled else { return }
-            self?.endKeyboardSwap(reason: "quiet")
+            self?.finishKeyboardSwap(reason: "quiet")
         }
     }
 
@@ -628,8 +642,15 @@ final class TmuxTerminalSession: ObservableObject {
         keyboardSwapDeadline = Task { [weak self] in
             try? await Task.sleep(for: Self.keyboardSwapTimeout)
             guard !Task.isCancelled else { return }
-            self?.endKeyboardSwap(reason: "limit")
+            self?.finishKeyboardSwap(reason: "limit")
         }
+    }
+
+    /// Ends a swap that ran its course, then applies a keyboard size asked for while it waited (a quick reopen,
+    /// or the keyboard's height changing as it opens).
+    private func finishKeyboardSwap(reason: String) {
+        endKeyboardSwap(reason: reason)
+        reconcileKeyboardTarget()
     }
 
     /// Ends the hold: the newest topology, if one was held, is published as usual.
