@@ -160,6 +160,8 @@ actor HerdrCoreConnection {
         /// Bytes consumed on each open channel and not yet credited.
         var owed: [UInt32: Int] = [:]
         var isClosed = false
+        /// The writer has taken the bytes the hello is in, so it may be on its way.
+        var helloTaken = false
 
         mutating func queue(_ frame: HerdrCoreFrame) -> Bool {
             guard !isClosed else { return false }
@@ -182,6 +184,7 @@ actor HerdrCoreConnection {
         mutating func take() -> [UInt8] {
             let taken = bytes
             bytes = []
+            if !taken.isEmpty { helloTaken = true }
             return taken
         }
     }
@@ -283,9 +286,10 @@ actor HerdrCoreConnection {
         await end(.closed, cause: givenUpCause)
     }
 
-    /// What giving up says of the path: unknown while the hello is out and unanswered, nothing otherwise.
+    /// What giving up says of the path: unknown while the hello may be on its way and is unanswered, nothing
+    /// otherwise.
     private var givenUpCause: HerdrBridgeCloseCause {
-        reader != nil && !framed ? .givenUpWhileOpening : .finished
+        outbox.withLock { $0.helloTaken } && !framed ? .givenUpWhileOpening : .finished
     }
 
     // MARK: - Calls
