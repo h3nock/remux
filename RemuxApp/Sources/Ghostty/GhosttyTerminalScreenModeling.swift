@@ -102,6 +102,15 @@ protocol GhosttyTerminalRenderingModeling: ObservableObject {
         claimActiveViewport: Bool
     )
 
+    /// The area above the software keyboard while the terminal holds it, or nil when the keyboard is
+    /// down. A backend that can resize a full-screen program to it does (slide-then-swap).
+    func updateKeyboardViewport(_ request: GhosttyKeyboardViewportRequest?)
+}
+
+/// The area above the software keyboard.
+struct GhosttyKeyboardViewportRequest: Equatable {
+    let size: CGSize
+    let scale: CGFloat
 }
 
 extension GhosttyTerminalRenderingModeling {

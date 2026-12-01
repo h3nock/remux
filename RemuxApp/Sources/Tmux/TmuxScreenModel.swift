@@ -106,6 +106,9 @@ final class TmuxScreenModel: ObservableObject {
                     scale: scale,
                     claimActiveViewport: claimActiveViewport
                 )
+            },
+            keyboardViewportHandler: { [weak self] request in
+                self?.updateKeyboardViewport(request)
             }
         )
 
@@ -165,6 +168,16 @@ final class TmuxScreenModel: ObservableObject {
         lastSubmittedClientSize = initialSize
         report(currentRuntimeState(for: session?.state ?? .attaching, connecting: true))
         session?.connect(viewport: viewport)
+    }
+
+    /// Measures the area above the keyboard as the client's viewport is measured, for the window size.
+    private func updateKeyboardViewport(_ request: GhosttyKeyboardViewportRequest?) {
+        guard let session else { return }
+        guard let request else { return session.setKeyboardTarget(nil) }
+        // An area that can't be measured leaves the keyboard's window as it is.
+        guard let runtime, let viewport = try? runtime.measureTmuxViewport(size: request.size, scale: request.scale)
+        else { return }
+        session.setKeyboardTarget(viewport.rows)
     }
 
     private func prepareInitialViewport(
