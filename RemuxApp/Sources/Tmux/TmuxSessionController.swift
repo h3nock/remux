@@ -243,11 +243,11 @@ final class TmuxSessionController: @unchecked Sendable {
     /// Panes whose program holds their drawing (synchronized output), each with the hold it was last seen to begin
     /// and when that hold times out.
     private var renderHolds: [TmuxPaneID: RenderHold] = [:]
-    /// The window this client sized for the software keyboard, kept after its size is cleared until tmux shows
-    /// it at the client's size again (writer queue). Whatever its size meanwhile, it is this client's doing, so
-    /// typing doesn't claim the client's own size for it.
-    private var keyboardSizedWindowID: TmuxWindowID?
-    /// A keyboard size is asked for `keyboardSizedWindowID` (writer queue).
+    /// The size this client last asked for a window under the software keyboard, kept after it is cleared until
+    /// tmux shows the window at the client's size again (writer queue). Only that size or the client's own counts as
+    /// this client's doing; any other, as another client's once the keyboard's size is cleared, is claimed back.
+    private var keyboardWindowSize: (windowID: TmuxWindowID, cols: UInt16, rows: UInt16)?
+    /// A keyboard size is asked for `keyboardWindowSize`'s window (writer queue).
     private var keyboardSizeAsked = false
     private var renderHoldTimer: DispatchSourceTimer?
     private let renderHoldTimeout: DispatchTimeInterval
@@ -408,7 +408,7 @@ final class TmuxSessionController: @unchecked Sendable {
             topology = nil
             clientSize = nil
             endRenderHoldTracking()
-            keyboardSizedWindowID = nil
+            keyboardWindowSize = nil
             keyboardSizeAsked = false
             retainedPaneIDs.removeAll()
             assert(surfacesByPaneID.isEmpty, "terminal surfaces must unregister before client free")
@@ -553,11 +553,11 @@ final class TmuxSessionController: @unchecked Sendable {
             surfacesByPaneID.removeValue(forKey: paneID)
             renderHolds.removeValue(forKey: paneID)
         }
-        if !keyboardSizeAsked, let windowID = keyboardSizedWindowID, let clientSize,
+        if !keyboardSizeAsked, let windowID = keyboardWindowSize?.windowID, let clientSize,
            snapshot.windows.first(where: { $0.id == windowID }).map({
                $0.width == clientSize.cols && $0.height == clientSize.rows
            }) ?? true {
-            keyboardSizedWindowID = nil
+            keyboardWindowSize = nil
         }
         let didBecomeReady = state != .ready
         state = .ready
@@ -987,7 +987,7 @@ final class TmuxSessionController: @unchecked Sendable {
             }
             switch result {
             case GHOSTTY_TMUX_RESULT_OK:
-                if let size { keyboardSizedWindowID = size.windowID }
+                if let size { keyboardWindowSize = size }
                 keyboardSizeAsked = size != nil
                 _ = drainOutbound()
             case GHOSTTY_TMUX_RESULT_UNSUPPORTED:
@@ -1459,8 +1459,8 @@ final class TmuxSessionController: @unchecked Sendable {
         }
     }
 
-    /// The active window has the size this client gives it: the client's own, or any for the window this client
-    /// sized for the software keyboard.
+    /// The active window has the size this client gives it: the client's own, or the size it asked for the window
+    /// under the software keyboard.
     private var activeViewportMatchesClientSize: Bool {
         guard let clientSize,
               let topology,
@@ -1469,8 +1469,11 @@ final class TmuxSessionController: @unchecked Sendable {
                   $0.id == activeWindowID
               })
         else { return false }
-        return activeWindowID == keyboardSizedWindowID
-            || activeWindow.width == clientSize.cols && activeWindow.height == clientSize.rows
+        if let keyboardWindowSize, keyboardWindowSize.windowID == activeWindowID,
+           activeWindow.width == keyboardWindowSize.cols, activeWindow.height == keyboardWindowSize.rows {
+            return true
+        }
+        return activeWindow.width == clientSize.cols && activeWindow.height == clientSize.rows
     }
 
     private var awaitingTopologyMutationSettlement: Bool {
