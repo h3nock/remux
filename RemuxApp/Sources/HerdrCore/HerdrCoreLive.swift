@@ -12,20 +12,23 @@ enum HerdrCoreLive {
         var documentFailure: HerdrCoreDocumentFailure?
     }
 
-    /// Subscribes to `connection`'s events and yields the state from the subscription's snapshot on, again whenever it
-    /// changes. Each state is whole, and an iteration that falls behind gets only the newest. The stream throws what
-    /// ended the connection, or why the subscription failed. Cancelling the task that iterates it, or releasing the
-    /// stream, stops the work and closes the events channel; leaving the loop alone doesn't.
-    static func states(of connection: HerdrCoreConnection) -> AsyncThrowingStream<State, Error> {
+    /// Subscribes to `connection`'s events before it returns, so on a connection not yet open the subscription goes
+    /// in the hello's write, and yields the state from the subscription's snapshot on, again whenever it changes.
+    /// Each state is whole, and an iteration that falls behind gets only the newest. The stream throws what ended the
+    /// connection, or why the subscription failed. Cancelling the task that iterates it, or releasing the stream,
+    /// stops the work and closes the events channel; leaving the loop alone doesn't.
+    ///
+    /// `readsEarly` (F2, measured in N1): a read of the document is queued with the subscription too, and taken
+    /// before the read that follows the subscription's answer.
+    static func states(of connection: HerdrCoreConnection, readsEarly: Bool = false) async throws -> AsyncThrowingStream<State, Error> {
+        let subscribing = try await connection.subscribe(snapshot: HerdrCoreTerminalSnapshot.self, event: HerdrCoreEvent.self)
+        let early = readsEarly ? try await HerdrCoreLayoutDocument.read(on: connection) : nil
         let (states, continuation) = AsyncThrowingStream.makeStream(of: State.self, bufferingPolicy: .bufferingNewest(1))
         let task = Task {
             do {
-                let subscription = try await connection.subscribe(
-                    snapshot: HerdrCoreTerminalSnapshot.self,
-                    event: HerdrCoreEvent.self
-                ).value
+                let subscription = try await subscribing.value
                 let keeper = Keeper(connection: connection, snapshot: subscription.snapshot, continuation: continuation)
-                try await keeper.run(subscription.notifications)
+                try await keeper.run(subscription.notifications, early: early)
             } catch {
                 continuation.finish(throwing: error)
             }
@@ -57,18 +60,23 @@ private actor Keeper {
         (reads, readAgain) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
     }
 
-    /// Throws what ended the notifications, or `CancellationError`.
-    func run(_ notifications: HerdrCoreNotifications<HerdrCoreTerminalSnapshot, HerdrCoreEvent>) async throws {
+    /// Throws what ended the notifications, or `CancellationError`. `early`, a read asked before the subscription
+    /// answered, is taken before any other.
+    func run(
+        _ notifications: HerdrCoreNotifications<HerdrCoreTerminalSnapshot, HerdrCoreEvent>,
+        early: HerdrCoreLayoutDocument.Read?
+    ) async throws {
         continuation.yield(state)
-        // The first read goes once the subscription has answered: core runs calls side by side, so a read sent with
-        // the subscription could miss a change the snapshot's events then don't bring (app `window.rs`, `subscribe()`
-        // and then the read).
+        // The read that counts goes once the subscription has answered: core runs calls side by side, so a read sent
+        // with the subscription could miss a change the snapshot's events then don't bring (app `window.rs`,
+        // `subscribe()` and then the read).
         readAgain.yield()
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
+                if let early { await self.took(try await early.result) }
                 for await _ in self.reads {
                     let read = try await HerdrCoreLayoutDocument.read(on: self.connection)
-                    await self.took(read)
+                    await self.took(try await read.result)
                 }
             }
             group.addTask {

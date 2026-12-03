@@ -12,9 +12,26 @@ final class HerdrCoreLiveTests: XCTestCase {
 
     // MARK: - When the document is read
 
+    /// On a connection not yet open, the subscription is queued before the stream is returned, so it goes in the
+    /// hello's write.
+    func testTheSubscriptionGoesInTheHellosWrite() async throws {
+        let transport = FakeBridgeTransport()
+        let connection = HerdrCoreConnection(transport: transport, clock: ManualClock())
+        addTeardownBlock { await connection.close() }
+        let watcher = Watcher(try await HerdrCoreLive.states(of: connection))
+        await transport.serve(try CoreTest.hello())
+        _ = try await connection.open()
+        let opening = try await transport.written(0)
+        XCTAssertEqual(opening, HerdrCoreWire.hello
+            + CoreTest.frame(0, #"{"id":1,"jsonrpc":"2.0","method":"events.subscribe","params":{}}"#))
+        await transport.serve(Self.subscribed(seq: 5, terminals: ["t1"]))
+        _ = try await watcher.state { $0.terminals.all.count == 1 }
+        try await Self.waitForCalls(transport, Self.reads(1))
+    }
+
     func testTheDocumentIsReadOnceTheSubscriptionHasAnswered() async throws {
         let (transport, connection) = try await opened()
-        let watcher = Watcher(HerdrCoreLive.states(of: connection))
+        let watcher = Watcher(try await HerdrCoreLive.states(of: connection))
         try await Self.waitForCalls(transport, ["events.subscribe"])
         // Room for a read sent beside the subscription to be written.
         try await Task.sleep(for: .milliseconds(100))
@@ -118,7 +135,7 @@ final class HerdrCoreLiveTests: XCTestCase {
     func testAnUnansweredReadIsAskedAgainAndARefusedOneIsNot() async throws {
         let clock = ManualClock()
         let (transport, connection) = try await opened(clock: clock)
-        let watcher = Watcher(HerdrCoreLive.states(of: connection))
+        let watcher = Watcher(try await HerdrCoreLive.states(of: connection))
         try await Self.waitForCalls(transport, ["events.subscribe"])
         await transport.serve(Self.subscribed(seq: 5, terminals: ["t1"]))
         try await Self.waitForCalls(transport, Self.reads(1))
@@ -147,7 +164,7 @@ final class HerdrCoreLiveTests: XCTestCase {
 
     func testARefusedSubscriptionEndsTheStreamWithoutReading() async throws {
         let (transport, connection) = try await opened()
-        let watcher = Watcher(HerdrCoreLive.states(of: connection))
+        let watcher = Watcher(try await HerdrCoreLive.states(of: connection))
         try await Self.waitForCalls(transport, ["events.subscribe"])
         await transport.serve(CoreTest.frame(0, #"{"error":{"code":-32000,"data":{"hint":"","kind":"internal"},"message":"no"},"id":1,"jsonrpc":"2.0"}"#))
         let end = try await watcher.end()
@@ -181,7 +198,7 @@ final class HerdrCoreLiveTests: XCTestCase {
         _ document: String
     ) async throws -> (FakeBridgeTransport, Watcher) {
         let (transport, connection) = try await opened()
-        let watcher = Watcher(HerdrCoreLive.states(of: connection))
+        let watcher = Watcher(try await HerdrCoreLive.states(of: connection))
         try await Self.waitForCalls(transport, ["events.subscribe"])
         await transport.serve(Self.subscribed(seq: 5, terminals: ["t1", "t2"]))
         try await Self.waitForCalls(transport, Self.reads(1))

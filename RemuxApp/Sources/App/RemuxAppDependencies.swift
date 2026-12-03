@@ -505,16 +505,52 @@ struct RemuxAppDependencies: Sendable {
         }
     }
 
-    /// Claims the server's pooled SSH connection, as a tmux session does, and runs the bridge on it; the
-    /// bridge gives the connection back when it closes. An opening cancelled before the bridge runs gives
-    /// it back at once.
     private static func liveHerdrBridgeOpener(
         target: SessionTarget,
         kind: HerdrBridgeKind,
         trustedHostStore: TrustedHostStore,
         sshRootService: RemuxSSHRootService
     ) async throws -> any HerdrBridgeTransport {
-        let trace = RemuxTransportStartupTrace(flowID: "session.open.\(target.workspace.id.uuidString)")
+        try await openPooledBridge(
+            for: target,
+            command: HerdrSSHBridge.command(
+                herdrExecutable: target.server.herdrExecutablePath ?? "herdr",
+                session: target.workspace.sessionName,
+                kind: kind
+            ),
+            trace: RemuxTransportStartupTrace(flowID: "session.open.\(target.workspace.id.uuidString)"),
+            trustedHostStore: trustedHostStore,
+            sshRootService: sshRootService
+        )
+    }
+
+    /// `herdr-core connect` for the server's default core, on the pooled SSH connection as a Herdr session's
+    /// bridge. `program` is where herdr-core is, or its name to look for.
+    static func liveHerdrCoreBridgeOpener(
+        target: SessionTarget,
+        program: String,
+        trustedHostStore: TrustedHostStore,
+        sshRootService: RemuxSSHRootService
+    ) async throws -> any HerdrBridgeTransport {
+        try await openPooledBridge(
+            for: target,
+            command: HerdrCoreLink.command(program: program),
+            trace: RemuxTransportStartupTrace(flowID: "herdrCore.open.\(target.server.id.uuidString)"),
+            trustedHostStore: trustedHostStore,
+            sshRootService: sshRootService
+        )
+    }
+
+    /// Claims the server's pooled SSH connection, as a tmux session does, and runs `command` on it as a
+    /// bridge, which gives the connection back when it closes. An opening cancelled before the bridge runs
+    /// gives it back at once.
+    private static func openPooledBridge(
+        for target: SessionTarget,
+        command: String,
+        trace: RemuxTransportStartupTrace,
+        trustedHostStore: TrustedHostStore,
+        sshRootService: RemuxSSHRootService
+    ) async throws -> any HerdrBridgeTransport {
         let preparedRoot = await sshRootService.preparedRoot(
             for: RemuxSSHRootKey(target: target, purpose: .interactive),
             configuration: sshRootConfiguration(
@@ -540,13 +576,7 @@ struct RemuxAppDependencies: Sendable {
             await claimedRoot.release(.reusable)
             throw CancellationError()
         }
-        return try await HerdrSSHBridge.open(
-            using: claimedRoot,
-            herdrExecutable: target.server.herdrExecutablePath ?? "herdr",
-            session: target.workspace.sessionName,
-            kind: kind,
-            trace: trace
-        )
+        return try await HerdrSSHBridge.open(using: claimedRoot, command: command, trace: trace)
     }
 
     /// Connects, verifies the host key and authenticates through a prepared

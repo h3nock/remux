@@ -36,6 +36,7 @@ enum HerdrBridgeKind: Sendable {
 
 /// `herdr remote-client-bridge` on an SSH exec channel: the bridge copies its stdin to the session's
 /// client socket and the socket to its stdout, so the channel carries the endpoint protocol unchanged.
+/// `herdr-core connect` runs the same way and does the same for core's socket.
 ///
 /// The channel has no pty, so stderr stays out of the protocol stream, and stdout up to the ready marker
 /// (`RemoteProgramCommand`) is skipped, so text from the server's startup files never reaches the
@@ -72,10 +73,23 @@ final class HerdrSSHBridge: HerdrBridgeTransport, @unchecked Sendable {
         kind: HerdrBridgeKind,
         trace: RemuxTransportStartupTrace
     ) async throws -> HerdrSSHBridge {
+        try await open(
+            using: claimedRoot,
+            command: command(herdrExecutable: herdrExecutable, session: session, kind: kind),
+            trace: trace
+        )
+    }
+
+    /// Runs `command`, a `RemoteProgramCommand`, and carries its stdin and stdout from the ready marker on.
+    static func open(
+        using claimedRoot: RemuxSSHClaimedRoot,
+        command: String,
+        trace: RemuxTransportStartupTrace
+    ) async throws -> HerdrSSHBridge {
         let bridge = HerdrSSHBridge()
         let connection = try await RemuxSSHExecSession.open(
             using: claimedRoot,
-            command: command(herdrExecutable: herdrExecutable, session: session, kind: kind),
+            command: command,
             pseudoTerminal: false,
             readsOnDemand: true,
             trace: trace,
