@@ -355,7 +355,12 @@ struct ServerSessionDiscovery: Equatable {
     /// can't connect to (`connection_error`). Every row that offers a session, discovered or saved, reads
     /// it here, so none offers one that can't open.
     func unavailableReason(of locator: SessionLocator) -> String? {
-        self[locator.backend].sessions.first { $0.locator(on: locator.backend) == locator }?.unavailableReason
+        session(locator)?.unavailableReason
+    }
+
+    /// The session as the server's newest list has it.
+    func session(_ locator: SessionLocator) -> DiscoveredSession? {
+        self[locator.backend].sessions.first { $0.locator(on: locator.backend) == locator }
     }
 
     var isLoading: Bool {
@@ -1571,6 +1576,10 @@ final class RemuxRootModel: ObservableObject {
 
         var openedWorkspace = workspace
         openedWorkspace.lastOpenedAt = Date()
+        // A Herdr core space's name can change, and its rows show it as last listed.
+        if let listed = sessionDiscovery(for: server.id).session(workspace.locator) {
+            openedWorkspace.sessionName = listed.name
+        }
 
         // Activate before the bookkeeping so the screen builds while
         // lastOpenedAt is saved and the library reloads. The awaits stay

@@ -2672,7 +2672,7 @@ final class RemuxAppUITests: XCTestCase {
     private struct LiveHerdrCorePaneConfiguration: Decodable {
         struct Step: Decodable {
             /// capture, server, open, show-all, switcher, resume-latest, swipe-resume, keyboard, type, paste, rotate,
-            /// harness, expect, gone, tap, home, background, wait, ready.
+            /// harness, expect, gone, tap, home, background, activate, wait, ready.
             let action: String
             let text: String?
             /// The row's identifier for `open`; the server page's available rows by default.
@@ -2773,7 +2773,14 @@ final class RemuxAppUITests: XCTestCase {
                     "The server page didn't list the core's spaces."
                 )
             case "open":
-                let target = row(step.id ?? "library.server.available.session", step)
+                // The server page shows a few rows; the rest are under Show All.
+                var target = row(step.id ?? "library.server.available.session", step)
+                if !target.waitForExistence(timeout: 5), step.id == nil {
+                    let showAll = app.buttons["library.server.available.view-all"]
+                    XCTAssertTrue(showAll.waitForExistence(timeout: 5))
+                    showAll.tap()
+                    target = row("library.server.available.result", step)
+                }
                 XCTAssertTrue(target.waitForExistence(timeout: 20), "No row for \(step.text ?? "")")
                 mark("tap")
                 target.tap()
@@ -2848,6 +2855,7 @@ final class RemuxAppUITests: XCTestCase {
             case "background":
                 XCUIDevice.shared.press(.home)
                 RunLoop.current.run(until: Date().addingTimeInterval(step.seconds ?? 3))
+            case "activate":
                 mark("activate")
                 app.activate()
             case "wait":

@@ -366,21 +366,25 @@ final class RemuxRootModelTests: XCTestCase {
         )
         try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
         await harness.model.load()
-        let locator = SessionLocator(core: HerdrCoreSessionID(core: "c0re", place: .space("s1")))
+        await harness.model.refreshSessionsAndWait(for: pair.server.id)
+        let locator = try XCTUnwrap(harness.model.sessionDiscovery(for: pair.server.id).herdrCore.sessions.first)
+            .locator(on: .herdrCore)
         await harness.model.connectToDiscoveredSession(locator, on: pair.server.id)
 
         let session = try XCTUnwrap(harness.model.activeSessions.first)
         XCTAssertEqual(harness.model.state, .terminal(session.id))
         XCTAssertEqual(session.target.workspace.core, locator.core)
+        XCTAssertEqual(session.target.workspace.sessionName, "work", "the space's name as listed")
+        XCTAssertEqual(harness.model.library.workspace(id: session.id)?.sessionName, "work")
         guard case .herdrCore = harness.model.terminalRuntime(for: session) else {
             return XCTFail("a Herdr core session runs on a Herdr core runtime")
         }
         var opened = false
         for _ in 0..<200 where !opened {
-            opened = await transports.count == 1
+            opened = await transports.count == 2
             if !opened { try await Task.sleep(for: .milliseconds(10)) }
         }
-        XCTAssertTrue(opened, "the session opens the server's link")
+        XCTAssertTrue(opened, "the session opens the server's link again, once the refresh let it go")
     }
 
     /// A server without herdr-core reads as not installed, as tmux and the Herdr TUI do: nothing of core's own on

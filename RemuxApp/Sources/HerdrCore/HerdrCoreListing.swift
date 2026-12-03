@@ -86,6 +86,21 @@ struct HerdrCoreListing: Equatable, Sendable {
             .map { Terminal(address: $0.address, name: $0.shownName) }
     }
 
+    /// The terminal a session shows: a terminal session's own while it is live; for a space, the one it showed last
+    /// while that is still in the space, else the first of the first tab that has a live one. Nil when there is none.
+    func terminal(at place: HerdrCoreSessionID.Place, lastShown: String?) -> String? {
+        switch place {
+        case .terminal(let address):
+            let isLive = terminals.contains { $0.address == address }
+                || spaces.contains { $0.tabs.contains { $0.terminals.contains(address) } }
+            return isLive ? address : nil
+        case .space(let id):
+            guard let space = spaces.first(where: { $0.id == id }) else { return nil }
+            if let lastShown, space.tabs.contains(where: { $0.terminals.contains(lastShown) }) { return lastShown }
+            return space.tabs.lazy.compactMap(\.terminals.first).first
+        }
+    }
+
     /// A space while its terminals are placed.
     private struct Building {
         let id: String

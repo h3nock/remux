@@ -161,24 +161,12 @@ final class HerdrCoreScreenModel {
               attempt.map({ $0.generation != connected.generation }) ?? true,
               let listed = link?.listed
         else { return }
-        guard listed.core == session.core, let address = pick(in: HerdrCoreListing(core: listed.core, live: listed.live)) else {
+        let listing = HerdrCoreListing(core: listed.core, live: listed.live)
+        guard listed.core == session.core, let address = listing.terminal(at: session.place, lastShown: remembered) else {
             failure = TerminalDisconnectReason(kind: .sessionEnded, message: "Herdr core lists no terminal of this session")
             return
         }
         start(address, on: connected, measurement: measurement)
-    }
-
-    /// The terminal to show: a terminal session's own while it is live; for a space, the one it showed last while it
-    /// is still in the space, else the first of the first tab that has a live one.
-    private func pick(in listing: HerdrCoreListing) -> String? {
-        switch session.place {
-        case .terminal(let address):
-            return link?.listed?.live.terminals.live.contains { $0.address == address } == true ? address : nil
-        case .space(let id):
-            guard let space = listing.spaces.first(where: { $0.id == id }) else { return nil }
-            if let remembered, space.tabs.contains(where: { $0.terminals.contains(remembered) }) { return remembered }
-            return space.tabs.lazy.compactMap(\.terminals.first).first
-        }
     }
 
     private func start(_ address: String, on connected: HerdrCoreLink.Connected, measurement: GhosttyTerminalViewportMeasurement) {
