@@ -2828,8 +2828,12 @@ final class RemuxAppUITests: XCTestCase {
                 mark("ready")
             case "keyboard":
                 if !app.keyboards.firstMatch.exists {
-                    let keyboard = app.buttons["terminal.keyboard"]
-                    XCTAssertTrue(keyboard.waitForExistence(timeout: 10))
+                    // Every open session's screen has one; the one on screen is the one that can be hit.
+                    let keyboards = app.buttons.matching(identifier: "terminal.keyboard")
+                    XCTAssertTrue(keyboards.firstMatch.waitForExistence(timeout: 10))
+                    guard let keyboard = uniqueHittableElement(in: keyboards, description: "terminal.keyboard") else {
+                        return XCTFail("No keyboard button on screen.")
+                    }
                     keyboard.tap()
                     XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
                 }
@@ -2838,8 +2842,9 @@ final class RemuxAppUITests: XCTestCase {
                 app.typeText(step.text ?? "")
             case "paste":
                 UIPasteboard.general.string = step.text ?? ""
-                // The simulator's first key from its hardware keyboard only hides the software one, so a lone shift
-                // goes first and the paste key isn't lost to that.
+                // In this rig a lone ⌘V sometimes never reached the terminal (no paste in the app's diagnostics).
+                // Hypothesis: the simulator's first hardware key only hides the software keyboard; a shift first
+                // made the paste arrive in the runs since, which is all that's known.
                 app.typeKey(XCUIKeyboardKey.shift, modifierFlags: [])
                 RunLoop.current.run(until: Date().addingTimeInterval(0.5))
                 mark("paste")

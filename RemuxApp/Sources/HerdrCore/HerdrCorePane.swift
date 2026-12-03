@@ -283,7 +283,9 @@ actor HerdrCorePane: HerdrRendererHost {
         // Credit once the bytes are in the terminal, not as they arrive.
         connection.credit(channel, bytes: bytes.count)
         fed += bytes.count
-        GhosttyRuntimeTrace.observeInboundData(Data(bytes), source: "herdrCore")
+        if GhosttyRuntimeTrace.latencyEnabled {
+            GhosttyRuntimeTrace.observeInboundData(Data(bytes), source: "herdrCore")
+        }
         if !announced {
             announced = true
             GhosttyRuntimeTrace.flowEvent(Self.flow, event: "firstBytes", fields: ["terminal": address, "bytes": "\(bytes.count)"])
