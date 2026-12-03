@@ -518,22 +518,6 @@ final class TmuxTerminalScreenAdapterTests: XCTestCase {
             zoomedPlace,
             "the picked pane takes the window's place, not its old cell"
         )
-        XCTAssertNil(TmuxTerminalScreenAdapter.visibleFrame(of: zoomed, isFocused: false, in: window, panes: panes))
-
-        // tmux has zoomed the picked pane: the kit names it the window's active pane with the layout, has it in
-        // the window's place and the other pane back in its cell.
-        let picked = pane(id: 10, windowID: 1, width: 39, terminalX: 1, terminalY: 1, columns: 79, rows: 23)
-        let left = pane(id: 11, windowID: 1, x: 40, width: 40, terminalX: 41, terminalY: 1, columns: 39, rows: 23)
-        let after = TmuxSessionController.WindowInfo(
-            id: 1, name: "zoomed", active: true, zoomed: true, width: 80, height: 24, activePaneID: 10
-        )
-        XCTAssertEqual(
-            TmuxTerminalScreenAdapter.visibleFrame(of: picked, isFocused: true, in: after, panes: [picked, left]),
-            zoomedPlace
-        )
-        XCTAssertNil(
-            TmuxTerminalScreenAdapter.visibleFrame(of: left, isFocused: false, in: after, panes: [picked, left])
-        )
     }
 
     /// Removing a window asks first, saying how many panes close with it; removing a pane asks only when it

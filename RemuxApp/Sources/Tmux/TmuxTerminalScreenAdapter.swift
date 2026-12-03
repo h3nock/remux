@@ -204,7 +204,7 @@ final class TmuxTerminalScreenAdapter: ObservableObject {
     ) -> GhosttyTerminalGridRect? {
         guard window.zoomed else { return pane.terminalFrame }
         guard isFocused else { return nil }
-        let zoomedPane = panes.first { $0.id == window.activePaneID && $0.windowID == window.id }
+        let zoomedPane = panes.first { $0.id == window.activePaneID }
         return (zoomedPane ?? pane).terminalFrame
     }
 
