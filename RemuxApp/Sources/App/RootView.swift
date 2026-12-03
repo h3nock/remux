@@ -1296,7 +1296,8 @@ private struct ConnectionLibraryView: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(unavailableReason != nil)
-                        .swipeActions(edge: .trailing) {
+                        // A full swipe takes the first action: Edit where there is one, never Delete.
+                        .swipeActions(edge: .trailing, allowsFullSwipe: SessionBackend.madeInRemux.contains(workspace.backend)) {
                             if SessionBackend.madeInRemux.contains(workspace.backend) {
                                 Button("Edit") {
                                     onEditWorkspace(server.id, workspace.id)
@@ -1636,7 +1637,8 @@ private struct ServerDetailView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(unavailableReason != nil)
-                    .swipeActions(edge: .trailing) {
+                    // A full swipe takes the first action: Edit where there is one, never Delete.
+                    .swipeActions(edge: .trailing, allowsFullSwipe: SessionBackend.madeInRemux.contains(workspace.backend)) {
                         if SessionBackend.madeInRemux.contains(workspace.backend) {
                             Button("Edit") {
                                 onEditWorkspace(server.id, workspace.id)
