@@ -2671,7 +2671,7 @@ final class RemuxAppUITests: XCTestCase {
 
     private struct LiveHerdrCorePaneConfiguration: Decodable {
         struct Step: Decodable {
-            /// capture, server, open, show-all, switcher, resume-latest, swipe-resume, keyboard, type, paste, rotate,
+            /// capture, server, open, show-all, switcher, disconnect, resume-latest, swipe-resume, keyboard, type, paste, rotate,
             /// harness, expect, gone, tap, home, background, activate, wait, ready.
             let action: String
             let text: String?
@@ -2693,6 +2693,8 @@ final class RemuxAppUITests: XCTestCase {
         let stepDirectory: String
         let name: String
         let steps: [Step]
+        /// More of the app's trace: its terminal input diagnostics.
+        let diagnostics: Bool?
     }
 
     /// A Herdr core space opened from the server page, driven by the case's steps: open a space, type, paste,
@@ -2718,6 +2720,9 @@ final class RemuxAppUITests: XCTestCase {
         app.launchEnvironment["REMUX_DEBUG_EPHEMERAL_STORAGE"] = "1"
         app.launchEnvironment["REMUX_TRACE_FLOWS"] = "1"
         app.launchEnvironment["REMUX_TRACE_LATENCY"] = "1"
+        if configuration.diagnostics == true {
+            app.launchEnvironment["REMUX_TRACE_GHOSTTY_DIAGNOSTICS"] = "1"
+        }
         launchedLiveSSHApp = true
         app.launch()
         defer { XCUIDevice.shared.orientation = .portrait }
@@ -2797,6 +2802,14 @@ final class RemuxAppUITests: XCTestCase {
                 XCTAssertTrue(buttons.firstMatch.waitForExistence(timeout: 5))
                 buttons.firstMatch.tap()
                 XCTAssertTrue(app.descendants(matching: .any)["terminal.sessions.list"].waitForExistence(timeout: 5))
+            case "disconnect":
+                // In the switcher: the active row named `text` (the `index`th) is swiped and disconnected.
+                let active = row("terminal.sessions.active-session", step)
+                XCTAssertTrue(active.waitForExistence(timeout: 5), "No active row \(step.text ?? "")")
+                active.swipeLeft()
+                let disconnect = app.buttons["terminal.sessions.disconnect"]
+                XCTAssertTrue(disconnect.waitForExistence(timeout: 5))
+                disconnect.tap()
             case "resume-latest":
                 server.press(forDuration: 1.0)
                 let resume = app.buttons["Resume Latest"]
@@ -2825,6 +2838,10 @@ final class RemuxAppUITests: XCTestCase {
                 app.typeText(step.text ?? "")
             case "paste":
                 UIPasteboard.general.string = step.text ?? ""
+                // The simulator's first key from its hardware keyboard only hides the software one, so a lone shift
+                // goes first and the paste key isn't lost to that.
+                app.typeKey(XCUIKeyboardKey.shift, modifierFlags: [])
+                RunLoop.current.run(until: Date().addingTimeInterval(0.5))
                 mark("paste")
                 app.typeKey("v", modifierFlags: .command)
             case "rotate":
@@ -2840,6 +2857,8 @@ final class RemuxAppUITests: XCTestCase {
                     RunLoop.current.run(until: Date().addingTimeInterval(0.1))
                 }
                 XCTAssertTrue(FileManager.default.fileExists(atPath: done.path), "The harness didn't take step \(name).")
+                let answer = (try? String(contentsOf: done, encoding: .utf8)) ?? ""
+                XCTAssertFalse(answer.hasPrefix("NOT FOUND") || answer.hasPrefix("ERROR"), "Step \(name): \(answer)")
             case "expect":
                 XCTAssertTrue(text(step.text ?? "").waitForExistence(timeout: step.seconds ?? 20), "Never showed \(step.text ?? "")")
                 mark("shown")

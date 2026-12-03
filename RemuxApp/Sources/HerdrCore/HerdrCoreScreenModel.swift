@@ -157,7 +157,7 @@ final class HerdrCoreScreenModel {
     }
 
     private func attachIfDue(on connected: HerdrCoreLink.Connected) {
-        guard failure == nil, runtime != nil, let measurement,
+        guard failure == nil, runtime != nil,
               attempt.map({ $0.generation != connected.generation }) ?? true,
               let listed = link?.listed
         else { return }
@@ -166,6 +166,8 @@ final class HerdrCoreScreenModel {
             failure = TerminalDisconnectReason(kind: .sessionEnded, message: "Herdr core lists no terminal of this session")
             return
         }
+        // The screen's size comes with its first layout, which attaches then.
+        guard let measurement else { return }
         start(address, on: connected, measurement: measurement)
     }
 

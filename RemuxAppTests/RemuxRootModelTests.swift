@@ -387,6 +387,37 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertTrue(opened, "the session opens the server's link again, once the refresh let it go")
     }
 
+    /// A saved space core no longer lists opens to say it has ended, with nothing attached: its row can be tapped
+    /// before the server's list is in, and a space's id never comes back.
+    func testASavedSpaceThatIsGoneSaysItHasEnded() async throws {
+        let pair = makePasswordBackedServer()
+        let layout = #"{"spaces":[{"id":"s1","name":"work","tabs":[]}]}"#
+        let harness = makeHarness(
+            servers: [pair.server],
+            identities: [pair.identity],
+            herdrCoreBridgeOpener: { _, _, _ in try await Self.herdrCore(layout: layout) }
+        )
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        await harness.model.load()
+        await harness.model.refreshSessionsAndWait(for: pair.server.id)
+        let core = try XCTUnwrap(harness.model.sessionDiscovery(for: pair.server.id).herdrCore.sessions.first?.core?.core)
+        await harness.model.connectToDiscoveredSession(
+            SessionLocator(core: HerdrCoreSessionID(core: core, place: .space("gone"))),
+            on: pair.server.id
+        )
+
+        let session = try XCTUnwrap(harness.model.activeSessions.first)
+        guard case .herdrCore(let screen) = harness.model.terminalRuntime(for: session) else {
+            return XCTFail("a Herdr core session runs on a Herdr core runtime")
+        }
+        for _ in 0..<200 where screen.failure == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(screen.failure?.kind, .sessionEnded)
+        guard case .failed = screen.runtimePhase else { return XCTFail("phase \(screen.runtimePhase)") }
+        XCTAssertFalse(screen.isAttached)
+    }
+
     /// A server without herdr-core reads as not installed, as tmux and the Herdr TUI do: nothing of core's own on
     /// the server page, and one line once nothing is installed.
     func testAMissingHerdrCoreReadsAsNotInstalled() async throws {
