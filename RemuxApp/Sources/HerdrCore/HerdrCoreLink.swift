@@ -38,15 +38,13 @@ final class HerdrCoreLink {
     private(set) var live: HerdrCoreLive.State?
 
     @ObservationIgnored private let openBridge: BridgeOpener
-    @ObservationIgnored private let readsEarly: Bool
     /// The newest attempt's number, which its connection takes as its generation.
     @ObservationIgnored private var attempt: UInt64 = 0
     @ObservationIgnored private var task: Task<Void, Never>?
     /// The core `live` came from.
     @ObservationIgnored private var liveCoreID: String?
 
-    init(readsEarly: Bool = false, openBridge: @escaping BridgeOpener) {
-        self.readsEarly = readsEarly
+    init(openBridge: @escaping BridgeOpener) {
         self.openBridge = openBridge
     }
 
@@ -97,8 +95,8 @@ final class HerdrCoreLink {
         let connection = HerdrCoreConnection(transport: transport)
         var failure: any Error = HerdrCoreConnectionError.closed
         do {
-            // The subscription goes in the hello's write.
-            let states = try await HerdrCoreLive.states(of: connection, readsEarly: readsEarly)
+            // The subscription and a read of the layout go in the hello's write.
+            let states = try await HerdrCoreLive.states(of: connection)
             let hello = try await connection.open()
             if isCurrent(attempt) { connected(Connected(connection: connection, hello: hello, generation: attempt)) }
             for try await state in states where isCurrent(attempt) {

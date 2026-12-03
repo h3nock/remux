@@ -5,16 +5,16 @@ import XCTest
 
 /// The terminals and layout document one connection keeps, over an in-memory bridge: when the document is read, how
 /// reads queue, which read is taken, and how the stream ends. Calls are numbered from 1 after the hello: the
-/// subscription is 1, and the document's reads 2 on.
+/// subscription is 1, the read asked with it 2, and the reads after it 3 on.
 final class HerdrCoreLiveTests: XCTestCase {
     private static let first = #"{"spaces":[{"id":"s","name":"work","tabs":[]}]}"#
     private static let second = #"{"spaces":[{"id":"s","name":"play","tabs":[]}]}"#
 
     // MARK: - When the document is read
 
-    /// On a connection not yet open, the subscription is queued before the stream is returned, so it goes in the
-    /// hello's write.
-    func testTheSubscriptionGoesInTheHellosWrite() async throws {
+    /// On a connection not yet open, the subscription and a read of the document are queued before the stream is
+    /// returned, so they go in the hello's write, and the layout comes with the snapshot.
+    func testTheSubscriptionAndAReadGoInTheHellosWrite() async throws {
         let transport = FakeBridgeTransport()
         let connection = HerdrCoreConnection(transport: transport, clock: ManualClock())
         addTeardownBlock { await connection.close() }
@@ -23,83 +23,106 @@ final class HerdrCoreLiveTests: XCTestCase {
         _ = try await connection.open()
         let opening = try await transport.written(0)
         XCTAssertEqual(opening, HerdrCoreWire.hello
-            + CoreTest.frame(0, #"{"id":1,"jsonrpc":"2.0","method":"events.subscribe","params":{}}"#))
-        await transport.serve(Self.subscribed(seq: 5, terminals: ["t1"]))
-        _ = try await watcher.state { $0.terminals.all.count == 1 }
-        try await Self.waitForCalls(transport, Self.reads(1))
+            + CoreTest.frame(0, #"{"id":1,"jsonrpc":"2.0","method":"events.subscribe","params":{}}"#)
+            + CoreTest.frame(0, #"{"id":2,"jsonrpc":"2.0","method":"doc.get","params":{"name":"herdr-app"}}"#))
+        await transport.serve(Self.subscribed(seq: 5, terminals: ["t1"]) + CoreTest.reply(2, Self.result(version: 3, Self.first)))
+        let shown = try await watcher.state { $0.document != nil }
+        XCTAssertEqual(shown.document?.version, 3)
+        XCTAssertEqual(shown.terminals.live.map(\.address), ["t1"])
+        try await Self.waitForCalls(transport, Self.reads(2))
     }
 
-    func testTheDocumentIsReadOnceTheSubscriptionHasAnswered() async throws {
+    /// The read that counts follows the subscription's answer, as the desktop's does, once the read asked with the
+    /// subscription is taken; a newer version from it replaces the early one.
+    func testTheDocumentIsReadAgainOnceTheSubscriptionAndTheEarlyReadHaveAnswered() async throws {
         let (transport, connection) = try await opened()
         let watcher = Watcher(try await HerdrCoreLive.states(of: connection))
-        try await Self.waitForCalls(transport, ["events.subscribe"])
-        // Room for a read sent beside the subscription to be written.
-        try await Task.sleep(for: .milliseconds(100))
-        let calls = try await Self.calls(transport)
-        XCTAssertEqual(calls.map(\.method), ["events.subscribe"])
+        let asked = try await Self.waitForCalls(transport, Self.reads(1))
+        XCTAssertEqual(asked.last?.params, ["name": "herdr-app"])
 
         await transport.serve(Self.subscribed(seq: 5, terminals: ["t1"]))
         let subscribed = try await watcher.state { $0.terminals.all.count == 1 }
         XCTAssertNil(subscribed.document)
         XCTAssertNil(subscribed.documentFailure)
-        let read = try await Self.waitForCalls(transport, ["events.subscribe", "doc.get"])
-        XCTAssertEqual(read.last?.params, ["name": "herdr-app"])
+        // Room for a read asked before the early one is taken to be written.
+        try await Task.sleep(for: .milliseconds(100))
+        let waiting = try await Self.calls(transport)
+        XCTAssertEqual(waiting.map(\.method), Self.reads(1))
 
         await transport.serve(CoreTest.reply(2, Self.result(version: 3, Self.first)))
-        let read2 = try await watcher.state { $0.document != nil }
-        XCTAssertEqual(read2.document?.spaces.map(\.name), ["work"])
-        XCTAssertEqual(read2.document?.version, 3)
-        XCTAssertNil(read2.documentFailure)
-        XCTAssertEqual(read2.terminals.live.map(\.address), ["t1"])
+        let early = try await watcher.state { $0.document != nil }
+        XCTAssertEqual(early.document?.version, 3)
+        XCTAssertNil(early.documentFailure)
+        let again = try await Self.waitForCalls(transport, Self.reads(2))
+        XCTAssertEqual(again.last?.params, ["name": "herdr-app"])
+
+        await transport.serve(CoreTest.reply(3, Self.result(version: 4, Self.second)))
+        let read = try await watcher.state { $0.document?.version == 4 }
+        XCTAssertEqual(read.document?.spaces.map(\.name), ["play"])
+        XCTAssertEqual(read.terminals.live.map(\.address), ["t1"])
+    }
+
+    /// An early read that fails still leaves the read after the subscription to bring the document.
+    func testARefusedEarlyReadLeavesTheReadAfterTheSubscription() async throws {
+        let (transport, connection) = try await opened()
+        let watcher = Watcher(try await HerdrCoreLive.states(of: connection))
+        try await Self.waitForCalls(transport, Self.reads(1))
+        await transport.serve(Self.subscribed(seq: 5, terminals: ["t1"])
+            + CoreTest.frame(0, #"{"error":{"code":-32000,"data":{"hint":"","kind":"unavailable"},"message":"busy"},"id":2,"jsonrpc":"2.0"}"#))
+        _ = try await watcher.state { $0.documentFailure != nil }
+        try await Self.waitForCalls(transport, Self.reads(2))
+        await transport.serve(CoreTest.reply(3, Self.result(version: 3, Self.first)))
+        let read = try await watcher.state { $0.document?.version == 3 }
+        XCTAssertNil(read.documentFailure)
     }
 
     /// Every document event, whichever document or machine it names, and every `missed`, mean reading again.
     func testTheDocumentIsReadAgainAfterEveryDocumentEventAndMissed() async throws {
         let (transport, watcher) = try await following(version: 1, Self.first)
         await transport.serve(CoreTest.frame(3, #"{"jsonrpc":"2.0","method":"event","params":{"data":{"name":"notes","version":9},"machine":"rohan","seq":6,"type":"doc"}}"# + "\n"))
-        try await Self.waitForCalls(transport, Self.reads(2))
-        await transport.serve(CoreTest.reply(3, Self.result(version: 2, Self.second)))
+        try await Self.waitForCalls(transport, Self.reads(3))
+        await transport.serve(CoreTest.reply(4, Self.result(version: 2, Self.second)))
         _ = try await watcher.state { $0.document?.version == 2 }
 
         await transport.serve(CoreTest.frame(3, CoreTest.missed(9, terminals: ["t7"])))
         let missed = try await watcher.state { $0.terminals.all.map(\.address) == ["t7"] }
         XCTAssertEqual(missed.document?.version, 2)
-        try await Self.waitForCalls(transport, Self.reads(3))
+        try await Self.waitForCalls(transport, Self.reads(4))
     }
 
     /// One read at a time: whatever asks for one while a read runs makes one more read after it, and no more.
     func testAsksDuringAReadMakeOneMoreRead() async throws {
         let (transport, watcher) = try await following(version: 1, Self.first)
         await transport.serve(CoreTest.frame(3, Self.docEvent(6)))
-        try await Self.waitForCalls(transport, Self.reads(2))
+        try await Self.waitForCalls(transport, Self.reads(3))
         await transport.serve(CoreTest.frame(3, Self.docEvent(7) + Self.docEvent(8) + CoreTest.missed(9, terminals: ["t1"])))
         _ = try await watcher.state { $0.terminals.all.map(\.address) == ["t1"] }
         try await Task.sleep(for: .milliseconds(100))
         let during = try await Self.calls(transport)
-        XCTAssertEqual(during.map(\.method), Self.reads(2))
+        XCTAssertEqual(during.map(\.method), Self.reads(3))
 
-        await transport.serve(CoreTest.reply(3, Self.result(version: 2, Self.second)))
-        try await Self.waitForCalls(transport, Self.reads(3))
-        await transport.serve(CoreTest.reply(4, Self.result(version: 3, Self.first)))
+        await transport.serve(CoreTest.reply(4, Self.result(version: 2, Self.second)))
+        try await Self.waitForCalls(transport, Self.reads(4))
+        await transport.serve(CoreTest.reply(5, Self.result(version: 3, Self.first)))
         _ = try await watcher.state { $0.document?.version == 3 }
         try await Task.sleep(for: .milliseconds(100))
         let after = try await Self.calls(transport)
-        XCTAssertEqual(after.map(\.method), Self.reads(3))
+        XCTAssertEqual(after.map(\.method), Self.reads(4))
     }
 
     /// A read at the version held changes nothing; one at another version replaces the document.
     func testAReadIsTakenWhenItsVersionDiffers() async throws {
         let (transport, watcher) = try await following(version: 1, Self.first)
         await transport.serve(CoreTest.frame(3, Self.docEvent(6)))
-        try await Self.waitForCalls(transport, Self.reads(2))
-        await transport.serve(CoreTest.reply(3, Self.result(version: 1, Self.second)))
+        try await Self.waitForCalls(transport, Self.reads(3))
+        await transport.serve(CoreTest.reply(4, Self.result(version: 1, Self.second)))
         // The next read is asked for only once the last one was taken.
         await transport.serve(CoreTest.frame(3, Self.docEvent(7)))
-        try await Self.waitForCalls(transport, Self.reads(3))
+        try await Self.waitForCalls(transport, Self.reads(4))
         let same = try await watcher.state { _ in true }
         XCTAssertEqual(same.document?.spaces.map(\.name), ["work"])
 
-        await transport.serve(CoreTest.reply(4, Self.result(version: 2, Self.second)))
+        await transport.serve(CoreTest.reply(5, Self.result(version: 2, Self.second)))
         let other = try await watcher.state { $0.document?.version == 2 }
         XCTAssertEqual(other.document?.spaces.map(\.name), ["play"])
     }
@@ -111,8 +134,8 @@ final class HerdrCoreLiveTests: XCTestCase {
     func testADocumentThatDoesntReadFailsAlone() async throws {
         let (transport, watcher) = try await following(version: 1, Self.first)
         await transport.serve(CoreTest.frame(3, Self.docEvent(6)))
-        try await Self.waitForCalls(transport, Self.reads(2))
-        await transport.serve(CoreTest.reply(3, Self.result(version: 2, #"{"spaces":[{"tabs":[{"root":{"type":"grid"}}]}]}"#)))
+        try await Self.waitForCalls(transport, Self.reads(3))
+        await transport.serve(CoreTest.reply(4, Self.result(version: 2, #"{"spaces":[{"tabs":[{"root":{"type":"grid"}}]}]}"#)))
         let failed = try await watcher.state { $0.documentFailure != nil }
         guard case .unreadable = failed.documentFailure else { return XCTFail("\(String(describing: failed.documentFailure))") }
         XCTAssertEqual(failed.document?.spaces.map(\.name), ["work"])
@@ -122,11 +145,11 @@ final class HerdrCoreLiveTests: XCTestCase {
         XCTAssertNotNil(titled.documentFailure)
         try await Task.sleep(for: .milliseconds(100))
         let calls = try await Self.calls(transport)
-        XCTAssertEqual(calls.map(\.method), Self.reads(2), "no read until the next change")
+        XCTAssertEqual(calls.map(\.method), Self.reads(3), "no read until the next change")
 
         await transport.serve(CoreTest.frame(3, Self.docEvent(8)))
-        try await Self.waitForCalls(transport, Self.reads(3))
-        await transport.serve(CoreTest.reply(4, Self.result(version: 3, Self.second)))
+        try await Self.waitForCalls(transport, Self.reads(4))
+        await transport.serve(CoreTest.reply(5, Self.result(version: 3, Self.second)))
         let read = try await watcher.state { $0.document?.version == 3 }
         XCTAssertNil(read.documentFailure)
     }
@@ -136,20 +159,20 @@ final class HerdrCoreLiveTests: XCTestCase {
         let clock = ManualClock()
         let (transport, connection) = try await opened(clock: clock)
         let watcher = Watcher(try await HerdrCoreLive.states(of: connection))
-        try await Self.waitForCalls(transport, ["events.subscribe"])
-        await transport.serve(Self.subscribed(seq: 5, terminals: ["t1"]))
         try await Self.waitForCalls(transport, Self.reads(1))
+        await transport.serve(Self.subscribed(seq: 5, terminals: ["t1"]) + CoreTest.reply(2, Self.result(version: 1, Self.first)))
+        try await Self.waitForCalls(transport, Self.reads(2))
         clock.advance(by: .seconds(11))
         let unanswered = try await watcher.state { $0.documentFailure != nil }
         XCTAssertEqual(unanswered.documentFailure, .noReply)
-        try await Self.waitForCalls(transport, Self.reads(2))
+        try await Self.waitForCalls(transport, Self.reads(3))
 
         let refusal = HerdrCoreCallError(code: -32000, kind: "unavailable", message: "busy", hint: "")
-        await transport.serve(CoreTest.frame(0, #"{"error":{"code":-32000,"data":{"hint":"","kind":"unavailable"},"message":"busy"},"id":3,"jsonrpc":"2.0"}"#))
+        await transport.serve(CoreTest.frame(0, #"{"error":{"code":-32000,"data":{"hint":"","kind":"unavailable"},"message":"busy"},"id":4,"jsonrpc":"2.0"}"#))
         _ = try await watcher.state { $0.documentFailure == .refused(refusal) }
         try await Task.sleep(for: .milliseconds(100))
         let calls = try await Self.calls(transport)
-        XCTAssertEqual(calls.map(\.method), Self.reads(2))
+        XCTAssertEqual(calls.map(\.method), Self.reads(3))
     }
 
     // MARK: - The end
@@ -162,15 +185,16 @@ final class HerdrCoreLiveTests: XCTestCase {
         XCTAssertEqual(end as? HerdrCoreConnectionError, .wire(.truncated))
     }
 
-    func testARefusedSubscriptionEndsTheStreamWithoutReading() async throws {
+    func testARefusedSubscriptionEndsTheStreamWithNoReadAfterIt() async throws {
         let (transport, connection) = try await opened()
         let watcher = Watcher(try await HerdrCoreLive.states(of: connection))
-        try await Self.waitForCalls(transport, ["events.subscribe"])
+        try await Self.waitForCalls(transport, Self.reads(1))
         await transport.serve(CoreTest.frame(0, #"{"error":{"code":-32000,"data":{"hint":"","kind":"internal"},"message":"no"},"id":1,"jsonrpc":"2.0"}"#))
         let end = try await watcher.end()
         XCTAssertEqual(end as? HerdrCoreCallError, HerdrCoreCallError(code: -32000, kind: "internal", message: "no", hint: ""))
+        try await Task.sleep(for: .milliseconds(100))
         let calls = try await Self.calls(transport)
-        XCTAssertEqual(calls.map(\.method), ["events.subscribe"])
+        XCTAssertEqual(calls.map(\.method), Self.reads(1))
     }
 
     func testEndingTheIterationClosesTheEventsChannel() async throws {
@@ -192,18 +216,18 @@ final class HerdrCoreLiveTests: XCTestCase {
         return (transport, connection)
     }
 
-    /// A stream subscribed with t1 and t2 live, whose first read found `document` at `version`.
+    /// A stream subscribed with t1 and t2 live, whose two first reads found `document` at `version`.
     private func following(
         version: UInt64,
         _ document: String
     ) async throws -> (FakeBridgeTransport, Watcher) {
         let (transport, connection) = try await opened()
         let watcher = Watcher(try await HerdrCoreLive.states(of: connection))
-        try await Self.waitForCalls(transport, ["events.subscribe"])
-        await transport.serve(Self.subscribed(seq: 5, terminals: ["t1", "t2"]))
         try await Self.waitForCalls(transport, Self.reads(1))
-        await transport.serve(CoreTest.reply(2, Self.result(version: version, document)))
+        await transport.serve(Self.subscribed(seq: 5, terminals: ["t1", "t2"]) + CoreTest.reply(2, Self.result(version: version, document)))
         _ = try await watcher.state { $0.document?.version == version }
+        try await Self.waitForCalls(transport, Self.reads(2))
+        await transport.serve(CoreTest.reply(3, Self.result(version: version, document)))
         return (transport, watcher)
     }
 

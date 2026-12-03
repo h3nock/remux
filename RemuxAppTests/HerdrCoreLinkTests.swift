@@ -8,7 +8,18 @@ import XCTest
 final class HerdrCoreLinkTests: XCTestCase {
     private static let layout = #"{"spaces":[{"id":"s","name":"work","tabs":[]}]}"#
 
-    func testOpeningRunsConnectOnceWithTheSubscriptionInTheHellosWrite() async throws {
+    /// `connect` for the default core, the program kept out of the login shell as every backend's is.
+    func testTheCommandRunsConnectWithNoSession() {
+        let program = "/opt/herdr's core/herdr-core; touch pwned"
+        let command = HerdrCoreLink.command(program: program)
+        XCTAssertTrue(command.hasPrefix("exec /bin/sh -c '"))
+        XCTAssertTrue(command.hasSuffix(#"exec "$resolved" connect' sh "# + RemoteShellArgument.octalEncoded(program)))
+        XCTAssertFalse(command.contains(program))
+        XCTAssertFalse(command.contains("HC_SESSION"))
+        XCTAssertEqual(command.filter { $0 == "'" }.count, 4)
+    }
+
+    func testOpeningRunsConnectOnceWithTheSubscriptionAndAReadInTheHellosWrite() async throws {
         let opener = FakeOpener()
         let transport = await opener.bridge()
         let link = Self.link(opener)
@@ -19,7 +30,8 @@ final class HerdrCoreLinkTests: XCTestCase {
 
         let first = try await transport.written(0)
         XCTAssertEqual(first, HerdrCoreWire.hello
-            + CoreTest.frame(0, #"{"id":1,"jsonrpc":"2.0","method":"events.subscribe","params":{}}"#))
+            + CoreTest.frame(0, #"{"id":1,"jsonrpc":"2.0","method":"events.subscribe","params":{}}"#)
+            + CoreTest.frame(0, #"{"id":2,"jsonrpc":"2.0","method":"doc.get","params":{"name":"herdr-app"}}"#))
 
         await transport.serve(try CoreTest.hello() + Self.subscribed(terminals: ["t1"]))
         let connected = try await Self.connected(link)
@@ -156,6 +168,46 @@ final class HerdrCoreLinkTests: XCTestCase {
         let lateWrites = await late.writtenCount
         XCTAssertEqual(lateWrites, 0)
         await current.serve(try CoreTest.hello())
+        let connected = try await Self.connected(link)
+        XCTAssertEqual(connected.generation, 2)
+        link.close()
+    }
+
+    /// Closing while the hello waits ends that attempt at once, so opening again doesn't wait out the hello.
+    func testClosingWhileTheHelloWaitsLetsTheNextAttemptOpenAtOnce() async throws {
+        let opener = FakeOpener()
+        let first = await opener.bridge()
+        let second = await opener.bridge()
+        let link = Self.link(opener)
+        link.open()
+        _ = try await first.written(0)
+        link.close()
+        guard case .idle = link.state else { return XCTFail("\(link.state)") }
+        link.open()
+        try await opener.waitForOpenings(2)
+        let closes = await first.closes
+        XCTAssertEqual(closes.count, 1, "the first bridge closed before the second opened")
+        await second.serve(try CoreTest.hello())
+        let connected = try await Self.connected(link)
+        XCTAssertEqual(connected.generation, 2)
+        link.close()
+    }
+
+    func testClosingWhileConnectedClosesTheConnection() async throws {
+        let opener = FakeOpener()
+        let first = await opener.bridge()
+        let second = await opener.bridge()
+        let link = Self.link(opener)
+        link.open()
+        await first.serve(try CoreTest.hello() + Self.subscribed(terminals: ["t1"]))
+        _ = try await Self.connected(link)
+        link.close()
+        guard case .idle = link.state else { return XCTFail("\(link.state)") }
+        link.open()
+        try await opener.waitForOpenings(2)
+        let closes = await first.closes
+        XCTAssertEqual(closes, [.finished])
+        await second.serve(try CoreTest.hello())
         let connected = try await Self.connected(link)
         XCTAssertEqual(connected.generation, 2)
         link.close()

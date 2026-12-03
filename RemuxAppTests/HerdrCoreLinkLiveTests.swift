@@ -27,9 +27,8 @@ struct HerdrCoreLinkLiveConfiguration: Decodable {
     let coreProcess: String
     /// A command that gives the core's layout document a new version.
     let bumpDocument: String
-    /// F2: the first layout's runs, and whether each reads the document early.
+    /// How many times `testTheFirstLayout` opens the link.
     let layoutRuns: Int?
-    let readsEarly: Bool?
 
     static func load() throws -> Self {
         guard let path = ProcessInfo.processInfo.environment["REMUX_LIVE_HERDR_CORE_CONFIG"], !path.isEmpty else {
@@ -172,6 +171,7 @@ final class HerdrCoreLinkLiveTests: XCTestCase {
     func testAMissingProgramFailsWithoutRunningAnything() async throws {
         let before = try await runCount()
         var reasons: [String] = []
+        var writes: [String] = []
         for _ in 0..<5 {
             let (link, timeline) = makeLink(program: configuration.missingProgram)
             link.open()
@@ -179,11 +179,12 @@ final class HerdrCoreLinkLiveTests: XCTestCase {
             XCTAssertEqual(reason as? HerdrCoreProgramFailure, .notFound)
             XCTAssertEqual(timeline.opened, 1)
             reasons.append(reason.localizedDescription)
+            writes.append(timeline.firstWrite)
             await close(link)
         }
         let runs = try await runCount() - before
         XCTAssertEqual(runs, 0)
-        evidence(["case": "wrong program path", "attempts": 5, "runs": runs, "reasons": reasons])
+        evidence(["case": "wrong program path", "attempts": 5, "runs": runs, "reasons": reasons, "first_writes": writes])
     }
 
     /// Killing core ends the connection; the link stays failed with why, and a retry starts a core and connects.
@@ -254,14 +255,13 @@ final class HerdrCoreLinkLiveTests: XCTestCase {
         evidence(fields.merging(first) { $1 })
     }
 
-    /// F2: how long the first layout takes, and what crosses before it, with or without the read in the hello's write.
+    /// How long the first layout takes from the first write, and what crosses before it.
     func testTheFirstLayout() async throws {
         let runs = configuration.layoutRuns ?? 5
-        let readsEarly = configuration.readsEarly ?? false
         _ = try await startedCorePID()
         var samples: [[String: Any]] = []
         for run in 0..<runs {
-            let (link, timeline) = makeLink(program: configuration.program, readsEarly: readsEarly)
+            let (link, timeline) = makeLink(program: configuration.program)
             link.open()
             var layoutAt: Duration?
             for _ in 0..<20_000 {
@@ -300,7 +300,6 @@ final class HerdrCoreLinkLiveTests: XCTestCase {
         let times = samples.compactMap { $0["first_write_to_layout_read_ms"] as? Double }.sorted()
         evidence([
             "case": "first layout",
-            "reads_early": readsEarly,
             "runs": samples,
             "median_first_write_to_layout_read_ms": times[times.count / 2],
         ])
@@ -308,12 +307,12 @@ final class HerdrCoreLinkLiveTests: XCTestCase {
 
     // MARK: - The link
 
-    private func makeLink(program: String, readsEarly: Bool = false) -> (HerdrCoreLink, Timeline) {
+    private func makeLink(program: String) -> (HerdrCoreLink, Timeline) {
         let timeline = Timeline()
         let target = target!
         let trustedHostStore = TrustedHostStore(rootURL: trustedHostRoot)
         let roots = roots!
-        let link = HerdrCoreLink(readsEarly: readsEarly) {
+        let link = HerdrCoreLink {
             timeline.opening()
             let bridge = try await RemuxAppDependencies.liveHerdrCoreBridgeOpener(
                 target: target,
