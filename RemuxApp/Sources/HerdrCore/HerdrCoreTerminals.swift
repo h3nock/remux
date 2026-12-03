@@ -147,8 +147,9 @@ struct HerdrCoreEvent: HerdrCoreSequenced, Equatable {
         case status(HerdrCoreTerminal.Status?)
         case turn(UInt64)
         case title(String)
-        /// Every label it has now, with its whole record when it newly matches the subscription's filter.
-        case labels([String: String], record: HerdrCoreTerminal?)
+        /// Every label it has now. Core adds the whole record only for a filter it newly matches (`events.rs`
+        /// `deliver_event`), and this subscription has none.
+        case labels([String: String])
         case size(columns: UInt16, rows: UInt16)
         /// Nil once nothing runs in it.
         case foreground(HerdrCoreTerminal.Foreground?)
@@ -188,18 +189,12 @@ struct HerdrCoreEvent: HerdrCoreSequenced, Equatable {
     let terminal: String?
     let change: Change
 
-    init(seq: UInt64, terminal: String?, change: Change) {
-        self.seq = seq
-        self.terminal = terminal
-        self.change = change
-    }
-
     private enum CodingKeys: String, CodingKey {
         case seq, type, terminal, data
     }
 
     private enum DataKeys: String, CodingKey {
-        case status, turn, title, labels, record, cols, rows
+        case status, turn, title, labels, cols, rows
     }
 
     /// Only what a type's change reads is decoded, and data that doesn't fit its type, as another core version may
@@ -226,12 +221,7 @@ struct HerdrCoreEvent: HerdrCoreSequenced, Equatable {
         case "status": return .status(try data().decodeIfPresent(HerdrCoreTerminal.Status.self, forKey: .status))
         case "turn": return .turn(try data().decode(UInt64.self, forKey: .turn))
         case "title": return .title(try data().decode(String.self, forKey: .title))
-        case "labels":
-            let data = try data()
-            return .labels(
-                try data.decode([String: String].self, forKey: .labels),
-                record: try data.decodeIfPresent(HerdrCoreTerminal.self, forKey: .record)
-            )
+        case "labels": return .labels(try data().decode([String: String].self, forKey: .labels))
         case "size":
             let data = try data()
             return .size(columns: try data.decode(UInt16.self, forKey: .cols), rows: try data.decode(UInt16.self, forKey: .rows))
@@ -261,7 +251,8 @@ struct HerdrCoreTerminals: Equatable, Sendable {
         all.first { $0.address == address }
     }
 
-    /// Applies a notification; whether the terminals changed.
+    /// Applies a notification; whether the terminals changed. An event that leaves a record as it was, such as a
+    /// status whose only news is a progress Remux doesn't hold, changes nothing.
     mutating func apply(_ notification: HerdrCoreTerminalNotification) -> Bool {
         switch notification {
         case .missed(let snapshot):
@@ -275,21 +266,22 @@ struct HerdrCoreTerminals: Equatable, Sendable {
     private mutating func apply(_ event: HerdrCoreEvent) -> Bool {
         let index = event.terminal.flatMap { address in all.firstIndex { $0.address == address } }
         // A whole record takes the place of the one held at the event's address, or joins the end.
-        switch event.change {
-        case .created(let record), .restarted(let record), .labels(_, record: let record?):
-            if let index {
-                all[index] = record
-            } else {
+        guard let index else {
+            switch event.change {
+            case .created(let record), .restarted(let record):
                 all.append(record)
+                return true
+            default:
+                return false
             }
-            return true
-        default:
-            break
         }
-        guard let index else { return false }
+        let before = all[index]
         switch event.change {
+        case .created(let record), .restarted(let record):
+            all[index] = record
         case .removed:
             all.remove(at: index)
+            return true
         case .finished(let end):
             all[index].end(end, state: "finished")
         case .lost(let end):
@@ -300,17 +292,17 @@ struct HerdrCoreTerminals: Equatable, Sendable {
             all[index].turn = turn
         case .title(let title):
             all[index].title = title
-        case .labels(let labels, _):
+        case .labels(let labels):
             all[index].labels = labels
         case .size(let columns, let rows):
             all[index].columns = columns
             all[index].rows = rows
         case .foreground(let foreground):
             all[index].foreground = foreground
-        case .created, .restarted, .document, .other:
+        case .document, .other:
             return false
         }
-        return true
+        return all[index] != before
     }
 }
 

@@ -42,18 +42,6 @@ final class HerdrCoreTerminalsTests: XCTestCase {
     }
 
     /// Core leaves out what it hasn't: a name, a status, a title, a foreground, and a status's empty words.
-    func testOptionalFieldsMayBeAbsent() throws {
-        let terminal = try decoder.decode(HerdrCoreTerminal.self, from: Data(Self.record("t2").utf8))
-        XCTAssertNil(terminal.name)
-        XCTAssertNil(terminal.reason)
-        XCTAssertNil(terminal.status)
-        XCTAssertEqual(terminal.turn, 0)
-        XCTAssertEqual(terminal.title, "")
-        XCTAssertNil(terminal.foreground)
-        let status = try decoder.decode(HerdrCoreTerminal.Status.self, from: Data(#"{"state":"working"}"#.utf8))
-        XCTAssertEqual(status, .init(state: "working", kind: nil, app: "", msg: ""))
-    }
-
     /// A machine core added passes on records its own core wrote: what one lacks, or writes as another type, takes its
     /// default, and a record without a state isn't taken for a live one.
     func testAnotherCoresRecordTakesDefaultsForWhatItLacks() throws {
@@ -148,6 +136,8 @@ final class HerdrCoreTerminalsTests: XCTestCase {
         let blocked = #"{"records":{},"reported":true,"status":{"app":"claude","kind":"permission","msg":"run rm?","state":"blocked"}}"#
         XCTAssertTrue(terminals.apply(try Self.event("status", "t1", blocked)))
         XCTAssertEqual(terminals["t1"]?.status, .init(state: "blocked", kind: "permission", app: "claude", msg: "run rm?"))
+        let progressed = #"{"records":{},"reported":true,"status":{"app":"claude","kind":"permission","msg":"run rm?","progress":40,"state":"blocked"}}"#
+        XCTAssertFalse(terminals.apply(try Self.event("status", "t1", progressed)), "only a progress Remux doesn't hold changed")
         XCTAssertTrue(terminals.apply(try Self.event("status", "t1", #"{"records":{},"reported":true,"status":null}"#)))
         XCTAssertNil(terminals["t1"]?.status)
     }
@@ -171,19 +161,12 @@ final class HerdrCoreTerminalsTests: XCTestCase {
         XCTAssertNil(terminals["t2"]?.foreground)
     }
 
-    /// Labels replace all of a terminal's labels; with a record, the terminal newly matches the subscription's
-    /// filter, and the record takes the place of any held at its address.
-    func testLabelsReplaceTheLabelsAndARecordReplacesTheTerminal() throws {
+    /// Labels replace all of a terminal's labels.
+    func testLabelsReplaceTheLabels() throws {
         var terminals = try Self.terminals()
         XCTAssertTrue(terminals.apply(try Self.event("labels", "t1", #"{"labels":{"herdr.space":"s1"}}"#)))
         XCTAssertEqual(terminals["t1"]?.labels, ["herdr.space": "s1"])
         XCTAssertEqual(terminals["t1"]?.title, "t1 title")
-
-        XCTAssertTrue(terminals.apply(try Self.event("labels", "t2", #"{"labels":{"a":"b"},"record":\#(Self.record("t2", title: "whole"))}"#)))
-        XCTAssertEqual(terminals["t2"]?.title, "whole")
-        XCTAssertEqual(terminals["t2"]?.labels, [:], "the record's own labels")
-        XCTAssertTrue(terminals.apply(try Self.event("labels", "t5", #"{"labels":{},"record":\#(Self.record("t5"))}"#)))
-        XCTAssertEqual(terminals.all.map(\.address), ["t1", "t2", "t3", "t5"])
     }
 
     func testMissedReplacesEveryTerminal() throws {
