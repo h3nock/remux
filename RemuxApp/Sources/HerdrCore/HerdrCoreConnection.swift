@@ -334,7 +334,8 @@ actor HerdrCoreConnection {
     /// Subscribes to every change, unfiltered, so each event reaches it in order (`HerdrCoreEventReader`). The
     /// channel opens unpaused, so events can come before the answer (`api.rs` `events_subscribe`); they are held
     /// and follow the snapshot. Its channel is credited `HerdrCoreWire.eventsHeadStart` as it opens, then as its
-    /// reader takes each notification (`HerdrCoreNotifications`).
+    /// reader takes each notification (`HerdrCoreNotifications`), so it's read as it comes: what isn't taken holds
+    /// back core's events and the heartbeats the subscription's silence rule listens for (`server.rs` `heartbeat`).
     func subscribe<Snapshot: HerdrCoreSequenced, Event: HerdrCoreSequenced>(
         snapshot: Snapshot.Type,
         event: Event.Type,
@@ -811,15 +812,18 @@ private final class EventChannel<Snapshot: HerdrCoreSequenced, Event: HerdrCoreS
         self.continuation = continuation
     }
 
-    /// The frame's bytes ride its first notification. A frame that completes none, the start of a long line or
-    /// heartbeats, is credited at once, so a line longer than the window can finish.
+    /// The frame's bytes ride the last notification it completes, so they're credited once its reader has taken
+    /// them all, as Herdr's desktop credits a frame after applying it (`window.rs`). A frame that completes none,
+    /// the start of a long line or heartbeats, is credited without waiting for the reader, so a line longer than the
+    /// window can finish.
     func receive(_ payload: [UInt8], using decoder: JSONDecoder) throws -> Int {
-        var unread = payload.count
+        var held: HerdrCoreNotification<Snapshot, Event>?
+        defer { if let held { continuation.yield((held, payload.count)) } }
         try reader.take(payload, using: decoder) { notification in
-            continuation.yield((notification, unread))
-            unread = 0
+            if let held { continuation.yield((held, 0)) }
+            held = notification
         }
-        return unread
+        return held == nil ? payload.count : 0
     }
 
     func finish(throwing error: Error?) {

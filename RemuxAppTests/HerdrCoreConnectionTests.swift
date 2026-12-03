@@ -319,6 +319,8 @@ final class HerdrCoreConnectionTests: XCTestCase {
             .event(CoreTestEvent(seq: 12, type: "status", terminal: "t1")),
         ])
         XCTAssertEqual(end, .closed)
+        // Joins the teardown, which finishes the stream before it reports the end.
+        await connection.close()
         XCTAssertEqual(ends.reasons, [.closed], "only the stream's end ended it")
     }
 
@@ -532,9 +534,10 @@ final class HerdrCoreConnectionTests: XCTestCase {
 
     // MARK: - Credit
 
-    /// The event channel gets Herdr's desktop's head start as it opens, then credit as its reader takes each
-    /// notification (`hc.rs` `subscribe`, `window.rs`). A frame that completes none, here the start of a long line,
-    /// is credited at once, so the line can finish. An attach stream is credited only as its reader says.
+    /// The event channel gets Herdr's desktop's head start as it opens, then a frame's credit once its reader has
+    /// taken every notification the frame completes (`hc.rs` `subscribe`, `window.rs`). A frame that completes none,
+    /// here the start of a long line, is credited without waiting, so the line can finish. An attach stream is
+    /// credited only as its reader says.
     func testEventsAreCreditedAHeadStartThenAsTakenAndAnAttachAsItsReaderSays() async throws {
         let (transport, connection) = try await opened()
         let subscription = try await subscribed(transport, connection, id: 1, seq: 0)
@@ -547,7 +550,7 @@ final class HerdrCoreConnectionTests: XCTestCase {
             + [UInt8](repeating: UInt8(ascii: "a"), count: 150_000)
             + Array(#""},"seq":1,"terminal":"t1","type":"title"}}"#.utf8) + [0x0A]
         let start = Array(long[..<70_000])
-        let rest = Array(long[70_000...])
+        let rest = Array(long[70_000...]) + Array(CoreTest.event(2).utf8)
         await transport.serve(Self.frame(3, start))
         await transport.serve(Self.frame(3, rest))
         await transport.serve(Self.frame(4, [UInt8](repeating: 0x41, count: 90_000)))
@@ -563,6 +566,11 @@ final class HerdrCoreConnectionTests: XCTestCase {
         var notifications = subscription.notifications.makeAsyncIterator()
         let first = try await notifications.next()
         XCTAssertEqual(first?.seq, 1)
+        connection.send(.focus(7, focused: true))
+        let halfTaken = try await Self.waitForWritten(transport) { $0.last == .focus(7, focused: true) }
+        XCTAssertEqual(halfTaken.filter { $0.kind == .credit }.count, 2, "the frame's second event is still unread")
+        let second = try await notifications.next()
+        XCTAssertEqual(second?.seq, 2)
         connection.credit(4, bytes: 10_000)
         connection.credit(4, bytes: 60_000)
         connection.credit(4, bytes: 5)
@@ -598,8 +606,11 @@ final class HerdrCoreConnectionTests: XCTestCase {
         XCTAssertEqual(name, "far/t1")
         await transport.serve(Self.frame(3, CoreTest.event(6)))
         await transport.finishServing()
-        let (notifications, _) = try await Self.drain(subscription.notifications)
+        let (notifications, end) = try await Self.drain(subscription.notifications)
         XCTAssertEqual(notifications.map(\.seq), [6])
+        XCTAssertEqual(end, .closed)
+        // Joins the teardown, which finishes the stream before it reports the end.
+        await connection.close()
         XCTAssertEqual(ends.reasons, [.closed], "only the stream's end ended it")
     }
 
