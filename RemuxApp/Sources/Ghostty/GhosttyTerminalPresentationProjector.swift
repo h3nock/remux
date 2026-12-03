@@ -333,10 +333,11 @@ enum GhosttyPaneSeparatorLayout {
     static let separatorWidth: CGFloat = 1
     static let focusedSeparatorWidth: CGFloat = 2
 
-    /// The lines for the panes shown in a window: every separator, then the focused pane's accents.
+    /// The lines for the panes shown in a window: every separator, then the focused pane's accents. tmux's borders
+    /// lie between the panes' layout cells, which a pane's terminal need not fill.
     static func lines(for panes: [GhosttyTerminalViewportPresentationProjection.Pane]) -> [GhosttyPaneLine] {
         let visible = panes.compactMap { pane in
-            pane.visibleFrame.map { Pane(id: pane.id, frame: $0) }
+            pane.visibleFrame == nil ? nil : Pane(id: pane.id, frame: pane.normalFrame)
         }
         let separators = segments(for: visible)
         let focusedPaneID = panes.first { $0.visibleFrame != nil && $0.isFocused }?.id
