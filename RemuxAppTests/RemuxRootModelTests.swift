@@ -387,6 +387,48 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertTrue(opened, "the session opens the server's link again, once the refresh let it go")
     }
 
+    /// Previews and attachments go over the server's SSH connection. A terminal on a machine core added runs on
+    /// another computer, so its screen has neither; a space's terminals and the core's own terminals have both.
+    func testATerminalOnAMachineCoreAddedHasNoPreviewsOrAttachments() async throws {
+        let pair = makePasswordBackedServer()
+        let layout = #"{"spaces":[{"id":"s1","name":"work","tabs":[]}]}"#
+        let attachments = RecordingAttachmentTransferServiceFactory()
+        let harness = makeHarness(
+            servers: [pair.server],
+            identities: [pair.identity],
+            attachmentTransferServiceFactory: attachments.factory,
+            herdrCoreBridgeOpener: { _, _, _ in try await Self.herdrCore(layout: layout) }
+        )
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        await harness.model.load()
+        await harness.model.refreshSessionsAndWait(for: pair.server.id)
+        let core = try XCTUnwrap(harness.model.sessionDiscovery(for: pair.server.id).herdrCore.sessions.first?.core?.core)
+        let places: [HerdrCoreSessionID.Place] = [.space("s1"), .terminal("t7"), .terminal("rohan/t7")]
+        for place in places {
+            await harness.model.connectToDiscoveredSession(
+                SessionLocator(core: HerdrCoreSessionID(core: core, place: place)),
+                on: pair.server.id
+            )
+        }
+
+        let entries = Dictionary(
+            harness.model.activeTerminalScreenEntries.compactMap { entry in
+                entry.runtime.target.workspace.core.map { ($0.place, entry) }
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+        XCTAssertEqual(Set(entries.keys), Set(places))
+        for place in places.dropLast() {
+            let entry = try XCTUnwrap(entries[place])
+            XCTAssertNotNil(entry.terminalPreviewClientFactory(), "\(place) previews the server's files")
+            _ = try XCTUnwrap(entry.attachmentTransferServiceFactory, "\(place) takes attachments")()
+        }
+        XCTAssertEqual(attachments.targets.map(\.server.id), [pair.server.id, pair.server.id])
+        let elsewhere = try XCTUnwrap(entries[.terminal("rohan/t7")])
+        XCTAssertNil(elsewhere.terminalPreviewClientFactory())
+        XCTAssertNil(elsewhere.attachmentTransferServiceFactory)
+    }
+
     /// A saved space core no longer lists opens to say it has ended, with nothing attached: its row can be tapped
     /// before the server's list is in, and a space's id never comes back.
     func testASavedSpaceThatIsGoneSaysItHasEnded() async throws {
@@ -3711,7 +3753,7 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertTrue(runningModel === harness.model.terminalRuntime(for: refreshedSession).tmuxModel)
 
         let entry = try XCTUnwrap(harness.model.activeTerminalScreenEntries.first)
-        _ = entry.attachmentTransferServiceFactory()
+        _ = try XCTUnwrap(entry.attachmentTransferServiceFactory)()
 
         let attachmentTarget = try XCTUnwrap(attachmentFactory.targets.last)
         XCTAssertEqual(attachmentTarget.server.host, server.host)

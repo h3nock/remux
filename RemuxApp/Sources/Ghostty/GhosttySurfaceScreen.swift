@@ -119,7 +119,8 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
     private let onUpdateCredentials: () -> Void
     private let onEditServer: () -> Void
     private let onTrustHostKey: () -> Void
-    private let attachmentTransferServiceFactory: @Sendable () -> any GhosttyAttachmentTransferService
+    /// Nil where the terminal isn't on the session's server, whose files attachments go to: none is taken or sent.
+    private let attachmentTransferServiceFactory: (@Sendable () -> any GhosttyAttachmentTransferService)?
     private let onPreviewSelection: ((UUID, TerminalPreviewCandidate) -> Void)?
     private static var maxAttachmentPhotoSelectionCount: Int { 10 }
 
@@ -130,7 +131,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
         composer: GhosttyComposerModel,
         isTerminalCovered: Bool = false,
         shortcutStore: ShortcutStore,
-        attachmentTransferServiceFactory: @escaping @Sendable () -> any GhosttyAttachmentTransferService,
+        attachmentTransferServiceFactory: (@Sendable () -> any GhosttyAttachmentTransferService)?,
         onPreviewSelection: ((UUID, TerminalPreviewCandidate) -> Void)? = nil,
         onReconnect: @escaping () -> Void,
         onCloseSession: @escaping () -> Void,
@@ -867,12 +868,12 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                 onDismissKeyboard: dismissComposerKeyboard,
                 onClose: closeComposer,
                 onTakePhoto: attachmentCameraAction,
-                onChoosePhotos: openAttachmentPhotosPicker,
-                onChooseFiles: openAttachmentFilePicker,
+                onChoosePhotos: attachmentPhotosAction,
+                onChooseFiles: attachmentFilesAction,
                 onOpenAttachment: showPendingAttachmentPreview,
                 onRetryAttachment: retryPendingAttachment,
                 onRemoveAttachment: removePendingAttachment,
-                onPasteAttachment: handleComposerAttachmentPaste,
+                onPasteAttachment: attachmentPasteAction,
                 onStartDictation: startComposerDictation,
                 onCancelDictation: cancelComposerDictation,
                 onFinishDictation: finishComposerDictation,
@@ -1490,9 +1491,28 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
         composer.retryAttachment(attachmentID)
     }
 
+    private var takesAttachments: Bool {
+        attachmentTransferServiceFactory != nil
+    }
+
     private var attachmentCameraAction: (() -> Void)? {
-        guard GhosttyAttachmentCameraPicker.isCameraAvailable else { return nil }
+        guard takesAttachments, GhosttyAttachmentCameraPicker.isCameraAvailable else { return nil }
         return openAttachmentCamera
+    }
+
+    private var attachmentPhotosAction: (() -> Void)? {
+        guard takesAttachments else { return nil }
+        return openAttachmentPhotosPicker
+    }
+
+    private var attachmentFilesAction: (() -> Void)? {
+        guard takesAttachments else { return nil }
+        return openAttachmentFilePicker
+    }
+
+    private var attachmentPasteAction: (() -> Bool)? {
+        guard takesAttachments else { return nil }
+        return handleComposerAttachmentPaste
     }
 
     private func openAttachmentCamera() {
@@ -1508,10 +1528,10 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
 
     private func handleAttachmentCameraCapture(_ image: UIImage?) {
         isAttachmentCameraPresented = false
-        guard let image else { return }
+        guard let image, let makeTransfer = attachmentTransferServiceFactory else { return }
 
         withAnimation(.easeOut(duration: 0.16)) {
-            composer.addCapturedPhoto(image, preparing: attachmentTransferServiceFactory())
+            composer.addCapturedPhoto(image, preparing: makeTransfer())
             attachmentNotice = nil
         }
     }
@@ -1525,13 +1545,14 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
     }
 
     private func handleAttachmentPhotoSelection(_ items: [PhotosPickerItem]) {
+        guard let makeTransfer = attachmentTransferServiceFactory else { return }
         guard !items.isEmpty else {
             presentAttachmentNotice("Couldn’t add the photos.")
             return
         }
 
         withAnimation(.easeOut(duration: 0.16)) {
-            guard composer.addPhotoSelections(items, preparing: attachmentTransferServiceFactory()) else {
+            guard composer.addPhotoSelections(items, preparing: makeTransfer()) else {
                 presentAttachmentNotice("Couldn’t add the photos.")
                 return
             }
@@ -1540,6 +1561,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
     }
 
     private func handleAttachmentFileSelection(_ result: Result<[URL], Error>) {
+        guard let makeTransfer = attachmentTransferServiceFactory else { return }
         switch result {
         case .success(let urls):
             guard !urls.isEmpty else {
@@ -1551,7 +1573,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                 do {
                     let didAdd = try await composer.addSecurityScopedFiles(
                         urls,
-                        preparing: attachmentTransferServiceFactory()
+                        preparing: makeTransfer()
                     )
                     await MainActor.run {
                         guard didAdd else {
@@ -1579,6 +1601,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
     }
 
     private func handleComposerAttachmentPaste() -> Bool {
+        guard let makeTransfer = attachmentTransferServiceFactory else { return false }
         let pasteboard = UIPasteboard.general
 
         if pasteboard.hasImages {
@@ -1587,25 +1610,21 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                 return false
             }
             withAnimation(.easeOut(duration: 0.16)) {
-                composer.addPastedImage(image, preparing: attachmentTransferServiceFactory())
+                composer.addPastedImage(image, preparing: makeTransfer())
                 attachmentNotice = nil
             }
             return true
         }
 
         if let url = pasteboard.url, url.isFileURL {
-            stagePastedFile(url)
+            withAnimation(.easeOut(duration: 0.16)) {
+                composer.addPastedFile(url, preparing: makeTransfer())
+                attachmentNotice = nil
+            }
             return true
         }
 
         return false
-    }
-
-    private func stagePastedFile(_ url: URL) {
-        withAnimation(.easeOut(duration: 0.16)) {
-            composer.addPastedFile(url, preparing: attachmentTransferServiceFactory())
-            attachmentNotice = nil
-        }
     }
 
     private func presentAttachmentNotice(_ message: String) {

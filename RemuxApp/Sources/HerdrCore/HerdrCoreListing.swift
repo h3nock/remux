@@ -39,8 +39,7 @@ struct HerdrCoreListing: Equatable, Sendable {
         self.core = core
         let live = state.terminals.live
         let records = Dictionary(live.map { ($0.address, $0) }, uniquingKeysWith: { first, _ in first })
-        // Addresses on a machine core added have its name before a slash (core `remote.rs`).
-        func isElsewhere(_ address: String) -> Bool { address.contains("/") }
+        func isElsewhere(_ address: String) -> Bool { HerdrCoreSessionID.isOnAddedMachine(address: address) }
         func isLiveHere(_ address: String) -> Bool { records[address] != nil && !isElsewhere(address) }
 
         var spaces = (state.document?.spaces ?? []).map { space in

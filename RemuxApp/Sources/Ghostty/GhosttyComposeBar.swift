@@ -241,14 +241,16 @@ struct GhosttyComposeBar: View {
     let onKeyboardResponderAttached: () -> Void
     let onDismissKeyboard: () -> Void
     let onClose: () -> Void
-    /// `nil` where there is no camera to open; the menu then leaves Camera out.
+    /// `nil` where there is no camera to open; the menu then leaves Camera out. A source that is nil isn't offered,
+    /// and with none the + goes, as where the terminal takes no attachments.
     let onTakePhoto: (() -> Void)?
-    let onChoosePhotos: () -> Void
-    let onChooseFiles: () -> Void
+    let onChoosePhotos: (() -> Void)?
+    let onChooseFiles: (() -> Void)?
     let onOpenAttachment: (GhosttyPendingAttachment.ID) -> Void
     let onRetryAttachment: (GhosttyPendingAttachment.ID) -> Void
     let onRemoveAttachment: (GhosttyPendingAttachment.ID) -> Void
-    let onPasteAttachment: () -> Bool
+    /// Nil where the terminal takes no attachments: Paste then takes text alone.
+    let onPasteAttachment: (() -> Bool)?
     let onStartDictation: () -> Void
     let onCancelDictation: () -> Void
     let onFinishDictation: () -> Void
@@ -432,15 +434,19 @@ struct GhosttyComposeBar: View {
     }
 
     private var attachmentMenuItems: [GhosttyComposerAttachmentMenuModel.Item] {
-        GhosttyComposerAttachmentMenuModel.Item.allCases.filter { $0 != .camera || onTakePhoto != nil }
+        GhosttyComposerAttachmentMenuModel.Item.allCases.filter { attachmentAction(for: $0) != nil }
+    }
+
+    private func attachmentAction(for item: GhosttyComposerAttachmentMenuModel.Item) -> (() -> Void)? {
+        switch item {
+        case .camera: onTakePhoto
+        case .photos: onChoosePhotos
+        case .files: onChooseFiles
+        }
     }
 
     private func chooseAttachmentSource(_ item: GhosttyComposerAttachmentMenuModel.Item) {
-        switch item {
-        case .camera: onTakePhoto?()
-        case .photos: onChoosePhotos()
-        case .files: onChooseFiles()
-        }
+        attachmentAction(for: item)?()
     }
 
     private var showsKeyboardDismissAffordance: Bool {
@@ -578,7 +584,9 @@ struct GhosttyComposeBar: View {
             )
         } else {
             HStack(spacing: 2) {
-                attachmentButton
+                if !attachmentMenuItems.isEmpty {
+                    attachmentButton
+                }
                 closeButton
             }
         }
@@ -921,7 +929,7 @@ private struct GhosttyComposerTextView: UIViewRepresentable {
     let responderHandoff: GhosttyKeyboardResponderHandoff
     let onFocusRequest: () -> Void
     let onResponderAttached: () -> Void
-    let onPasteAttachment: () -> Bool
+    let onPasteAttachment: (() -> Bool)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)

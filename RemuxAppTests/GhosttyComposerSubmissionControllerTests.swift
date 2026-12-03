@@ -157,6 +157,38 @@ final class GhosttyComposerSubmissionControllerTests: XCTestCase {
         XCTAssertEqual(composer.statusMessage, "Couldn’t send. Message kept.")
     }
 
+    /// The draft goes from session to session; its attachments aren't uploaded where the terminal takes none, and
+    /// nothing reaches the terminal.
+    @MainActor
+    func testAttachmentsAreNotSentWhereTheTerminalTakesNone() async {
+        let composer = GhosttyComposerModel()
+        composer.draft = "Look at this"
+        composer.attachments = [.file(url: URL(fileURLWithPath: "/tmp/report.txt"))]
+        var pastedMessages: [String] = []
+        let destination = GhosttyComposerSubmissionDestination(
+            workspaceID: UUID(),
+            surfaceID: UUID(),
+            destinationLabel: nil,
+            makeAttachmentTransferService: nil,
+            prepareTerminalInput: {
+                XCTFail("Nothing goes to the terminal")
+            },
+            sendPaste: { message in
+                pastedMessages.append(message)
+                return true
+            },
+            sendEnter: { true }
+        )
+
+        composer.submit(to: destination)
+        await waitUntil { !composer.isSubmitting }
+
+        XCTAssertEqual(pastedMessages, [])
+        XCTAssertEqual(composer.draft, "Look at this")
+        XCTAssertEqual(composer.attachments.count, 1)
+        XCTAssertEqual(composer.statusMessage, "Attachments can’t be sent to this terminal.")
+    }
+
     @MainActor
     func testUnconfirmedEnterNamesDestinationInStatus() async {
         let composer = GhosttyComposerModel()

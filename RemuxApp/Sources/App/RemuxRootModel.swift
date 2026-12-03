@@ -115,6 +115,12 @@ enum TerminalRuntime {
         }
     }
 
+    /// Whether the terminal runs on the server, whose files previews read and attachments go to over its SSH
+    /// connection. A Herdr core terminal on a machine core added runs on another computer.
+    var runsOnServer: Bool {
+        target.workspace.core?.isOnAddedMachine != true
+    }
+
     /// True when no connection is open or opening, so the root may replace the model.
     var isDisconnected: Bool {
         switch self {
@@ -189,13 +195,14 @@ struct ActiveTerminalScreenEntry: Identifiable {
     let runtimeAttemptKey: TerminalRuntimeAttemptKey
     let presentation: GhosttySurfaceScreenPresentation
     let runtime: TerminalRuntime
-    let attachmentTransferServiceFactory: @Sendable () -> any GhosttyAttachmentTransferService
+    /// Nil, as the preview client is, where the terminal isn't on the server.
+    let attachmentTransferServiceFactory: (@Sendable () -> any GhosttyAttachmentTransferService)?
     let terminalPreviewClientFactory: @Sendable () -> TerminalPreviewClient?
 
     init(
         session: ActiveTerminalSession,
         runtime: TerminalRuntime,
-        attachmentTransferServiceFactory: @escaping @Sendable () -> any GhosttyAttachmentTransferService,
+        attachmentTransferServiceFactory: (@Sendable () -> any GhosttyAttachmentTransferService)?,
         terminalPreviewClientFactory: @escaping @Sendable () -> TerminalPreviewClient?
     ) {
         self.id = session.id
@@ -571,14 +578,19 @@ final class RemuxRootModel: ObservableObject {
         activeSessions.map { session in
             let runtime = terminalRuntime(for: session)
             let serverTarget = runtime.target
+            // Both go over the server's SSH connection, so neither is offered for a terminal on another computer.
+            let runsOnServer = runtime.runsOnServer
+            let attachments: (@Sendable () -> any GhosttyAttachmentTransferService)? = if runsOnServer {
+                { [dependencies] in dependencies.makeAttachmentTransferService(for: serverTarget) }
+            } else {
+                nil
+            }
             return ActiveTerminalScreenEntry(
                 session: session,
                 runtime: runtime,
-                attachmentTransferServiceFactory: { [dependencies, serverTarget] in
-                    dependencies.makeAttachmentTransferService(for: serverTarget)
-                },
-                terminalPreviewClientFactory: { [dependencies, serverTarget] in
-                    dependencies.makeTerminalPreviewClient(for: serverTarget)
+                attachmentTransferServiceFactory: attachments,
+                terminalPreviewClientFactory: { [dependencies] in
+                    runsOnServer ? dependencies.makeTerminalPreviewClient(for: serverTarget) : nil
                 }
             )
         }

@@ -25,7 +25,8 @@ struct GhosttyComposerSubmissionDestination {
     /// Recognition hint for the half-delivered status, quoting the same
     /// names the switcher and windows sheet display. Nil when unavailable.
     let destinationLabel: String?
-    let makeAttachmentTransferService: @Sendable () -> any GhosttyAttachmentTransferService
+    /// Nil where the terminal isn't on the session's server: a draft with attachments isn't sent there.
+    let makeAttachmentTransferService: (@Sendable () -> any GhosttyAttachmentTransferService)?
     let prepareTerminalInput: () -> Void
     let sendPaste: (String) async -> Bool
     let sendEnter: () async -> Bool
@@ -342,6 +343,11 @@ final class GhosttyComposerModel: ObservableObject {
         if session.attachments.isEmpty {
             attachmentText = ""
         } else {
+            // The draft goes from session to session with the person; its attachments don't go where none can.
+            guard let makeService = destination.makeAttachmentTransferService else {
+                finishBeforeDelivery(status: "Attachments can’t be sent to this terminal.")
+                return
+            }
             let job: GhosttyAttachmentTransferJob
             do {
                 job = try GhosttyAttachmentTransferJobBuilder.job(
@@ -360,7 +366,7 @@ final class GhosttyComposerModel: ObservableObject {
                 progress: nil
             )
             do {
-                let service = destination.makeAttachmentTransferService()
+                let service = makeService()
                 let result = try await service.transfer(job) { [weak self] progress in
                     await MainActor.run {
                         self?.attachmentTransferState?.progress = progress
