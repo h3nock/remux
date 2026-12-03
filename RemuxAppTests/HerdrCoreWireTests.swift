@@ -44,7 +44,6 @@ final class HerdrCoreWireTests: XCTestCase {
         let hello = try XCTUnwrap(try Self.result(helloReply) as? HerdrCoreHello)
         XCTAssertEqual(hello.version, recorded.version)
         XCTAssertEqual(hello.core, HerdrCoreHello.Core(id: recorded.core_id, name: recorded.core_name))
-        XCTAssertEqual(hello.features, Set(recorded.features))
         XCTAssertEqual(hello.methods, Set(recorded.methods))
         XCTAssertEqual(hello.keepsRunningAfterLogout, recorded.keeps_running_after_logout)
         XCTAssertNil(hello.logoutLingerUser)
@@ -189,9 +188,8 @@ final class HerdrCoreWireTests: XCTestCase {
         XCTAssertNil(try incompatibility { $0["version"] = "0.1.11" })
         XCTAssertEqual(try incompatibility { $0["version"] = "0.1.10" }, "it's version 0.1.10, older than 0.1.11")
         XCTAssertEqual(try incompatibility {
-            $0["features"] = ["framed", "attach"]
             $0["methods"] = (recorded["methods"] as? [String] ?? []).filter { $0 != "doc.get" }
-        }, "it lacks doc.get, events")
+        }, "it lacks doc.get")
     }
 
     // MARK: - Events
@@ -277,7 +275,6 @@ struct CoreRecording {
             let version: String
             let core_id: String
             let core_name: String
-            let features: [String]
             let methods: [String]
             let keeps_running_after_logout: Bool?
         }
