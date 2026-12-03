@@ -64,6 +64,28 @@ final class HerdrCorePaneTests: XCTestCase {
         XCTAssertEqual([columns, rows], [50, 41])
     }
 
+    /// Each chunk, once in the terminal, is told as a change, so the screen reads what the program shows now, as a
+    /// full-screen program's start.
+    func testEachChunkInTheTerminalIsToldAsAChange() async throws {
+        let (transport, connection) = try await opened()
+        let pane = HerdrCorePane(connection: connection, address: "t1", geometry: Self.phone, display: Self.display)
+        let running = Task { await pane.run() }
+        defer { running.cancel() }
+        try await Self.waitForTheAttach(transport)
+        await transport.serve(CoreTest.reply(1, Self.attached(channel: 4, columns: 50, rows: 41)))
+        await transport.serve(CoreTest.frame(4, "paint") + CoreTest.frame(4, "\u{1b}[?1049h"))
+
+        var events: [String] = []
+        for _ in 0..<3 {
+            switch await Self.next(pane.updates, changes: true) {
+            case .terminal?: events.append("terminal")
+            case .changed?: events.append("changed")
+            case let other: events.append(String(describing: other))
+            }
+        }
+        XCTAssertEqual(events, ["terminal", "changed", "changed"])
+    }
+
     /// Typing goes to the stream only while its route is open: not before core answers, and not after the program
     /// ended, which ends the pane with core's reason.
     func testTypingGoesOnlyWhileTheRouteIsOpenAndAnEndedProgramSaysWhy() async throws {
@@ -176,12 +198,18 @@ final class HerdrCorePaneTests: XCTestCase {
         return nil
     }
 
-    /// The stream's next event, within five seconds.
-    private static func next(_ updates: AsyncStream<HerdrCorePane.Event>) async -> HerdrCorePane.Event? {
+    /// The stream's next event, within five seconds; past the changes each chunk tells of unless they're asked for.
+    private static func next(
+        _ updates: AsyncStream<HerdrCorePane.Event>, changes: Bool = false
+    ) async -> HerdrCorePane.Event? {
         await withTaskGroup(of: HerdrCorePane.Event?.self) { group in
             group.addTask {
                 var iterator = updates.makeAsyncIterator()
-                return await iterator.next()
+                while let event = await iterator.next() {
+                    if !changes, case .changed = event { continue }
+                    return event
+                }
+                return nil
             }
             group.addTask {
                 try? await Task.sleep(for: .seconds(5))

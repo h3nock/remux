@@ -53,6 +53,8 @@ actor HerdrCorePane: HerdrRendererHost {
     enum Event: Sendable {
         /// The terminal, once core's first chunk is in it, at the grid core drew that for.
         case terminal(HerdrRetainedTerminal, columns: UInt16, rows: UInt16)
+        /// A chunk is in the terminal, so what its program shows may have changed, as a full-screen program's start.
+        case changed
         /// Nothing follows.
         case ended(Ending)
     }
@@ -292,6 +294,7 @@ actor HerdrCorePane: HerdrRendererHost {
             continuation.yield(.terminal(terminal, columns: grid.columns, rows: grid.rows))
         }
         wake()
+        continuation.yield(.changed)
     }
 
     private func wake() {

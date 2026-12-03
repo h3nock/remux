@@ -198,6 +198,10 @@ final class HerdrCoreScreenModel {
             remembered = attempt.address
             onShown(attempt.address)
             createRenderer(over: terminal, columns: columns, rows: rows, for: attempt)
+        case .changed:
+            // A program entering or leaving the alternate screen changes nothing else the screen shows.
+            reconcileKeyboardRows()
+            return
         case .ended(let ending):
             attempt.ending = ending
             switch ending {
@@ -288,9 +292,20 @@ final class HerdrCoreScreenModel {
         } else {
             keyboardTargetRows = nil
         }
-        let alternate = surface?.renderer.interactionState?.alternateScreen == true
+        reconcileKeyboardRows()
+    }
+
+    /// Gives the pane the keyboard's rows while its program is on the alternate screen, and the screen's own
+    /// otherwise, judged when the keyboard moves, a renderer comes, and each chunk is in, as a tmux pane is
+    /// (`TmuxTerminalSession.reconcileKeyboardSize`). Acts only on a difference.
+    private func reconcileKeyboardRows() {
+        guard keyboardTargetRows != nil || keyboardRows != nil else { return }
+        let renderer = surface.flatMap { $0.terminal === attempt?.terminal ? $0.renderer : nil }
+        let alternate = renderer?.interactionState?.alternateScreen
+        // A terminal not read yet is judged once it can be, unless the keyboard is down.
+        guard alternate != nil || keyboardTargetRows == nil else { return }
         let wanted = keyboardTargetRows.flatMap { rows in
-            alternate && rows < (measurement?.controlViewport.rows ?? 0) ? rows : nil
+            alternate == true && rows < (measurement?.controlViewport.rows ?? 0) ? rows : nil
         }
         guard wanted != keyboardRows else { return }
         keyboardRows = wanted
@@ -465,8 +480,9 @@ final class HerdrCoreScreenModel {
             if !renderer.applyTerminalConfiguration(theme: settings.theme) {
                 renderer.failPresentation(message: Self.configurationFailureMessage)
             }
-            // The grid may have changed while the renderer was made.
+            // The grid may have changed while the renderer was made, and the program may be full screen already.
             updatePane()
+            reconcileKeyboardRows()
             if let previous { close(previous.renderer) }
         }
         reconcileActivity()
