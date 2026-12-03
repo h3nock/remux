@@ -291,7 +291,6 @@ struct HerdrCoreHello: Decodable, Equatable, Sendable {
     let version: String
     let core: Core
     let methods: Set<String>
-    let features: Set<String>
     /// False when the core's programs stop at the account's last logout, true when systemd keeps them; nil where
     /// that doesn't apply or core can't tell.
     let keepsRunningAfterLogout: Bool?
@@ -300,12 +299,11 @@ struct HerdrCoreHello: Decodable, Equatable, Sendable {
 
     /// The oldest core Herdr's desktop works with (app `distribution/core-version`).
     static let oldestVersion = "0.1.11"
-    static let requiredFeatures: Set<String> = ["framed", "attach", "events"]
     /// The methods Remux calls.
     static let requiredMethods: Set<String> = ["terminal.list", "terminal.attach", "events.subscribe", "doc.get"]
 
     private enum CodingKeys: String, CodingKey {
-        case version, core, methods, features
+        case version, core, methods
         case keepsRunningAfterLogout = "keeps_running_after_logout"
         case logoutLingerUser = "logout_linger_user"
     }
@@ -315,7 +313,7 @@ struct HerdrCoreHello: Decodable, Equatable, Sendable {
         if Self.numbers(version).lexicographicallyPrecedes(Self.numbers(Self.oldestVersion)) {
             return "it's version \(version), older than \(Self.oldestVersion)"
         }
-        let missing = Self.requiredFeatures.subtracting(features).union(Self.requiredMethods.subtracting(methods))
+        let missing = Self.requiredMethods.subtracting(methods)
         return missing.isEmpty ? nil : "it lacks \(missing.sorted().joined(separator: ", "))"
     }
 

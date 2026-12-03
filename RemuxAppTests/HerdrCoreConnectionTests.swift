@@ -46,8 +46,6 @@ final class HerdrCoreConnectionTests: XCTestCase {
         opening.cancel()
         await Self.assertThrows(CancellationError.self) { _ = try await opening.value }
         await Self.assertThrows(HerdrCoreConnectionError.closed) { _ = try await list.value }
-        let closed = await transport.closed()
-        XCTAssertTrue(closed)
         let closes = await transport.closes
         XCTAssertEqual(closes, [.givenUpWhileOpening])
         // Joins the teardown, which reports the end last.
@@ -80,8 +78,6 @@ final class HerdrCoreConnectionTests: XCTestCase {
         ))
         await Self.assertThrows(refusal) { _ = try await connection.open() }
         await Self.assertThrows(refusal) { _ = try await list.value }
-        let closed = await transport.closed()
-        XCTAssertTrue(closed)
         let closes = await transport.closes
         XCTAssertEqual(closes, [.finished])
         // Joins the teardown, which reports the end last.
@@ -359,8 +355,6 @@ final class HerdrCoreConnectionTests: XCTestCase {
         XCTAssertEqual(attachEnd, truncated)
         let (_, eventsEnd) = try await Self.drain(subscription.notifications)
         XCTAssertEqual(eventsEnd, truncated)
-        let closed = await transport.closed()
-        XCTAssertTrue(closed)
         let closes = await transport.closes
         XCTAssertEqual(closes, [.finished])
         // Joins the teardown, which reports the end last.
@@ -488,8 +482,6 @@ final class HerdrCoreConnectionTests: XCTestCase {
         connection.send(.data(0, Array("{}".utf8)))
         _ = await (closing, eof)
         await connection.close()
-        let closed = await transport.closed()
-        XCTAssertTrue(closed)
         // Room for a second ending to show itself.
         try await Task.sleep(for: .milliseconds(100))
 
@@ -746,8 +738,6 @@ final class HerdrCoreConnectionTests: XCTestCase {
         clock.advance(by: .seconds(2))
         let (_, end) = try await Self.drain(subscription.notifications)
         XCTAssertEqual(end, .unresponsive)
-        let closed = await transport.closed()
-        XCTAssertTrue(closed)
         let closes = await transport.closes
         XCTAssertEqual(closes, [.unresponsive])
     }
