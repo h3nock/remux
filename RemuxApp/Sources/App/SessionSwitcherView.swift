@@ -22,11 +22,18 @@ struct RemoteSessionIdentity: Hashable {
 
 struct AvailableSessionSwitcherItem: Identifiable, Equatable {
     let id: RemoteSessionIdentity
+    /// As shown: a tmux or Herdr session's name, or a Herdr core space's, which can repeat and change.
+    let name: String
     let serverName: String
     /// Herdr lists stopped sessions too; opening one starts it.
     let isRunning: Bool
     /// Why Herdr can't reach the session, which then isn't offered.
     var unavailableReason: String? = nil
+
+    /// Whether it's offered: Remux opens its kind, and nothing says it can't be reached.
+    var opens: Bool {
+        id.locator.backend.opens && unavailableReason == nil
+    }
 }
 
 struct RecentSessionSwitcherItem: Identifiable, Equatable {
@@ -121,23 +128,32 @@ struct SessionSwitcherProjection: Equatable {
         self.availableSessions = snapshot.servers
             .flatMap { server in
                 let discovery = discoveries[server.id] ?? .idle
-                return [SessionBackend.tmux, .herdr]
+                // By name; between equal names, by kind in this order, then as the kind listed them.
+                let backends = ServerSessionDiscovery.backends
+                return backends
                     .flatMap { backend in
                         discovery[backend].sessions.map { session in
-                            let locator = SessionLocator(backend: backend, name: session.name)
+                            let locator = session.locator(on: backend)
                             return AvailableSessionSwitcherItem(
                                 id: RemoteSessionIdentity(serverID: server.id, locator: locator),
+                                name: session.name,
                                 serverName: server.displayName,
                                 isRunning: session.isRunning,
                                 unavailableReason: discovery.unavailableReason(of: locator)
                             )
                         }
                     }
+                    .enumerated()
                     .sorted { lhs, rhs in
-                        let order = lhs.id.locator.name.localizedStandardCompare(rhs.id.locator.name)
+                        let order = lhs.element.name.localizedStandardCompare(rhs.element.name)
                         guard order == .orderedSame else { return order == .orderedAscending }
-                        return lhs.id.locator.backend == .tmux && rhs.id.locator.backend == .herdr
+                        let kinds = (
+                            backends.firstIndex(of: lhs.element.id.locator.backend) ?? 0,
+                            backends.firstIndex(of: rhs.element.id.locator.backend) ?? 0
+                        )
+                        return kinds.0 != kinds.1 ? kinds.0 < kinds.1 : lhs.offset < rhs.offset
                     }
+                    .map(\.element)
             }
             .filter {
                 !activeIdentities.contains($0.id) && !recentIdentities.contains($0.id)
@@ -551,7 +567,7 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
             AvailableSessionSwitcherRow(session: session)
         }
         .buttonStyle(.plain)
-        .disabled(session.unavailableReason != nil)
+        .disabled(!session.opens)
         .sessionSwitcherListRow(accessibilityIdentifier: "terminal.sessions.available-session")
     }
 
@@ -614,7 +630,7 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
             RecentSessionSwitcherRow(session: session)
         }
         .buttonStyle(.plain)
-        .disabled(session.unavailableReason != nil)
+        .disabled(session.unavailableReason != nil || !session.backend.opens)
         .sessionSwitcherListRow(accessibilityIdentifier: "terminal.sessions.recent-session")
     }
 
@@ -888,7 +904,7 @@ private struct AvailableSessionSwitcherRow: View {
             SessionBackendLogo(backend: session.id.locator.backend, size: 28)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(session.id.locator.name)
+                Text(session.name)
                     .font(.headline)
                     .foregroundStyle(TerminalSelectionSheetPalette.primary)
                     .lineLimit(1)
@@ -915,12 +931,12 @@ private struct AvailableSessionSwitcherRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
-            ([session.id.locator.name, session.id.locator.backend.displayName] + [detail, session.unavailableReason].compactMap { $0 })
+            ([session.name, session.id.locator.backend.displayName] + [detail, session.unavailableReason].compactMap { $0 })
                 .joined(separator: ", ")
         )
-        .accessibilityValue(session.unavailableReason == nil ? "Available" : "")
-        .accessibilityHint(session.unavailableReason == nil ? "Resume this session" : "")
-        .accessibilityAddTraits(session.unavailableReason == nil ? .isButton : [])
+        .accessibilityValue(session.opens ? "Available" : "")
+        .accessibilityHint(session.opens ? "Resume this session" : "")
+        .accessibilityAddTraits(session.opens ? .isButton : [])
     }
 }
 
@@ -1041,7 +1057,7 @@ private struct AvailableSessionsBrowserView: View {
                                 )
                             }
                             .buttonStyle(.plain)
-                            .disabled(session.unavailableReason != nil)
+                            .disabled(!session.opens)
                             .sessionSwitcherListRow(
                                 accessibilityIdentifier: "terminal.sessions.available-result"
                             )
@@ -1090,7 +1106,7 @@ private struct AvailableSessionsBrowserView: View {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !term.isEmpty else { return sessions }
         return sessions.filter {
-            $0.id.locator.name.localizedCaseInsensitiveContains(term)
+            $0.name.localizedCaseInsensitiveContains(term)
                 || $0.serverName.localizedCaseInsensitiveContains(term)
         }
     }

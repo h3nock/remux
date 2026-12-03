@@ -152,8 +152,9 @@ struct HerdrCoreEvent: HerdrCoreSequenced, Equatable {
         case size(columns: UInt16, rows: UInt16)
         /// Nil once nothing runs in it.
         case foreground(HerdrCoreTerminal.Foreground?)
-        /// A document changed, on this core or a machine it added. The event carries no value.
-        case document
+        /// A document changed: its name, and the machine core added that holds it, nil for this core's own. The event
+        /// carries no value.
+        case document(name: String, machine: String?)
         /// `keep`, whose field Remux doesn't hold, whatever a newer core adds, and a change whose data doesn't fit.
         case other
     }
@@ -189,11 +190,11 @@ struct HerdrCoreEvent: HerdrCoreSequenced, Equatable {
     let change: Change
 
     private enum CodingKeys: String, CodingKey {
-        case seq, type, terminal, data
+        case seq, type, terminal, data, machine
     }
 
     private enum DataKeys: String, CodingKey {
-        case status, turn, title, labels, cols, rows
+        case status, turn, title, labels, cols, rows, name
     }
 
     /// Only what a type's change reads is decoded, and data that doesn't fit its type, as another core version may
@@ -224,7 +225,8 @@ struct HerdrCoreEvent: HerdrCoreSequenced, Equatable {
             let data = try data()
             return .size(columns: try data.decode(UInt16.self, forKey: .cols), rows: try data.decode(UInt16.self, forKey: .rows))
         case "foreground": return .foreground(try container.decodeIfPresent(HerdrCoreTerminal.Foreground.self, forKey: .data))
-        case "doc": return .document
+        // Every document's event is a change, whatever its data holds (core `events.rs` `doc_event`).
+        case "doc": return .document(name: (try? data().decode(String.self, forKey: .name)) ?? "", machine: container.loose(.machine))
         default: return .other
         }
     }

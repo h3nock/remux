@@ -37,12 +37,17 @@ final class HerdrCoreLink {
     /// until the next one's snapshot, unless its hello names another core.
     private(set) var live: HerdrCoreLive.State?
 
+    /// Called after `state` or `live` changes, for an owner that keeps something of them elsewhere.
+    @ObservationIgnored var onChange: (@MainActor () -> Void)?
+
     @ObservationIgnored private let openBridge: BridgeOpener
     /// The newest attempt's number, which its connection takes as its generation.
     @ObservationIgnored private var attempt: UInt64 = 0
     @ObservationIgnored private var task: Task<Void, Never>?
     /// The core `live` came from.
     @ObservationIgnored private var liveCoreID: String?
+    /// The connection `live` came from.
+    @ObservationIgnored private var liveGeneration: UInt64?
 
     init(openBridge: @escaping BridgeOpener) {
         self.openBridge = openBridge
@@ -52,6 +57,14 @@ final class HerdrCoreLink {
     /// tmux and Herdr. No locale is forced: `connect` may start the core, whose terminals inherit the environment.
     nonisolated static func command(program: String) -> String {
         RemoteProgramCommand.command(program: program, body: [#"exec "$resolved" connect"#])
+    }
+
+    /// The current connection's core and its terminals and layout, once that connection's first read of the layout
+    /// has an answer, whatever it is; nil before, and while no connection is current.
+    var listed: (core: String, live: HerdrCoreLive.State)? {
+        guard case .connected(let connected) = state, liveGeneration == connected.generation, let live,
+              live.document != nil || live.documentFailure != nil else { return nil }
+        return (connected.hello.core.id, live)
     }
 
     /// Opens core, once, from idle.
@@ -70,6 +83,7 @@ final class HerdrCoreLink {
     func close() {
         task?.cancel()
         state = .idle
+        onChange?()
     }
 
     private func begin() {
@@ -82,6 +96,7 @@ final class HerdrCoreLink {
             await previous?.value
             await run(attempt)
         }
+        onChange?()
     }
 
     private func run(_ attempt: UInt64) async {
@@ -104,6 +119,8 @@ final class HerdrCoreLink {
             for try await state in states where isCurrent(attempt) {
                 live = state
                 liveCoreID = hello.core.id
+                liveGeneration = attempt
+                onChange?()
             }
         } catch {
             failure = error
@@ -117,11 +134,13 @@ final class HerdrCoreLink {
     private func connected(_ connected: Connected) {
         if liveCoreID != connected.hello.core.id { live = nil }
         state = .connected(connected)
+        onChange?()
     }
 
     private func fail(_ attempt: UInt64, _ error: any Error) {
         guard isCurrent(attempt) else { return }
         state = .failed(Self.reason(error))
+        onChange?()
     }
 
     /// The attempt still counts: it's the newest, and the link wasn't closed since.

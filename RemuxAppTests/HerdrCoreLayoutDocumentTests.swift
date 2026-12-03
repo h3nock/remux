@@ -77,6 +77,40 @@ final class HerdrCoreLayoutDocumentTests: XCTestCase {
         ])))
     }
 
+    /// Blocks floating over a node, as the desktop's `floats_round_trip` writes one, with every field a `Float` has
+    /// (app `layout.rs` `Float`): their terminals are the tab's, after the tree's, and not in the tree's own list,
+    /// which the desktop's `terminals` walks by children only.
+    func testReadsTheBlocksFloatingOverANode() throws {
+        let tree = #"""
+        {"id":"r","type":"row","children":[
+          {"id":"a","type":"block","content":{"terminal":"t1"},
+           "floating":[{"id":"f2","content":{"terminal":"t3"},"edge":"bottom","align":"end","peek":24,"hidden":true}]}],
+         "floating":[{"id":"team","content":{"mod":"team"},"edge":"left"},{"id":"f1","content":{"terminal":"t2"}}]}
+        """#
+        let root = try JSONDecoder().decode(Node.self, from: Data(tree.utf8))
+        XCTAssertEqual(root, Node(
+            id: "r",
+            kind: .row([Node(id: "a", kind: .terminal("t1"), floating: [Node.Float(id: "f2", kind: .terminal("t3"), isHidden: true)])]),
+            floating: [Node.Float(id: "team", kind: .other), Node.Float(id: "f1", kind: .terminal("t2"))]
+        ))
+        XCTAssertEqual(root.terminals, ["t1"])
+        XCTAssertEqual(root.floatingTerminals, ["t2", "t3"])
+    }
+
+    /// A floating block is read as the desktop's `Float`: without an id or content, or with content none of the
+    /// desktop's, it doesn't read, and nor does the layout.
+    func testAFloatingBlockTheDesktopCantReadIsUnreadable() {
+        for floating in [
+            #"[{"content":{"terminal":"t1"}}]"#,
+            #"[{"id":"f"}]"#,
+            #"[{"id":"f","content":{"browser":"x"}}]"#,
+            #"null"#,
+        ] {
+            let result = #"{"value":{"spaces":[{"tabs":[{"root":{"type":"row","children":[],"floating":\#(floating)}}]}]},"version":1}"#
+            XCTAssertThrowsError(try Self.read(result), floating)
+        }
+    }
+
     /// What the desktop's types can't read, Remux doesn't take for a layout.
     func testWhatTheDesktopCantReadIsUnreadable() {
         let unreadable = [

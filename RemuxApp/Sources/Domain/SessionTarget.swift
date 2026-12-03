@@ -140,22 +140,25 @@ struct SavedServer: Identifiable, Equatable, Codable, Sendable {
     }
 }
 
-/// The multiplexer that hosts a saved session.
+/// The multiplexer that hosts a saved session: tmux, the Herdr TUI (`herdr`), or Herdr core, whose spaces Herdr's
+/// desktop arranges (`herdrCore`).
 enum SessionBackend: String, Codable, Sendable {
     case tmux
     case herdr
+    case herdrCore
 
     var displayName: String {
         switch self {
         case .tmux: "tmux"
         case .herdr: "Herdr"
+        case .herdrCore: "Herdr core"
         }
     }
 
-    /// The name a new session starts with: Herdr's own default, and none for tmux.
+    /// The name a new session starts with: Herdr's own default, and none for tmux. Remux makes no Herdr core space.
     var defaultSessionName: String {
         switch self {
-        case .tmux: ""
+        case .tmux, .herdrCore: ""
         case .herdr: "default"
         }
     }
@@ -166,15 +169,84 @@ enum SessionBackend: String, Codable, Sendable {
         switch self {
         case .tmux: "3.1"
         case .herdr: HerdrVersion.minimumSupported.description
+        case .herdrCore: HerdrCoreHello.oldestVersion
+        }
+    }
+
+    /// Whether Remux opens this kind's sessions. Herdr core's are only listed so far.
+    var opens: Bool {
+        self != .herdrCore
+    }
+}
+
+/// Opening a session of a kind Remux doesn't open.
+struct SessionOpeningRefusal: Error, Equatable, LocalizedError {
+    let backend: SessionBackend
+
+    var errorDescription: String? {
+        "Remux can't open \(backend.displayName) sessions yet."
+    }
+}
+
+/// A Herdr core space, or a terminal of core's in no space, by ids that last while names repeat and change: core's
+/// own id (`HerdrCoreHello.Core.id`) and the space's id in the desktop's layout, or the terminal's address.
+struct HerdrCoreSessionID: Hashable, Codable, Sendable {
+    enum Place: Hashable, Sendable {
+        case space(String)
+        case terminal(String)
+    }
+
+    let core: String
+    let place: Place
+
+    private enum CodingKeys: String, CodingKey {
+        case core, space, terminal
+    }
+
+    init(core: String, place: Place) {
+        self.core = core
+        self.place = place
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        core = try container.decode(String.self, forKey: .core)
+        if let space = try container.decodeIfPresent(String.self, forKey: .space) {
+            place = .space(space)
+        } else {
+            place = .terminal(try container.decode(String.self, forKey: .terminal))
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(core, forKey: .core)
+        switch place {
+        case .space(let id): try container.encode(id, forKey: .space)
+        case .terminal(let address): try container.encode(address, forKey: .terminal)
         }
     }
 }
 
-/// Names a session on a server. Session names are only unique per backend, so
-/// a tmux and a Herdr session with the same name are different sessions.
+/// Names a session on a server. Session names are only unique per backend, so a tmux and a Herdr session with the
+/// same name are different sessions. A Herdr core session is its ids alone, with no name, since its name can repeat
+/// and change.
 struct SessionLocator: Hashable, Sendable {
     let backend: SessionBackend
     let name: String
+    let core: HerdrCoreSessionID?
+
+    init(backend: SessionBackend, name: String) {
+        self.backend = backend
+        self.name = name
+        core = nil
+    }
+
+    init(core: HerdrCoreSessionID) {
+        backend = .herdrCore
+        name = ""
+        self.core = core
+    }
 }
 
 /// A Herdr session as Remux's bridge reaches it: the server's address, the account and the Herdr it runs, and
@@ -202,12 +274,19 @@ extension HerdrSessionAddress {
 
 /// A session a backend's discovery listed on a server.
 struct DiscoveredSession: Equatable, Sendable {
+    /// For a Herdr core session, its name as shown, which can repeat and change.
     let name: String
     /// tmux lists only running sessions. Herdr lists stopped ones too, and opening one starts it.
     let isRunning: Bool
     /// Why Herdr can't reach a session it lists, as its `connection_error` says; such a session isn't
     /// offered, since opening it would try to start it.
     var unavailableReason: String? = nil
+    /// A Herdr core session's ids; nil for the others, which their names identify.
+    var core: HerdrCoreSessionID? = nil
+
+    func locator(on backend: SessionBackend) -> SessionLocator {
+        core.map(SessionLocator.init(core:)) ?? SessionLocator(backend: backend, name: name)
+    }
 }
 
 /// What a backend's discovery found on a server: where its program is, and its sessions.
@@ -220,7 +299,10 @@ struct SavedWorkspace: Identifiable, Equatable, Codable, Sendable {
     let id: UUID
     let serverID: SavedServer.ID
     let backend: SessionBackend
+    /// A Herdr core session's name as last seen, shown until its server's list names it.
     var sessionName: String
+    /// A Herdr core session's ids; nil for every other backend.
+    let core: HerdrCoreSessionID?
     var lastOpenedAt: Date
 
     init(
@@ -228,12 +310,14 @@ struct SavedWorkspace: Identifiable, Equatable, Codable, Sendable {
         serverID: SavedServer.ID,
         backend: SessionBackend = .tmux,
         sessionName: String,
+        core: HerdrCoreSessionID? = nil,
         lastOpenedAt: Date = Date()
     ) {
         self.id = id
         self.serverID = serverID
         self.backend = backend
         self.sessionName = sessionName
+        self.core = core
         self.lastOpenedAt = lastOpenedAt
     }
 
@@ -244,11 +328,12 @@ struct SavedWorkspace: Identifiable, Equatable, Codable, Sendable {
         serverID = try container.decode(SavedServer.ID.self, forKey: .serverID)
         backend = try container.decodeIfPresent(SessionBackend.self, forKey: .backend) ?? .tmux
         sessionName = try container.decode(String.self, forKey: .sessionName)
+        core = try container.decodeIfPresent(HerdrCoreSessionID.self, forKey: .core)
         lastOpenedAt = try container.decode(Date.self, forKey: .lastOpenedAt)
     }
 
     var locator: SessionLocator {
-        SessionLocator(backend: backend, name: sessionName)
+        core.map(SessionLocator.init(core:)) ?? SessionLocator(backend: backend, name: sessionName)
     }
 }
 
@@ -619,9 +704,12 @@ struct TmuxConnectionDraft: Equatable, Sendable {
     /// draft names: the same account at the same address and the same executable path. The sign-in method
     /// doesn't change what is installed for the account, so it doesn't count.
     func checksSameExecutable(as server: SavedServer, for backend: SessionBackend) -> Bool {
-        let draftPath = switch backend {
-        case .tmux: tmuxExecutablePath
-        case .herdr: herdrExecutablePath
+        let draftPath: String
+        switch backend {
+        case .tmux: draftPath = tmuxExecutablePath
+        case .herdr: draftPath = herdrExecutablePath
+        // Nothing in the draft is about Herdr core's program.
+        case .herdrCore: return false
         }
         let path = draftPath.trimmingCharacters(in: .whitespacesAndNewlines)
         return host.trimmingCharacters(in: .whitespacesAndNewlines) == server.host
@@ -905,6 +993,10 @@ enum TmuxConnectionDraftValidator {
             savedName = TmuxSessionName.kept(sessionName)
         case .herdr:
             validation.sessionName = herdrSessionNameProblem(sessionName)
+            savedName = sessionName
+        case .herdrCore:
+            // Herdr core's spaces are made in Herdr's desktop; Remux lists them.
+            validation.sessionName = "Remux can't make a Herdr core session."
             savedName = sessionName
         }
 

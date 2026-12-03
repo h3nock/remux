@@ -341,6 +341,20 @@ final class ConnectionProfileRepositoryTests: XCTestCase {
         XCTAssertEqual(decoded.locator, SessionLocator(backend: .herdr, name: "ops"))
     }
 
+    /// A Herdr core session is saved by its ids, which name it whatever its name was when saved.
+    func testSavedHerdrCoreSessionKeepsItsIds() throws {
+        for place in [HerdrCoreSessionID.Place.space("s1"), .terminal("t7")] {
+            let id = HerdrCoreSessionID(core: "c0re", place: place)
+            let workspace = SavedWorkspace(serverID: UUID(), backend: .herdrCore, sessionName: "work", core: id)
+            let decoded = try JSONDecoder().decode(SavedWorkspace.self, from: try JSONEncoder().encode(workspace))
+            XCTAssertEqual(decoded, workspace)
+            XCTAssertEqual(decoded.locator, SessionLocator(core: id))
+            var renamed = decoded
+            renamed.sessionName = "play"
+            XCTAssertEqual(renamed.locator, decoded.locator)
+        }
+    }
+
     func testSSHIdentityCodablePreservesFields() throws {
         let id = UUID()
         let identity = SSHIdentity(

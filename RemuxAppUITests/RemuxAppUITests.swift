@@ -2091,8 +2091,8 @@ final class RemuxAppUITests: XCTestCase {
         XCTAssertTrue(app.otherElements["terminal.input.ready"].waitForExistence(timeout: 2))
     }
 
-    /// The SSH server is simulated: it signs in and reports that neither tmux nor Herdr is installed, as
-    /// the discovery scripts do on a host without either.
+    /// The SSH server is simulated: it signs in and reports that none of tmux, Herdr and Herdr core is installed,
+    /// as the discovery scripts and `herdr-core connect` do on a host without them.
     func testAddServerWithNeitherBackendInstalled() {
         app.launchEnvironment["REMUX_UI_TEST_TMUX_MISSING"] = "1"
         launchSimulatorApp()
@@ -2110,7 +2110,7 @@ final class RemuxAppUITests: XCTestCase {
             noBackendRow().waitForExistence(timeout: 5),
             "The server page should say neither tmux nor Herdr is installed."
         )
-        XCTAssertEqual(noBackendRow().label, "Remux couldn't find tmux or Herdr on this server.")
+        XCTAssertEqual(noBackendRow().label, "Remux couldn't find tmux, Herdr or Herdr core on this server.")
         XCTAssertFalse(app.buttons["library.server.new-session.empty"].exists)
 
         app.buttons["library.server.set-paths"].tap()

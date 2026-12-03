@@ -196,6 +196,20 @@ final class HerdrCoreTerminalsTests: XCTestCase {
         XCTAssertEqual(terminals, held)
     }
 
+    /// A document's event names the document and, for one on a machine core added, the machine (core `events.rs`
+    /// `doc_event`); one whose data doesn't fit is still a document's change.
+    func testADocumentsEventNamesItsDocumentAndMachine() throws {
+        let own = try JSONDecoder().decode(HerdrCoreEvent.self, from: Data(#"{"data":{"name":"herdr-app","version":3},"seq":6,"type":"doc"}"#.utf8))
+        XCTAssertEqual(own.change, .document(name: "herdr-app", machine: nil))
+        let afar = try JSONDecoder().decode(
+            HerdrCoreEvent.self,
+            from: Data(#"{"data":{"name":"notes","version":1},"machine":"rohan","seq":7,"type":"doc"}"#.utf8)
+        )
+        XCTAssertEqual(afar.change, .document(name: "notes", machine: "rohan"))
+        let odd = try JSONDecoder().decode(HerdrCoreEvent.self, from: Data(#"{"data":[1],"seq":8,"type":"doc"}"#.utf8))
+        XCTAssertEqual(odd.change, .document(name: "", machine: nil))
+    }
+
     // MARK: - Helpers
 
     private struct Reply: Decodable {

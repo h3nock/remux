@@ -6,7 +6,7 @@ import XCTest
 /// is retried, and that nothing from an attempt it left changes it.
 @MainActor
 final class HerdrCoreLinkTests: XCTestCase {
-    private static let layout = #"{"spaces":[{"id":"s","name":"work","tabs":[]}]}"#
+    fileprivate static let layout = #"{"spaces":[{"id":"s","name":"work","tabs":[]}]}"#
 
     /// `connect` for the default core, the program kept out of the login shell as every backend's is.
     func testTheCommandRunsConnectWithNoSession() {
@@ -248,7 +248,7 @@ final class HerdrCoreLinkTests: XCTestCase {
 
     // MARK: - Helpers
 
-    private static func link(_ opener: FakeOpener) -> HerdrCoreLink {
+    fileprivate static func link(_ opener: FakeOpener) -> HerdrCoreLink {
         HerdrCoreLink { try await opener.open() }
     }
 
@@ -263,18 +263,18 @@ final class HerdrCoreLinkTests: XCTestCase {
         return try await Self.failure(link)
     }
 
-    private static func subscribed(terminals: [String]) -> [UInt8] {
+    fileprivate static func subscribed(terminals: [String]) -> [UInt8] {
         let records = terminals.map { HerdrCoreTerminalsTests.record($0) }.joined(separator: ",")
         return CoreTest.reply(1, #"{"channel":3,"seq":5,"terminals":[\#(records)]}"#)
     }
 
-    private struct Call: Decodable {
+    fileprivate struct Call: Decodable {
         let id: UInt64
         let method: String
     }
 
     /// Answers every read of the document asked so far with `layout` at `version`.
-    private static func serveDocument(_ transport: FakeBridgeTransport, version: UInt64) async throws {
+    fileprivate static func serveDocument(_ transport: FakeBridgeTransport, version: UInt64) async throws {
         var reads: [Call] = []
         for _ in 0..<200 where reads.isEmpty {
             reads = try await CoreTest.writtenFrames(transport).filter { $0.channel == 0 && $0.kind == .data }
@@ -287,10 +287,10 @@ final class HerdrCoreLinkTests: XCTestCase {
         }
     }
 
-    private struct NotYet: Error {}
+    fileprivate struct NotYet: Error {}
 
     /// Waits up to two seconds for `done`.
-    private static func wait(_ link: HerdrCoreLink, _ what: String, _ done: (HerdrCoreLink) -> Bool) async throws {
+    fileprivate static func wait(_ link: HerdrCoreLink, _ what: String, _ done: (HerdrCoreLink) -> Bool) async throws {
         for _ in 0..<200 {
             if done(link) { return }
             try await Task.sleep(for: .milliseconds(10))
@@ -299,7 +299,7 @@ final class HerdrCoreLinkTests: XCTestCase {
         throw NotYet()
     }
 
-    private static func connected(_ link: HerdrCoreLink) async throws -> HerdrCoreLink.Connected {
+    fileprivate static func connected(_ link: HerdrCoreLink) async throws -> HerdrCoreLink.Connected {
         var found: HerdrCoreLink.Connected?
         try await wait(link, "connection") {
             if case .connected(let connected) = $0.state { found = connected }
@@ -308,7 +308,7 @@ final class HerdrCoreLinkTests: XCTestCase {
         return try XCTUnwrap(found)
     }
 
-    private static func failure(_ link: HerdrCoreLink) async throws -> any Error {
+    fileprivate static func failure(_ link: HerdrCoreLink) async throws -> any Error {
         var found: (any Error)?
         try await wait(link, "failure") {
             if case .failed(let reason) = $0.state { found = reason }
@@ -369,5 +369,149 @@ private actor FakeOpener {
             try await Task.sleep(for: .milliseconds(10))
         }
         guard opened >= count else { throw TooFew() }
+    }
+}
+
+/// One link per server shared by its uses: who opens it, who closes it, what a refresh waits for, and the app
+/// leaving the front.
+@MainActor
+final class HerdrCoreLinksTests: XCTestCase {
+    private let server = UUID()
+
+    /// Two screens showing one computer run `connect` once and subscribe once; the link closes when the last one
+    /// leaves.
+    func testUsesShareOneLinkWhichTheLastOneCloses() async throws {
+        let opener = FakeOpener()
+        let transport = await opener.bridge()
+        let links = Self.links(opener)
+        let first = Task { await links.hold(server) }
+        let second = Task { await links.hold(server) }
+        await transport.serve(try CoreTest.hello() + HerdrCoreLinkTests.subscribed(terminals: ["t1"]))
+        try await Self.waitUntil { (try? await Self.subscriptions(transport)) == 1 }
+        try await Task.sleep(for: .milliseconds(50))
+        let subscriptions = try await Self.subscriptions(transport)
+        XCTAssertEqual(subscriptions, 1)
+
+        first.cancel()
+        await first.value
+        let stillOpen = await transport.closes
+        XCTAssertEqual(stillOpen, [], "one use is left")
+        second.cancel()
+        await second.value
+        try await Self.waitUntil { await transport.closes == [.finished] }
+        let opened = await opener.opened
+        XCTAssertEqual(opened, 1)
+    }
+
+    /// A refresh uses the link until it has listed, the layout's first read answered, and then lets go, so it
+    /// keeps nothing open by itself; what it listed stays with whoever hears the link.
+    func testAListUsesTheLinkUntilItListsAndLetsGo() async throws {
+        let opener = FakeOpener()
+        let transport = await opener.bridge()
+        let heard = Heard()
+        let links = HerdrCoreLinks(open: { _ in try await opener.open() }) { _, link in
+            if let listed = link.listed { heard.listings.append(HerdrCoreListing(core: listed.core, live: listed.live)) }
+        }
+        let listing = Task { await links.list(server) }
+        await transport.serve(try CoreTest.hello() + HerdrCoreLinkTests.subscribed(terminals: ["t1"]))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(heard.listings.isEmpty, "not listed before the layout's read answers")
+        try await HerdrCoreLinkTests.serveDocument(transport, version: 3)
+        await listing.value
+        XCTAssertEqual(heard.listings.last?.spaces.map(\.name), ["work"])
+        try await Self.waitUntil { await transport.closes == [.finished] }
+    }
+
+    /// A failed link stays failed while a screen uses it, and isn't opened again by itself; a refresh retries it.
+    func testAFailedLinkWaitsForARefreshToRetryIt() async throws {
+        let opener = FakeOpener()
+        await opener.fail(HerdrBridgeError.channel("refused"))
+        let transport = await opener.bridge()
+        let links = Self.links(opener)
+        let screen = Task { await links.hold(server) }
+        try await opener.waitForOpenings(1)
+        try await Task.sleep(for: .milliseconds(100))
+        var opened = await opener.opened
+        XCTAssertEqual(opened, 1, "the screen doesn't retry")
+
+        let refresh = Task { await links.list(server) }
+        try await opener.waitForOpenings(2)
+        await transport.serve(try CoreTest.hello() + HerdrCoreLinkTests.subscribed(terminals: []))
+        try await HerdrCoreLinkTests.serveDocument(transport, version: 1)
+        await refresh.value
+        let anotherRefresh = Task { await links.list(server) }
+        await anotherRefresh.value
+        opened = await opener.opened
+        XCTAssertEqual(opened, 2, "a refresh of a listed link opens nothing")
+        screen.cancel()
+        await screen.value
+    }
+
+    /// Behind, every link closes and its uses wait; in front again, the links in use open.
+    func testLeavingTheFrontClosesTheLinksAndComingBackReopensThoseInUse() async throws {
+        let opener = FakeOpener()
+        let first = await opener.bridge()
+        let second = await opener.bridge()
+        let links = Self.links(opener)
+        let screen = Task { await links.hold(server) }
+        await first.serve(try CoreTest.hello() + HerdrCoreLinkTests.subscribed(terminals: []))
+        try await opener.waitForOpenings(1)
+        links.setActive(false)
+        try await Self.waitUntil { await first.isClosed }
+        let refresh = Task { await links.list(server) }
+        await refresh.value
+        var opened = await opener.opened
+        XCTAssertEqual(opened, 1, "nothing opens behind")
+        links.setActive(true)
+        try await opener.waitForOpenings(2)
+        screen.cancel()
+        await screen.value
+        try await Self.waitUntil { await second.isClosed }
+        opened = await opener.opened
+        XCTAssertEqual(opened, 2)
+    }
+
+    /// A refresh cancelled while it waits lets go at once.
+    func testACancelledListLetsGo() async throws {
+        let opener = FakeOpener()
+        let transport = await opener.bridge()
+        let links = Self.links(opener)
+        let refresh = Task { await links.list(server) }
+        try await opener.waitForOpenings(1)
+        refresh.cancel()
+        await refresh.value
+        // Given up while it opened: whether the path works is unknown.
+        try await Self.waitUntil { await transport.closes == [.givenUpWhileOpening] }
+    }
+
+    // MARK: - Helpers
+
+    private static func links(_ opener: FakeOpener) -> HerdrCoreLinks {
+        HerdrCoreLinks(open: { _ in try await opener.open() }) { _, _ in }
+    }
+
+    private static func subscriptions(_ transport: FakeBridgeTransport) async throws -> Int {
+        try await CoreTest.writtenFrames(transport).filter { method($0) == "events.subscribe" }.count
+    }
+
+    private static func method(_ frame: HerdrCoreFrame) -> String? {
+        guard frame.channel == 0, frame.kind == .data else { return nil }
+        return try? JSONDecoder().decode(HerdrCoreLinkTests.Call.self, from: Data(frame.payload)).method
+    }
+
+    private struct Late: Error {}
+
+    @MainActor
+    private final class Heard {
+        var listings: [HerdrCoreListing] = []
+    }
+
+    private static func waitUntil(_ done: () async -> Bool) async throws {
+        for _ in 0..<200 {
+            if await done() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("not in time")
+        throw Late()
     }
 }

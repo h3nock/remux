@@ -86,6 +86,11 @@ struct RemuxAppDependencies: Sendable {
         _ trustedHostStore: TrustedHostStore,
         _ sshRootService: RemuxSSHRootService
     ) async throws -> any HerdrBridgeTransport
+    private let herdrCoreBridgeOpener: @Sendable (
+        _ target: SessionTarget,
+        _ trustedHostStore: TrustedHostStore,
+        _ sshRootService: RemuxSSHRootService
+    ) async throws -> any HerdrBridgeTransport
     private let debugConnectionSeeder: @Sendable (
         _ profileRepository: any ConnectionProfileRepository,
         _ credentialStore: any SSHCredentialStore
@@ -148,6 +153,18 @@ struct RemuxAppDependencies: Sendable {
             _ trustedHostStore: TrustedHostStore,
             _ sshRootService: RemuxSSHRootService
         ) async throws -> any HerdrBridgeTransport = RemuxAppDependencies.liveHerdrBridgeOpener,
+        herdrCoreBridgeOpener: @escaping @Sendable (
+            _ target: SessionTarget,
+            _ trustedHostStore: TrustedHostStore,
+            _ sshRootService: RemuxSSHRootService
+        ) async throws -> any HerdrBridgeTransport = { target, trustedHostStore, sshRootService in
+            try await RemuxAppDependencies.liveHerdrCoreBridgeOpener(
+                target: target,
+                program: HerdrCoreLink.defaultProgram,
+                trustedHostStore: trustedHostStore,
+                sshRootService: sshRootService
+            )
+        },
         debugConnectionSeeder: @escaping @Sendable (
             _ profileRepository: any ConnectionProfileRepository,
             _ credentialStore: any SSHCredentialStore
@@ -185,6 +202,7 @@ struct RemuxAppDependencies: Sendable {
         self.herdrSessionDiscoverer = herdrSessionDiscoverer
         self.sshAccessVerifier = sshAccessVerifier
         self.herdrBridgeOpener = herdrBridgeOpener
+        self.herdrCoreBridgeOpener = herdrCoreBridgeOpener
         self.debugConnectionSeeder = debugConnectionSeeder
     }
 
@@ -223,6 +241,13 @@ struct RemuxAppDependencies: Sendable {
         let credentialStore: any SSHCredentialStore = KeychainSSHCredentialStore()
 #endif
         let trustedHostStore = TrustedHostStore(rootURL: root)
+#if DEBUG || REMUX_LIVE_UI_TESTING
+        // Live runs reach a lab core through a program of their own, or none, instead of the server's herdr-core.
+        let herdrCoreProgram = environment[DebugLiveEnvironmentKey.herdrCoreProgram].flatMap { $0.isEmpty ? nil : $0 }
+            ?? HerdrCoreLink.defaultProgram
+#else
+        let herdrCoreProgram = HerdrCoreLink.defaultProgram
+#endif
         return RemuxAppDependencies(
             profileRepository: FileBackedConnectionProfileRepository(rootURL: root),
             settingsRepository: FileBackedTerminalSettingsRepository(
@@ -235,7 +260,15 @@ struct RemuxAppDependencies: Sendable {
             publicKeyInstaller: try SSHPublicKeyInstaller(
                 trustedHostStore: trustedHostStore
             ),
-            herdrOwnedZoomStore: FileBackedHerdrOwnedZoomStore(rootURL: root)
+            herdrOwnedZoomStore: FileBackedHerdrOwnedZoomStore(rootURL: root),
+            herdrCoreBridgeOpener: { target, trustedHostStore, sshRootService in
+                try await liveHerdrCoreBridgeOpener(
+                    target: target,
+                    program: herdrCoreProgram,
+                    trustedHostStore: trustedHostStore,
+                    sshRootService: sshRootService
+                )
+            }
         )
     }
 
@@ -297,6 +330,11 @@ struct RemuxAppDependencies: Sendable {
     /// Opens a bridge of `kind` to the target's Herdr session.
     func openHerdrBridge(for target: SessionTarget, kind: HerdrBridgeKind) async throws -> any HerdrBridgeTransport {
         try await herdrBridgeOpener(target, kind, trustedHostStore, sshRootService)
+    }
+
+    /// `herdr-core connect` on the target's server, for its default core.
+    func openHerdrCoreBridge(for target: SessionTarget) async throws -> any HerdrBridgeTransport {
+        try await herdrCoreBridgeOpener(target, trustedHostStore, sshRootService)
     }
 
     func closeIdleSSHConnections(forServerID serverID: SavedServer.ID) {
@@ -671,6 +709,7 @@ struct RemuxAppDependencies: Sendable {
 #if DEBUG || REMUX_LIVE_UI_TESTING
     private enum DebugLiveEnvironmentKey {
         static let ephemeralStorage = "REMUX_DEBUG_EPHEMERAL_STORAGE"
+        static let herdrCoreProgram = "REMUX_DEBUG_HERDR_CORE_PROGRAM"
     }
 
     private enum DebugPublicKeyInstallOutcome: String {
@@ -783,6 +822,9 @@ struct RemuxAppDependencies: Sendable {
             // The simulated server has no Herdr, as its discovery reports. Like the live bridge, the channel
             // opens and its first read reports it.
             herdrBridgeOpener: { _, _, _, _ in
+                UITestingMissingHerdrBridge()
+            },
+            herdrCoreBridgeOpener: { _, _, _ in
                 UITestingMissingHerdrBridge()
             }
         )

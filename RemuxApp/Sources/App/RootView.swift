@@ -745,6 +745,9 @@ private struct RemuxWorkspaceShell: View {
                 onRefreshServerSessions: { serverID in
                     await model.refreshSessionsAndWait(for: serverID)
                 },
+                onHoldHerdrCore: { serverID in
+                    await model.holdHerdrCore(on: serverID)
+                },
                 onTrustDiscoveryHostKey: model.trustSessionDiscoveryHostKey,
                 onShowActiveSession: { workspaceID in
                     GhosttyRuntimeTrace.flowBegin(
@@ -1085,6 +1088,8 @@ private struct ConnectionLibraryView: View {
     let onConnect: (SavedWorkspace.ID) -> Void
     let onConnectAvailableSession: (SavedServer.ID, SessionLocator) -> Void
     let onRefreshServerSessions: (SavedServer.ID) async -> Void
+    /// Keeps the server's Herdr core sessions listed as they change, until the calling task is cancelled.
+    let onHoldHerdrCore: (SavedServer.ID) async -> Void
     let onTrustDiscoveryHostKey: (SSHHostKeyTrustChallenge) -> Void
     let onShowActiveSession: (SavedWorkspace.ID) -> Void
     let onDisconnectActiveSession: (SavedWorkspace.ID) -> Void
@@ -1287,7 +1292,7 @@ private struct ConnectionLibraryView: View {
                             .accessibilityIdentifier("library.session.resume")
                         }
                         .buttonStyle(.plain)
-                        .disabled(unavailableReason != nil)
+                        .disabled(unavailableReason != nil || !workspace.backend.opens)
                         .swipeActions(edge: .trailing) {
                             Button("Edit") {
                                 onEditWorkspace(server.id, workspace.id)
@@ -1365,7 +1370,7 @@ private struct ConnectionLibraryView: View {
                         } label: {
                             Label("Resume Latest", systemImage: "play.fill")
                         }
-                        .disabled(latestUnavailableReason != nil)
+                        .disabled(latestUnavailableReason != nil || !latest.backend.opens)
                     }
 
                     Button {
@@ -1494,6 +1499,7 @@ private struct ConnectionLibraryView: View {
             onConnect: onConnect,
             onConnectAvailableSession: onConnectAvailableSession,
             onRefreshSessions: onRefreshServerSessions,
+            onHoldHerdrCore: onHoldHerdrCore,
             onTrustHostKey: onTrustDiscoveryHostKey,
             onDeleteWorkspace: onDeleteWorkspace
         )
@@ -1568,6 +1574,7 @@ private struct ServerDetailView: View {
     let onConnect: (SavedWorkspace.ID) -> Void
     let onConnectAvailableSession: (SavedServer.ID, SessionLocator) -> Void
     let onRefreshSessions: (SavedServer.ID) async -> Void
+    let onHoldHerdrCore: (SavedServer.ID) async -> Void
     let onTrustHostKey: (SSHHostKeyTrustChallenge) -> Void
     let onDeleteWorkspace: (SavedWorkspace.ID) -> Void
 
@@ -1584,8 +1591,8 @@ private struct ServerDetailView: View {
             }
 
             Section("Sessions") {
-                if notices.isNeitherBackendInstalled {
-                    Text("Remux couldn't find tmux or Herdr on this server.")
+                if notices.isNoBackendInstalled {
+                    Text("Remux couldn't find tmux, Herdr or Herdr core on this server.")
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("library.server.no-backend")
                     Button("Set Paths") {
@@ -1623,7 +1630,7 @@ private struct ServerDetailView: View {
                         .accessibilityIdentifier("library.session.resume")
                     }
                     .buttonStyle(.plain)
-                    .disabled(unavailableReason != nil)
+                    .disabled(unavailableReason != nil || !workspace.backend.opens)
                     .swipeActions(edge: .trailing) {
                         Button("Edit") {
                             onEditWorkspace(server.id, workspace.id)
@@ -1658,8 +1665,22 @@ private struct ServerDetailView: View {
                         AvailableServerSessionRow(session: session)
                     }
                     .buttonStyle(.plain)
-                    .disabled(session.unavailableReason != nil)
+                    .disabled(!session.opens)
                     .accessibilityIdentifier("library.server.available.session")
+                }
+
+                if let failure = notices.herdrCoreFailure {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(failure.message(for: .herdrCore))
+                        if let detail = failure.detail {
+                            Text(detail)
+                        }
+                        Text("Pull down to try again.")
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("library.server.herdr-core.failed")
                 }
 
                 if discovery.isLoading || discovery.isIdle {
@@ -1684,6 +1705,9 @@ private struct ServerDetailView: View {
                                 onConnectAvailableSession(server.id, locator)
                             }
                         )
+                        .task(id: server.id) {
+                            await onHoldHerdrCore(server.id)
+                        }
                     } label: {
                         Text("Show All")
                     }
@@ -1700,6 +1724,9 @@ private struct ServerDetailView: View {
         .task(id: server.id) {
             guard discovery.hasIdleBackend else { return }
             await onRefreshSessions(server.id)
+        }
+        .task(id: server.id) {
+            await onHoldHerdrCore(server.id)
         }
         .navigationTitle(server.displayName, withSubtitle: server.displayAddress)
         .navigationBarTitleDisplayMode(.inline)
@@ -1810,7 +1837,7 @@ private struct AvailableServerSessionRow: View {
     let session: AvailableSessionSwitcherItem
 
     private var sessionName: String {
-        session.id.locator.name
+        session.name
     }
 
     /// The logo tells tmux from Herdr; a Herdr session can be listed while stopped, or unavailable with
@@ -1837,7 +1864,7 @@ private struct AvailableServerSessionRow: View {
 
             Spacer(minLength: 8)
 
-            if session.unavailableReason == nil {
+            if session.opens {
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
@@ -1848,8 +1875,8 @@ private struct AvailableServerSessionRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(sessionName), \(session.id.locator.backend.displayName), \(detail)")
-        .accessibilityHint(session.unavailableReason == nil ? "Add this session to Remux" : "")
-        .accessibilityAddTraits(session.unavailableReason == nil ? .isButton : [])
+        .accessibilityHint(session.opens ? "Add this session to Remux" : "")
+        .accessibilityAddTraits(session.opens ? .isButton : [])
     }
 }
 
@@ -1869,7 +1896,7 @@ private struct ServerAvailableSessionsView: View {
                         AvailableServerSessionRow(session: session)
                     }
                     .buttonStyle(.plain)
-                    .disabled(session.unavailableReason != nil)
+                    .disabled(!session.opens)
                     .accessibilityIdentifier("library.server.available.result")
                 }
 
@@ -1890,7 +1917,7 @@ private struct ServerAvailableSessionsView: View {
     private var filteredSessions: [AvailableSessionSwitcherItem] {
         guard !query.isEmpty else { return sessions }
         return sessions.filter {
-            $0.id.locator.name.localizedCaseInsensitiveContains(query)
+            $0.name.localizedCaseInsensitiveContains(query)
         }
     }
 }
@@ -2979,6 +3006,8 @@ struct ConnectionSetupView: View {
                 "Names a tmux session on this server. Reuse a name to attach to an existing session."
             case .herdr:
                 "Letters, numbers, dots, underscores and hyphens, up to 64 characters. Opens the Herdr session with this name, and starts it if it isn't running."
+            case .herdrCore:
+                ""
             }
             guard let problem = backendProblems[draft.backend] else { return naming }
             let note = [problem.message(for: draft.backend), problem.detail].compactMap { $0 }
