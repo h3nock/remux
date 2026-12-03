@@ -32,8 +32,8 @@ final class HerdrCoreConnectionTests: XCTestCase {
         let next = try await transport.written(1)
         XCTAssertEqual(next, CoreTest.frame(0, #"{"id":3,"jsonrpc":"2.0","method":"doc.get","params":{"name":"herdr-app"}}"#))
         await transport.finishServing()
-        await Self.assertThrows(.closed) { _ = try await doc.value }
-        await Self.assertThrows(.closed) { _ = try await subscription.value }
+        await Self.assertThrows(HerdrCoreConnectionError.closed) { _ = try await doc.value }
+        await Self.assertThrows(HerdrCoreConnectionError.closed) { _ = try await subscription.value }
     }
 
     func testGivingUpOnTheOpeningEndsTheConnection() async throws {
@@ -45,7 +45,7 @@ final class HerdrCoreConnectionTests: XCTestCase {
         _ = try await transport.written(0)
         opening.cancel()
         await Self.assertThrows(CancellationError.self) { _ = try await opening.value }
-        await Self.assertThrows(.closed) { _ = try await list.value }
+        await Self.assertThrows(HerdrCoreConnectionError.closed) { _ = try await list.value }
         let closed = await transport.closed()
         XCTAssertTrue(closed)
         let closes = await transport.closes
@@ -98,7 +98,7 @@ final class HerdrCoreConnectionTests: XCTestCase {
             let transport = FakeBridgeTransport()
             let connection = HerdrCoreConnection(transport: transport, timing: relaxed)
             await transport.serve(line)
-            await Self.assertThrows(.incompatible(reason)) { _ = try await connection.open() }
+            await Self.assertThrows(HerdrCoreConnectionError.incompatible(reason)) { _ = try await connection.open() }
         }
     }
 
@@ -168,7 +168,8 @@ final class HerdrCoreConnectionTests: XCTestCase {
             streams.append(events)
         }
         let (notifications, notificationsEnd) = try await Self.drain(subscription.notifications)
-        _ = await transport.closed()
+        // Joins the teardown, which reports the end last.
+        await connection.close()
         return Replayed(
             version: hello.version,
             attaches: attaches.map(\.reply),
@@ -467,7 +468,7 @@ final class HerdrCoreConnectionTests: XCTestCase {
         let opening = Task { try await unansweredConnection.open() }
         _ = try await unanswered.written(0)
         await unansweredConnection.close()
-        await Self.assertThrows(.closed) { _ = try await opening.value }
+        await Self.assertThrows(HerdrCoreConnectionError.closed) { _ = try await opening.value }
         let unansweredCloses = await unanswered.closes
         XCTAssertEqual(unansweredCloses, [.givenUpWhileOpening])
 
@@ -625,7 +626,7 @@ final class HerdrCoreConnectionTests: XCTestCase {
         let opening = Task { try await connection.open() }
         _ = try await transport.written(0)
         clock.advance(by: .seconds(11))
-        await Self.assertThrows(.unresponsive) { _ = try await opening.value }
+        await Self.assertThrows(HerdrCoreConnectionError.unresponsive) { _ = try await opening.value }
         let closes = await transport.closes
         XCTAssertEqual(closes, [.unresponsive])
         // Joins the teardown, which reports the end last.
@@ -645,9 +646,9 @@ final class HerdrCoreConnectionTests: XCTestCase {
         let opening = Task { try await connection.open() }
         _ = try await transport.written(0)
         clock.advance(by: .seconds(11))
-        await Self.assertThrows(.unresponsive) { _ = try await opening.value }
+        await Self.assertThrows(HerdrCoreConnectionError.unresponsive) { _ = try await opening.value }
         for call in queued {
-            await Self.assertThrows(.unresponsive) { _ = try await call.value }
+            await Self.assertThrows(HerdrCoreConnectionError.unresponsive) { _ = try await call.value }
         }
     }
 
@@ -822,21 +823,6 @@ final class HerdrCoreConnectionTests: XCTestCase {
             }
             defer { group.cancelAll() }
             return try await group.next()!
-        }
-    }
-
-    /// Spelled out for `HerdrCoreConnectionError`, so its cases can be written `.closed`.
-    private static func assertThrows(
-        _ expected: HerdrCoreConnectionError,
-        file: StaticString = #filePath,
-        line: UInt = #line,
-        _ body: () async throws -> Void
-    ) async {
-        do {
-            try await body()
-            XCTFail("didn't throw", file: file, line: line)
-        } catch {
-            XCTAssertEqual(error as? HerdrCoreConnectionError, expected, "\(error)", file: file, line: line)
         }
     }
 
