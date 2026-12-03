@@ -2816,6 +2816,14 @@ final class RemuxAppUITests: XCTestCase {
                 XCTAssertTrue(resume.waitForExistence(timeout: 5))
                 mark("tap")
                 resume.tap()
+            case "swipe":
+                // A row under `id` named `text` (the `index`th) slides open on its actions, Delete among them.
+                let target = row(step.id ?? "library.session.resume", step)
+                XCTAssertTrue(target.waitForExistence(timeout: 10), "No row for \(step.text ?? "")")
+                target.swipeLeft()
+                XCTAssertTrue(app.buttons["Delete"].waitForExistence(timeout: 5), "The row didn't open on its actions.")
+            case "no-button":
+                XCTAssertFalse(app.buttons[step.text ?? ""].exists, "Shows a button \(step.text ?? "")")
             case "swipe-resume":
                 server.swipeLeft()
                 let resume = app.buttons["Resume"]
