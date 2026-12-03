@@ -4,7 +4,8 @@ import Foundation
 /// a tree of panes (app `mirror.rs` `Document`, `layout.rs` `Node`).
 ///
 /// Remux reads only the fields it draws from. Each must have the type the desktop's own types give it, and a node the
-/// type, children and content its `Node` needs; null reads as absent where the desktop has a default.
+/// type, children and content its `Node` needs. A field the desktop gives a default may be absent but not null, as
+/// serde reads it there, so a document written wrong fails to read and the last one read stays.
 struct HerdrCoreLayoutDocument: Decodable, Equatable, Sendable {
     static let name = "herdr-app"
 
@@ -21,10 +22,10 @@ struct HerdrCoreLayoutDocument: Decodable, Equatable, Sendable {
 
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
-            name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
-            folder = try container.decodeIfPresent(String.self, forKey: .folder) ?? ""
-            tabs = try container.decodeIfPresent([Tab].self, forKey: .tabs) ?? []
+            id = try container.decode(String.self, forKey: .id, absent: "")
+            name = try container.decode(String.self, forKey: .name, absent: "")
+            folder = try container.decode(String.self, forKey: .folder, absent: "")
+            tabs = try container.decode([Tab].self, forKey: .tabs, absent: [])
         }
     }
 
@@ -39,10 +40,10 @@ struct HerdrCoreLayoutDocument: Decodable, Equatable, Sendable {
 
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
-            name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+            id = try container.decode(String.self, forKey: .id, absent: "")
+            name = try container.decode(String.self, forKey: .name, absent: "")
             // A tab without a tree has an empty row, as the desktop gives it (`mirror.rs` `empty_root`).
-            root = try container.decodeIfPresent(Node.self, forKey: .root) ?? Node(id: "", kind: .row([]))
+            root = try container.decode(Node.self, forKey: .root, absent: Node(id: "", kind: .row([])))
         }
     }
 
@@ -105,9 +106,9 @@ struct HerdrCoreLayoutDocument: Decodable, Equatable, Sendable {
         /// of the desktop's doesn't read, as there.
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
+            id = try container.decode(String.self, forKey: .id, absent: "")
             size = try container.decodeIfPresent(Size.self, forKey: .size)
-            isHidden = try container.decodeIfPresent(Bool.self, forKey: .hidden) ?? false
+            isHidden = try container.decode(Bool.self, forKey: .hidden, absent: false)
             switch try container.decode(String.self, forKey: .type) {
             case "block": kind = try container.decode(Content.self, forKey: .content).kind
             case "row": kind = .row(try container.decode([Node].self, forKey: .children))
@@ -159,7 +160,7 @@ struct HerdrCoreLayoutDocument: Decodable, Equatable, Sendable {
         }
 
         init(from decoder: Decoder) throws {
-            spaces = try decoder.container(keyedBy: CodingKeys.self).decodeIfPresent([Space].self, forKey: .spaces) ?? []
+            spaces = try decoder.container(keyedBy: CodingKeys.self).decode([Space].self, forKey: .spaces, absent: [])
         }
     }
 
@@ -216,5 +217,12 @@ enum HerdrCoreDocumentFailure: Error, Equatable, LocalizedError {
         case .refused(let error): "Herdr core wouldn't give this machine's layout: \(error.message)"
         case .noReply: "Herdr core didn't send this machine's layout in time."
         }
+    }
+}
+
+private extension KeyedDecodingContainer {
+    /// A field the desktop gives a default: absent, it takes `fallback`; null doesn't read (serde `#[serde(default)]`).
+    func decode<T: Decodable>(_ type: T.Type, forKey key: Key, absent fallback: @autoclosure () -> T) throws -> T {
+        contains(key) ? try decode(type, forKey: key) : fallback()
     }
 }

@@ -14,8 +14,8 @@ enum HerdrCoreLive {
 
     /// Subscribes to `connection`'s events and yields the state from the subscription's snapshot on, again whenever it
     /// changes. Each state is whole, and an iteration that falls behind gets only the newest. The stream throws what
-    /// ended the connection, or why the subscription failed. Ending the iteration stops the work and closes the events
-    /// channel.
+    /// ended the connection, or why the subscription failed. Cancelling the task that iterates it, or releasing the
+    /// stream, stops the work and closes the events channel; leaving the loop alone doesn't.
     static func states(of connection: HerdrCoreConnection) -> AsyncThrowingStream<State, Error> {
         let (states, continuation) = AsyncThrowingStream.makeStream(of: State.self, bufferingPolicy: .bufferingNewest(1))
         let task = Task {

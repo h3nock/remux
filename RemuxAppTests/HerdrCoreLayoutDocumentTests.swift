@@ -31,6 +31,19 @@ final class HerdrCoreLayoutDocumentTests: XCTestCase {
         XCTAssertEqual(try Self.read(#"{"value":{},"version":1}"#).spaces, [])
     }
 
+    /// A field the desktop defaults may be left out but not null: serde doesn't read null there, so the desktop keeps the
+    /// layout it had rather than take an empty one.
+    func testANullWhereTheDesktopHasADefaultDoesntRead() {
+        for value in [
+            #"{"spaces":null}"#,
+            #"{"spaces":[{"id":null}]}"#,
+            #"{"spaces":[{"tabs":[{"root":null}]}]}"#,
+            #"{"spaces":[{"tabs":[{"root":{"type":"row","children":[],"hidden":null}}]}]}"#,
+        ] {
+            XCTAssertThrowsError(try Self.read(#"{"value":\#(value),"version":2}"#), value)
+        }
+    }
+
     /// A document never written, or deleted, is empty, as is a result without a value, as the desktop reads both.
     func testANullValueIsAnEmptyDocument() throws {
         for (version, result) in [(0, #"{"value":null,"version":0}"#), (4, #"{"value":null,"version":4}"#), (4, #"{"version":4}"#)] {
