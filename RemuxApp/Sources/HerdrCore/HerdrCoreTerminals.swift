@@ -1,0 +1,332 @@
+import Foundation
+
+/// A terminal as core describes it (`Terminal` in core's schema, `terminals.rs` `Public`), with the fields Remux
+/// reads. Only the address is required. A machine core added passes its records on as its own core wrote them
+/// (core `remote.rs`, `events.rs` `matching`), so a field another version leaves out, or writes as another type, takes
+/// its default, as the desktop keeps whatever record it gets (app `hc.rs` `apply`).
+struct HerdrCoreTerminal: Decodable, Equatable, Sendable {
+    /// What the terminal's program reported of itself through OSC 7501, as core stores it (`status.rs` `Status`).
+    struct Status: Decodable, Equatable, Sendable {
+        /// `idle`, `working`, `done`, `blocked`, `error`, or any other word a program sends.
+        let state: String
+        /// Why it is blocked, when the program said: `permission`, `question` or `auth`.
+        let kind: String?
+        /// Empty when the program didn't say: core leaves empty text out.
+        let app: String
+        let msg: String
+
+        init(state: String, kind: String? = nil, app: String = "", msg: String = "") {
+            self.state = state
+            self.kind = kind
+            self.app = app
+            self.msg = msg
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case state, kind, app, msg
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            state = container.loose(.state) ?? ""
+            kind = container.loose(.kind)
+            app = container.loose(.app) ?? ""
+            msg = container.loose(.msg) ?? ""
+        }
+    }
+
+    /// What runs in the terminal now: its foreground process group's leader (`foreground.rs` `Foreground`).
+    struct Foreground: Decodable, Equatable, Sendable {
+        /// As the OS names it: `node`, `vim`, `sh`.
+        let name: String
+        /// Its working directory now.
+        let cwd: String
+
+        init(name: String, cwd: String) {
+            self.name = name
+            self.cwd = cwd
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case name, cwd
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            name = container.loose(.name) ?? ""
+            cwd = container.loose(.cwd) ?? ""
+        }
+    }
+
+    /// `t7`, or `rohan/t7` on a machine this core added: the same terminal for as long as core has it.
+    let address: String
+    var name: String?
+    var labels: [String: String]
+    /// The folder it started in.
+    var cwd: String
+    /// `live` or `finished`. A kept terminal whose program was lost stays live while it waits for a new shell.
+    var state: String
+    var columns: UInt16
+    var rows: UInt16
+    /// Why its program ended, or why a live one has none: `exited`, `killed`, `signaled`, `spawn_pending` and so on.
+    var reason: String?
+    var exitCode: Int32?
+    var signal: Int32?
+    var status: Status?
+    /// Goes up each time the status leaves `working`.
+    var turn: UInt64
+    var title: String
+    var foreground: Foreground?
+
+    var isLive: Bool { state == "live" }
+
+    private enum CodingKeys: String, CodingKey {
+        case address, name, labels, cwd, state, rows, reason, signal, status, turn, title, foreground
+        case columns = "cols"
+        case exitCode = "exit_code"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        address = try container.decode(String.self, forKey: .address)
+        name = container.loose(.name)
+        labels = container.loose(.labels) ?? [:]
+        cwd = container.loose(.cwd) ?? ""
+        state = container.loose(.state) ?? ""
+        columns = container.loose(.columns) ?? 0
+        rows = container.loose(.rows) ?? 0
+        reason = container.loose(.reason)
+        exitCode = container.loose(.exitCode)
+        signal = container.loose(.signal)
+        status = container.loose(.status)
+        turn = container.loose(.turn) ?? 0
+        title = container.loose(.title) ?? ""
+        foreground = container.loose(.foreground)
+    }
+}
+
+/// The terminals `events.subscribe` answers with, and a `missed` replaces them with: every terminal core has a record
+/// of, finished ones included, here and on the machines it added, current at `seq`.
+struct HerdrCoreTerminalSnapshot: HerdrCoreSequenced, Equatable {
+    let seq: UInt64
+    let terminals: [HerdrCoreTerminal]
+
+    private enum CodingKeys: String, CodingKey {
+        case seq, terminals
+    }
+
+    /// A record without an address is left out, and the rest kept.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        seq = try container.decode(UInt64.self, forKey: .seq)
+        terminals = try container.decode([Record].self, forKey: .terminals).compactMap(\.terminal)
+    }
+
+    private struct Record: Decodable {
+        let terminal: HerdrCoreTerminal?
+
+        init(from decoder: Decoder) {
+            terminal = try? HerdrCoreTerminal(from: decoder)
+        }
+    }
+}
+
+/// One change a subscription hears (core's `schema/README.md`, Events; `events.rs` `deliver`).
+struct HerdrCoreEvent: HerdrCoreSequenced, Equatable {
+    enum Change: Equatable, Sendable {
+        /// A new terminal's whole record.
+        case created(HerdrCoreTerminal)
+        /// A kept terminal's whole record once its new shell started.
+        case restarted(HerdrCoreTerminal)
+        case removed
+        /// Its program ended for good.
+        case finished(End)
+        /// A kept terminal's program was lost; the terminal stays live until it is `restarted`.
+        case lost(End)
+        /// Nil when the status was cleared.
+        case status(HerdrCoreTerminal.Status?)
+        case turn(UInt64)
+        case title(String)
+        /// Every label it has now, with its whole record when it newly matches the subscription's filter.
+        case labels([String: String], record: HerdrCoreTerminal?)
+        case size(columns: UInt16, rows: UInt16)
+        /// Nil once nothing runs in it.
+        case foreground(HerdrCoreTerminal.Foreground?)
+        /// A document changed, on this core or a machine it added. The event carries no value.
+        case document
+        /// `keep`, whose field Remux doesn't hold, whatever a newer core adds, and a change whose data doesn't fit.
+        case other
+    }
+
+    /// How a terminal's program ended, or why a kept one has none.
+    struct End: Decodable, Equatable, Sendable {
+        let reason: String?
+        let exitCode: Int32?
+        let signal: Int32?
+
+        init(reason: String?, exitCode: Int32? = nil, signal: Int32? = nil) {
+            self.reason = reason
+            self.exitCode = exitCode
+            self.signal = signal
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case reason, signal
+            case exitCode = "exit_code"
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            reason = container.loose(.reason)
+            exitCode = container.loose(.exitCode)
+            signal = container.loose(.signal)
+        }
+    }
+
+    let seq: UInt64
+    /// The terminal's address; nil on a document's event.
+    let terminal: String?
+    let change: Change
+
+    init(seq: UInt64, terminal: String?, change: Change) {
+        self.seq = seq
+        self.terminal = terminal
+        self.change = change
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case seq, type, terminal, data
+    }
+
+    private enum DataKeys: String, CodingKey {
+        case status, turn, title, labels, record, cols, rows
+    }
+
+    /// Only what a type's change reads is decoded, and data that doesn't fit its type, as another core version may
+    /// write it for a machine core added, makes the change `.other`, so the line, and the connection with it, go on.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        seq = try container.decode(UInt64.self, forKey: .seq)
+        terminal = try container.decodeIfPresent(String.self, forKey: .terminal)
+        let type = try container.decodeIfPresent(String.self, forKey: .type)
+        change = (try? Self.change(type, in: container)) ?? .other
+    }
+
+    private static func change(_ type: String?, in container: KeyedDecodingContainer<CodingKeys>) throws -> Change {
+        func data() throws -> KeyedDecodingContainer<DataKeys> {
+            try container.nestedContainer(keyedBy: DataKeys.self, forKey: .data)
+        }
+        switch type {
+        case "created": return .created(try container.decode(HerdrCoreTerminal.self, forKey: .data))
+        case "restarted": return .restarted(try container.decode(HerdrCoreTerminal.self, forKey: .data))
+        case "removed": return .removed
+        // The state changes whatever the data holds, as the desktop sets it (app `hc.rs` `apply`).
+        case "finished": return .finished(container.loose(.data) ?? End(reason: nil))
+        case "lost": return .lost(container.loose(.data) ?? End(reason: nil))
+        case "status": return .status(try data().decodeIfPresent(HerdrCoreTerminal.Status.self, forKey: .status))
+        case "turn": return .turn(try data().decode(UInt64.self, forKey: .turn))
+        case "title": return .title(try data().decode(String.self, forKey: .title))
+        case "labels":
+            let data = try data()
+            return .labels(
+                try data.decode([String: String].self, forKey: .labels),
+                record: try data.decodeIfPresent(HerdrCoreTerminal.self, forKey: .record)
+            )
+        case "size":
+            let data = try data()
+            return .size(columns: try data.decode(UInt16.self, forKey: .cols), rows: try data.decode(UInt16.self, forKey: .rows))
+        case "foreground": return .foreground(try container.decodeIfPresent(HerdrCoreTerminal.Foreground.self, forKey: .data))
+        case "doc": return .document
+        default: return .other
+        }
+    }
+}
+
+typealias HerdrCoreTerminalNotification = HerdrCoreNotification<HerdrCoreTerminalSnapshot, HerdrCoreEvent>
+
+/// A subscription's terminals: its snapshot, kept current by each notification as Herdr's desktop keeps its own
+/// (app `hc.rs` `EventLines::push`, `apply`). Stale events never reach it: `HerdrCoreEventReader` drops them.
+struct HerdrCoreTerminals: Equatable, Sendable {
+    /// Every terminal the subscription describes, finished ones included, in core's order.
+    private(set) var all: [HerdrCoreTerminal]
+
+    init(_ snapshot: HerdrCoreTerminalSnapshot) {
+        all = snapshot.terminals
+    }
+
+    /// The terminals whose state is `live`, as the desktop lists them (`EventLines::live`).
+    var live: [HerdrCoreTerminal] { all.filter(\.isLive) }
+
+    subscript(address: String) -> HerdrCoreTerminal? {
+        all.first { $0.address == address }
+    }
+
+    /// Applies a notification; whether the terminals changed.
+    mutating func apply(_ notification: HerdrCoreTerminalNotification) -> Bool {
+        switch notification {
+        case .missed(let snapshot):
+            all = snapshot.terminals
+            return true
+        case .event(let event):
+            return apply(event)
+        }
+    }
+
+    private mutating func apply(_ event: HerdrCoreEvent) -> Bool {
+        let index = event.terminal.flatMap { address in all.firstIndex { $0.address == address } }
+        // A whole record takes the place of the one held at the event's address, or joins the end.
+        switch event.change {
+        case .created(let record), .restarted(let record), .labels(_, record: let record?):
+            if let index {
+                all[index] = record
+            } else {
+                all.append(record)
+            }
+            return true
+        default:
+            break
+        }
+        guard let index else { return false }
+        switch event.change {
+        case .removed:
+            all.remove(at: index)
+        case .finished(let end):
+            all[index].end(end, state: "finished")
+        case .lost(let end):
+            all[index].end(end, state: "live")
+        case .status(let status):
+            all[index].status = status
+        case .turn(let turn):
+            all[index].turn = turn
+        case .title(let title):
+            all[index].title = title
+        case .labels(let labels, _):
+            all[index].labels = labels
+        case .size(let columns, let rows):
+            all[index].columns = columns
+            all[index].rows = rows
+        case .foreground(let foreground):
+            all[index].foreground = foreground
+        case .created, .restarted, .document, .other:
+            return false
+        }
+        return true
+    }
+}
+
+private extension HerdrCoreTerminal {
+    mutating func end(_ end: HerdrCoreEvent.End, state: String) {
+        reason = end.reason
+        exitCode = end.exitCode
+        signal = end.signal
+        self.state = state
+        foreground = nil
+    }
+}
+
+private extension KeyedDecodingContainer {
+    /// What `key` holds; nil when it is absent, null, or of another type.
+    func loose<T: Decodable>(_ key: Key) -> T? {
+        try? decodeIfPresent(T.self, forKey: key)
+    }
+}
