@@ -301,35 +301,25 @@ final class HerdrCoreConnectionTests: XCTestCase {
 
     // MARK: - Event order
 
-    func testStaleEventsAreDroppedMissedReplacesTheSnapshotAndAGapEndsTheConnection() async throws {
+    /// A jump in the numbers, or a heartbeat ahead of the last event, ends nothing, as in Herdr's desktop
+    /// (`hc.rs` `EventLines::push`).
+    func testStaleEventsAreDroppedMissedReplacesTheSnapshotAndNewerEventsApply() async throws {
         let ends = EndRecorder()
         let (transport, connection) = try await opened(onEnd: ends.record)
         let subscription = try await subscribed(transport, connection, id: 1, seq: 5)
-        let waiting = try await connection.call("terminal.list", HerdrCoreNoParams(), returning: CoreTestNamed.self)
         let lines = CoreTest.event(5) + CoreTest.event(6) + CoreTest.missed(9, terminals: ["t2"]) + CoreTest.event(9)
-            + CoreTest.event(10) + CoreTest.event(12)
+            + CoreTest.event(10) + CoreTest.heartbeat(14) + CoreTest.event(12) + CoreTest.event(11)
         await transport.serve(Self.frame(3, lines))
-        let gap = HerdrCoreConnectionError.wire(.eventGap(after: 10, at: 12))
+        await transport.finishServing()
         let (notifications, end) = try await Self.drain(subscription.notifications)
         XCTAssertEqual(notifications, [
             .event(CoreTestEvent(seq: 6, type: "status", terminal: "t1")),
             .missed(CoreTestSnapshot(seq: 9, terminals: [.init(address: "t2")])),
             .event(CoreTestEvent(seq: 10, type: "status", terminal: "t1")),
+            .event(CoreTestEvent(seq: 12, type: "status", terminal: "t1")),
         ])
-        XCTAssertEqual(end, gap)
-        await Self.assertThrows(gap) { _ = try await waiting.value }
-        let closed = await transport.closed()
-        XCTAssertTrue(closed)
-        XCTAssertEqual(ends.reasons, [gap])
-    }
-
-    func testAHeartbeatAheadOfTheLastEventEndsTheConnection() async throws {
-        let (transport, connection) = try await opened()
-        let subscription = try await subscribed(transport, connection, id: 1, seq: 5)
-        await transport.serve(Self.frame(3, CoreTest.heartbeat(5) + CoreTest.event(6) + CoreTest.heartbeat(6) + CoreTest.heartbeat(8)))
-        let (notifications, end) = try await Self.drain(subscription.notifications)
-        XCTAssertEqual(notifications.map(\.seq), [6])
-        XCTAssertEqual(end, .wire(.eventGap(after: 6, at: 8)))
+        XCTAssertEqual(end, .closed)
+        XCTAssertEqual(ends.reasons, [.closed], "only the stream's end ended it")
     }
 
     // MARK: - Cancellation
@@ -542,9 +532,10 @@ final class HerdrCoreConnectionTests: XCTestCase {
 
     // MARK: - Credit
 
-    /// The event channel is credited by itself in batches, the start of a line longer than the window included,
-    /// so the line can finish. An attach stream is credited only as its reader says.
-    func testCreditGoesInBatchesItselfOnTheEventChannelAndAsItsReaderSaysOnAnAttach() async throws {
+    /// The event channel gets Herdr's desktop's head start as it opens, then credit as its reader takes each
+    /// notification (`hc.rs` `subscribe`, `window.rs`). A frame that completes none, here the start of a long line,
+    /// is credited at once, so the line can finish. An attach stream is credited only as its reader says.
+    func testEventsAreCreditedAHeadStartThenAsTakenAndAnAttachAsItsReaderSays() async throws {
         let (transport, connection) = try await opened()
         let subscription = try await subscribed(transport, connection, id: 1, seq: 0)
         let attaching = try await connection.attach(CoreTestAttachParams(terminal: "t1", cols: 60, rows: 12), returning: CoreTestAttachReply.self)
@@ -553,25 +544,25 @@ final class HerdrCoreConnectionTests: XCTestCase {
         let attachment = try await attaching.value
 
         let long = Array(#"{"jsonrpc":"2.0","method":"event","params":{"data":{"title":""#.utf8)
-            + [UInt8](repeating: UInt8(ascii: "a"), count: HerdrCoreWire.window + 40_000)
+            + [UInt8](repeating: UInt8(ascii: "a"), count: 150_000)
             + Array(#""},"seq":1,"terminal":"t1","type":"title"}}"#.utf8) + [0x0A]
-        let chunk = 16 * 1024
-        let frames = stride(from: 0, to: long.count, by: chunk).map { Array(long[$0..<min($0 + chunk, long.count)]) }
-        // Core stops at its window until credited; what was credited before then lets the line go on.
-        let windowFrames = HerdrCoreWire.window / chunk
-        for frame in frames[..<windowFrames] {
-            await transport.serve(Self.frame(3, frame))
-        }
-        try await Self.waitForWritten(transport) { $0.filter { $0.kind == .credit }.count == windowFrames * chunk / HerdrCoreWire.creditBatch }
-        for frame in frames[windowFrames...] {
-            await transport.serve(Self.frame(3, frame))
-        }
-        await transport.serve(Self.frame(3, CoreTest.heartbeat(1) + CoreTest.heartbeat(1)))
+        let start = Array(long[..<70_000])
+        let rest = Array(long[70_000...])
+        await transport.serve(Self.frame(3, start))
+        await transport.serve(Self.frame(3, rest))
         await transport.serve(Self.frame(4, [UInt8](repeating: 0x41, count: 90_000)))
         let sync = try await connection.call("terminal.get", CoreTestNamed(name: "t1"), returning: CoreTestNamed.self)
         await transport.serve(Self.reply(3, #"{"name":"t1"}"#))
         _ = try await sync.value
+        connection.send(.focus(9, focused: true))
+        let untaken = try await Self.waitForWritten(transport) { $0.last == .focus(9, focused: true) }
+        XCTAssertEqual(untaken.filter { $0.kind == .credit }, [
+            .credit(3, count: UInt32(HerdrCoreWire.eventsHeadStart)), .credit(3, count: 70_000),
+        ], "the line's end waits for its reader")
 
+        var notifications = subscription.notifications.makeAsyncIterator()
+        let first = try await notifications.next()
+        XCTAssertEqual(first?.seq, 1)
         connection.credit(4, bytes: 10_000)
         connection.credit(4, bytes: 60_000)
         connection.credit(4, bytes: 5)
@@ -580,17 +571,12 @@ final class HerdrCoreConnectionTests: XCTestCase {
         await connection.closeChannel(4)
         connection.credit(4, bytes: 70_000)
         connection.flushCredit(4)
-        connection.send(.focus(9, focused: true))
-        let written = try await Self.waitForWritten(transport) { $0.last == .focus(9, focused: true) }
-
-        let batch = UInt32(HerdrCoreWire.creditBatch)
+        connection.send(.focus(8, focused: true))
+        let written = try await Self.waitForWritten(transport) { $0.last == .focus(8, focused: true) }
         XCTAssertEqual(written.filter { $0.kind == .credit }, [
-            .credit(3, count: batch), .credit(3, count: batch), .credit(3, count: batch), .credit(3, count: batch),
-            .credit(4, count: 70_000), .credit(4, count: 5),
+            .credit(3, count: UInt32(HerdrCoreWire.eventsHeadStart)), .credit(3, count: 70_000),
+            .credit(3, count: UInt32(rest.count)), .credit(4, count: 70_000), .credit(4, count: 5),
         ])
-        await transport.finishServing()
-        let (notifications, _) = try await Self.drain(subscription.notifications)
-        XCTAssertEqual(notifications.map(\.seq), [1])
         withExtendedLifetime(attachment) {}
     }
 
@@ -880,12 +866,12 @@ final class HerdrCoreConnectionTests: XCTestCase {
     private struct TimedOut: Error {}
 
     /// Everything a stream yields and how it ended (nil when it finished), within five seconds.
-    private static func drain<Element: Sendable>(
-        _ stream: AsyncThrowingStream<Element, Error>
-    ) async throws -> ([Element], HerdrCoreConnectionError?) {
-        try await withThrowingTaskGroup(of: ([Element], HerdrCoreConnectionError?).self) { group in
+    private static func drain<Stream: AsyncSequence & Sendable>(
+        _ stream: Stream
+    ) async throws -> ([Stream.Element], HerdrCoreConnectionError?) where Stream.Element: Sendable {
+        try await withThrowingTaskGroup(of: ([Stream.Element], HerdrCoreConnectionError?).self) { group in
             group.addTask {
-                var elements: [Element] = []
+                var elements: [Stream.Element] = []
                 do {
                     for try await element in stream {
                         elements.append(element)

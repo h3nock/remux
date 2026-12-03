@@ -219,32 +219,24 @@ final class HerdrCoreWireTests: XCTestCase {
 
     // MARK: - Events
 
+    /// As Herdr's desktop reads them (`hc.rs` `EventLines::push`): older events are dropped, any newer one applies,
+    /// `missed` replaces the snapshot, and heartbeats and unknown methods change nothing.
     func testEventsAfterTheSnapshotArriveOnceAndInOrder() throws {
         var reader = HerdrCoreEventReader<CoreTestSnapshot, CoreTestEvent>(after: CoreTestSnapshot(seq: 5, terminals: []))
         let lines = [
             CoreTest.event(5), CoreTest.event(4), CoreTest.event(6), CoreTest.heartbeat(6),
             CoreTest.missed(9, terminals: ["t2"]), CoreTest.event(8), CoreTest.event(9), CoreTest.event(10),
             #"{"jsonrpc":"2.0","method":"news","params":{}}"# + "\n",
+            CoreTest.heartbeat(14), CoreTest.event(12), CoreTest.event(11), CoreTest.event(13),
         ]
         XCTAssertEqual(try reader.notifications(in: Array(lines.joined().utf8), using: decoder), [
             .event(CoreTestEvent(seq: 6, type: "status", terminal: "t1")),
             .missed(CoreTestSnapshot(seq: 9, terminals: [.init(address: "t2")])),
             .event(CoreTestEvent(seq: 10, type: "status", terminal: "t1")),
+            .event(CoreTestEvent(seq: 12, type: "status", terminal: "t1")),
+            .event(CoreTestEvent(seq: 13, type: "status", terminal: "t1")),
         ])
-        XCTAssertEqual(reader.seq, 10)
-
-        var skipped = reader
-        var beforeTheGap: [HerdrCoreNotification<CoreTestSnapshot, CoreTestEvent>] = []
-        XCTAssertThrowsError(try skipped.take(Array((CoreTest.event(11) + CoreTest.event(13)).utf8), using: decoder) {
-            beforeTheGap.append($0)
-        }) {
-            XCTAssertEqual($0 as? HerdrCoreWireError, .eventGap(after: 11, at: 13))
-        }
-        XCTAssertEqual(beforeTheGap, [.event(CoreTestEvent(seq: 11, type: "status", terminal: "t1"))], "what came before the gap")
-        var ahead = reader
-        XCTAssertThrowsError(try ahead.notifications(in: Array(CoreTest.heartbeat(11).utf8), using: decoder)) {
-            XCTAssertEqual($0 as? HerdrCoreWireError, .eventGap(after: 10, at: 11))
-        }
+        XCTAssertEqual(reader.seq, 13)
     }
 
     /// Core sends `missed` without a new number when a linked machine's documents are lost (`events.rs`

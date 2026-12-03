@@ -91,7 +91,33 @@ struct HerdrCoreSubscription<Snapshot: HerdrCoreSequenced, Event: HerdrCoreSeque
     let channel: UInt32
     let snapshot: Snapshot
     /// The changes after `snapshot`, in order; throws what ended the connection.
-    let notifications: AsyncThrowingStream<HerdrCoreNotification<Snapshot, Event>, Error>
+    let notifications: HerdrCoreNotifications<Snapshot, Event>
+}
+
+/// A subscription's notifications, each credited to core as its reader takes it, as Herdr's desktop credits events
+/// as its loop reads them (`window.rs`). A reader that falls behind holds core back rather than a queue here; core
+/// then drops what it holds for one `missed` (`events.rs` `deliver_event`).
+struct HerdrCoreNotifications<Snapshot: HerdrCoreSequenced, Event: HerdrCoreSequenced>: AsyncSequence, Sendable {
+    typealias Element = HerdrCoreNotification<Snapshot, Event>
+
+    /// Each notification, with the bytes taking it credits.
+    fileprivate let base: AsyncThrowingStream<(Element, Int), Error>
+    fileprivate let credit: @Sendable (Int) -> Void
+
+    struct AsyncIterator: AsyncIteratorProtocol {
+        fileprivate var base: AsyncThrowingStream<(Element, Int), Error>.AsyncIterator
+        fileprivate let credit: @Sendable (Int) -> Void
+
+        mutating func next() async throws -> Element? {
+            guard let (notification, bytes) = try await base.next() else { return nil }
+            if bytes > 0 { credit(bytes) }
+            return notification
+        }
+    }
+
+    func makeAsyncIterator() -> AsyncIterator {
+        AsyncIterator(base: base.makeAsyncIterator(), credit: credit)
+    }
 }
 
 /// One framed connection to a core over one bridge: the hello, calls on channel 0, and the channels they
@@ -307,7 +333,8 @@ actor HerdrCoreConnection {
 
     /// Subscribes to every change, unfiltered, so each event reaches it in order (`HerdrCoreEventReader`). The
     /// channel opens unpaused, so events can come before the answer (`api.rs` `events_subscribe`); they are held
-    /// and follow the snapshot. Its channel is credited as it arrives.
+    /// and follow the snapshot. Its channel is credited `HerdrCoreWire.eventsHeadStart` as it opens, then as its
+    /// reader takes each notification (`HerdrCoreNotifications`).
     func subscribe<Snapshot: HerdrCoreSequenced, Event: HerdrCoreSequenced>(
         snapshot: Snapshot.Type,
         event: Event.Type,
@@ -316,13 +343,15 @@ actor HerdrCoreConnection {
         let decode = Self.opening(HerdrCoreSubscribed<Snapshot>.self)
         return try request("events.subscribe", HerdrCoreNoParams(), timeout: timeout, decode: decode, open: { [weak self] value in
             let subscribed = value as! HerdrCoreSubscribed<Snapshot>
-            let (notifications, continuation) = AsyncThrowingStream<HerdrCoreNotification<Snapshot, Event>, Error>
+            let channel = subscribed.channel
+            let (base, continuation) = AsyncThrowingStream<(HerdrCoreNotification<Snapshot, Event>, Int), Error>
                 .makeStream()
-            self?.closeWhenAbandoned(continuation, channel: subscribed.channel)
+            self?.closeWhenAbandoned(continuation, channel: channel)
+            let notifications = HerdrCoreNotifications(base: base, credit: { [weak self] in self?.credit(channel, bytes: $0) })
             return Opened(
-                channel: subscribed.channel,
+                channel: channel,
                 receiver: .events(EventChannel(reader: HerdrCoreEventReader(after: subscribed.snapshot), continuation: continuation)),
-                result: HerdrCoreSubscription(channel: subscribed.channel, snapshot: subscribed.snapshot, notifications: notifications)
+                result: HerdrCoreSubscription(channel: channel, snapshot: subscribed.snapshot, notifications: notifications)
             )
         })
     }
@@ -547,8 +576,8 @@ actor HerdrCoreConnection {
         }
         switch (receiver, frame.kind) {
         case (.events(let events), .data):
-            try events.receive(frame.payload, using: decoder)
-            credit(frame.channel, bytes: frame.payload.count)
+            let unread = try events.receive(frame.payload, using: decoder)
+            credit(frame.channel, bytes: unread)
         case (.stream(let stream), .data):
             stream.yield(.data(frame.payload))
         case (.stream(let stream), .resize) where frame.payload.count == 4:
@@ -598,6 +627,7 @@ actor HerdrCoreConnection {
             receivers[opened.channel] = opened.receiver
             outbox.withLock { $0.owed[opened.channel] = 0 }
             if call.complete(.success(opened.result)) {
+                if opened.receiver.isEvents { credit(opened.channel, bytes: HerdrCoreWire.eventsHeadStart) }
                 for frame in early.removeValue(forKey: opened.channel) ?? [] {
                     try receive(frame)
                 }
@@ -763,25 +793,33 @@ actor HerdrCoreConnection {
 
 /// An events channel's reader and its subscriber, as the connection holds them whatever their types.
 private protocol EventReceiver: AnyObject {
-    /// Delivers what `payload` completes.
-    func receive(_ payload: [UInt8], using decoder: JSONDecoder) throws
+    /// Delivers what `payload` completes. Returns the bytes no notification carries to its reader, which are
+    /// credited now.
+    func receive(_ payload: [UInt8], using decoder: JSONDecoder) throws -> Int
     func finish(throwing error: Error?)
 }
 
 private final class EventChannel<Snapshot: HerdrCoreSequenced, Event: HerdrCoreSequenced>: EventReceiver {
     private var reader: HerdrCoreEventReader<Snapshot, Event>
-    private let continuation: AsyncThrowingStream<HerdrCoreNotification<Snapshot, Event>, Error>.Continuation
+    private let continuation: AsyncThrowingStream<(HerdrCoreNotification<Snapshot, Event>, Int), Error>.Continuation
 
     init(
         reader: HerdrCoreEventReader<Snapshot, Event>,
-        continuation: AsyncThrowingStream<HerdrCoreNotification<Snapshot, Event>, Error>.Continuation
+        continuation: AsyncThrowingStream<(HerdrCoreNotification<Snapshot, Event>, Int), Error>.Continuation
     ) {
         self.reader = reader
         self.continuation = continuation
     }
 
-    func receive(_ payload: [UInt8], using decoder: JSONDecoder) throws {
-        try reader.take(payload, using: decoder) { continuation.yield($0) }
+    /// The frame's bytes ride its first notification. A frame that completes none, the start of a long line or
+    /// heartbeats, is credited at once, so a line longer than the window can finish.
+    func receive(_ payload: [UInt8], using decoder: JSONDecoder) throws -> Int {
+        var unread = payload.count
+        try reader.take(payload, using: decoder) { notification in
+            continuation.yield((notification, unread))
+            unread = 0
+        }
+        return unread
     }
 
     func finish(throwing error: Error?) {

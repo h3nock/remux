@@ -18,6 +18,9 @@ enum HerdrCoreWire {
     /// A channel is credited once this much of it is consumed: core keeps at least three quarters of its window,
     /// and a quiet subscription's heartbeats don't each cost an upload.
     static let creditBatch = 64 * 1024
+    /// Credit an events channel gets as it opens, on top of core's window, as Herdr's desktop gives its
+    /// subscription (`hc.rs` `subscribe`).
+    static let eventsHeadStart = 1 << 20
     static let generation: UInt32 = 1
     /// The hello's id; calls count up from 1.
     static let helloID: UInt64 = 0
@@ -31,8 +34,6 @@ enum HerdrCoreWireError: Error, Equatable, LocalizedError {
     /// The stream ended inside a line or a frame.
     case truncated
     case invalidMessage(String)
-    /// The subscription's events skipped from `after` to `at`.
-    case eventGap(after: UInt64, at: UInt64)
 
     var errorDescription: String? {
         switch self {
@@ -44,8 +45,6 @@ enum HerdrCoreWireError: Error, Equatable, LocalizedError {
             "The connection to Herdr core ended in the middle of a message."
         case .invalidMessage(let what):
             "Herdr core sent a message Remux couldn't read (\(what))."
-        case .eventGap:
-            "Herdr core's updates arrived with one missing."
         }
     }
 }
@@ -368,13 +367,12 @@ enum HerdrCoreNotification<Snapshot: HerdrCoreSequenced, Event: HerdrCoreSequenc
 
 extension HerdrCoreNotification: Equatable where Snapshot: Equatable, Event: Equatable {}
 
-/// An unfiltered subscription's events channel: lines out of DATA frames that core cuts by size and credit,
-/// wherever a line falls (`wire.rs` `Outbox::next_frame`), each event once and in order.
+/// A subscription's events channel: lines out of DATA frames that core cuts by size and credit, wherever a line
+/// falls (`wire.rs` `Outbox::next_frame`), each event once and in order.
 ///
-/// Core numbers every event before it filters (`events.rs` `deliver_event`), and an unfiltered subscriber hears
-/// every one, so the numbers rise by one (`schema/README.md`, Events). A heartbeat carries the newest number and is
-/// queued behind every event before it (`server.rs` `heartbeat`). An event at or below the newest one held is
-/// already in the snapshot; a gap means one was lost, which core reports with `missed` instead.
+/// As Herdr's desktop reads it (`hc.rs` `EventLines::push`): an event numbered at or below the newest one held is
+/// already in the snapshot, any newer one applies, and `missed` replaces the snapshot. Core reports events it
+/// dropped with `missed` (`events.rs` `deliver_event`), and nothing else here needs the numbers.
 struct HerdrCoreEventReader<Snapshot: HerdrCoreSequenced, Event: HerdrCoreSequenced> {
     /// The newest event the subscriber has, counting the snapshot's.
     private(set) var seq: UInt64
@@ -411,14 +409,11 @@ struct HerdrCoreEventReader<Snapshot: HerdrCoreSequenced, Event: HerdrCoreSequen
             switch decoded {
             case .event(let event):
                 guard event.seq > seq else { continue }
-                guard event.seq == seq + 1 else { throw HerdrCoreWireError.eventGap(after: seq, at: event.seq) }
                 seq = event.seq
                 deliver(.event(event))
             case .missed(let snapshot):
                 seq = snapshot.seq
                 deliver(.missed(snapshot))
-            case .heartbeat(let newest):
-                guard newest <= seq else { throw HerdrCoreWireError.eventGap(after: seq, at: newest) }
             case .other:
                 break
             }
@@ -429,20 +424,16 @@ struct HerdrCoreEventReader<Snapshot: HerdrCoreSequenced, Event: HerdrCoreSequen
         guard lineLength <= HerdrCoreWire.maximumLine else { throw .lineTooLong(lineLength) }
     }
 
-    /// One line (`events.rs` `notification`, `heartbeat_line`).
+    /// One line (`events.rs` `notification`).
     private enum Line: Decodable {
         case event(Event)
         case missed(Snapshot)
-        case heartbeat(seq: UInt64)
-        /// A method this client doesn't know, as a newer core may send.
+        /// A heartbeat, which matters to the connection only as bytes heard, or a method this client doesn't
+        /// know, as a newer core may send.
         case other
 
         private enum CodingKeys: String, CodingKey {
             case method, params
-        }
-
-        private struct Heartbeat: Decodable {
-            let seq: UInt64
         }
 
         init(from decoder: Decoder) throws {
@@ -450,7 +441,6 @@ struct HerdrCoreEventReader<Snapshot: HerdrCoreSequenced, Event: HerdrCoreSequen
             switch try container.decode(String.self, forKey: .method) {
             case "event": self = .event(try container.decode(Event.self, forKey: .params))
             case "missed": self = .missed(try container.decode(Snapshot.self, forKey: .params))
-            case "heartbeat": self = .heartbeat(seq: try container.decode(Heartbeat.self, forKey: .params).seq)
             default: self = .other
             }
         }
