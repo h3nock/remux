@@ -272,32 +272,37 @@ final class HerdrCoreLinkLiveTests: XCTestCase {
                 if case .failed(let reason) = link.state { throw reason }
                 try await Task.sleep(for: .milliseconds(1))
             }
-            let at = try XCTUnwrap(layoutAt, "no layout")
-            let before = timeline.events.filter { $0.at <= at }
+            let shown = try XCTUnwrap(layoutAt, "no layout")
+            // Cut at the read that brought the document: what the layout waited for, and nothing sent after it.
+            let brought = try XCTUnwrap(timeline.events.last { !$0.write && $0.at <= shown })
+            let before = timeline.events.filter { $0.at <= brought.at }
             let firstWrite = try XCTUnwrap(before.first { $0.write })
             let writes = before.filter(\.write)
             let reads = before.filter { !$0.write }
             samples.append([
                 "run": run,
-                "first_write_to_layout_ms": (at - firstWrite.at).milliseconds,
-                "first_write_to_first_read_ms": ((reads.first?.at ?? at) - firstWrite.at).milliseconds,
+                "first_write_to_layout_read_ms": (brought.at - firstWrite.at).milliseconds,
+                "first_write_to_layout_shown_ms": (shown - firstWrite.at).milliseconds,
+                "first_write_to_first_read_ms": (reads[0].at - firstWrite.at).milliseconds,
                 "open_to_first_write_ms": firstWrite.at.milliseconds,
                 "writes": writes.count,
                 "write_bytes": writes.reduce(0) { $0 + $1.bytes },
                 "reads": reads.count,
                 "read_bytes": reads.reduce(0) { $0 + $1.bytes },
-                "write_turns": Self.turns(before),
+                "calls": writes.reduce(0) { $0 + $1.calls },
+                "call_writes": writes.filter { $0.calls > 0 }.count,
                 "first_write_bytes": firstWrite.bytes,
+                "first_write_calls": firstWrite.calls,
                 "layout_version": link.live?.document?.version ?? 0,
             ])
             await close(link)
         }
-        let times = samples.compactMap { $0["first_write_to_layout_ms"] as? Double }.sorted()
+        let times = samples.compactMap { $0["first_write_to_layout_read_ms"] as? Double }.sorted()
         evidence([
             "case": "first layout",
             "reads_early": readsEarly,
             "runs": samples,
-            "median_first_write_to_layout_ms": times[times.count / 2],
+            "median_first_write_to_layout_read_ms": times[times.count / 2],
         ])
     }
 
@@ -458,22 +463,6 @@ final class HerdrCoreLinkLiveTests: XCTestCase {
         default: value
         }
     }
-
-    /// The writes that each waited on something read since the write before, from the first write: a link's round
-    /// trips to what `events` reach.
-    private static func turns(_ events: [Timeline.Event]) -> Int {
-        var turns = 0
-        var readSince = true
-        for event in events {
-            if event.write {
-                if readSince { turns += 1 }
-                readSince = false
-            } else {
-                readSince = true
-            }
-        }
-        return turns
-    }
 }
 
 private extension Duration {
@@ -489,6 +478,8 @@ private final class Timeline: Sendable {
         let at: Duration
         let write: Bool
         let bytes: Int
+        /// The calls a write carries, the hello included.
+        let calls: Int
     }
 
     private struct Recorded {
@@ -496,6 +487,9 @@ private final class Timeline: Sendable {
         var opened = 0
         var events: [Event] = []
         var firstWrite: [UInt8]?
+        /// What the newest bridge was written, as core reads it.
+        var written = HerdrCoreFrameSplitter()
+        var helloWritten = false
     }
 
     private let recorded = Mutex(Recorded())
@@ -515,14 +509,27 @@ private final class Timeline: Sendable {
         recorded.withLock {
             if $0.start == nil { $0.start = .now }
             $0.opened += 1
+            $0.written = HerdrCoreFrameSplitter()
+            $0.helloWritten = false
         }
     }
 
     func record(write: Bool, _ bytes: [UInt8]) {
         recorded.withLock {
             let at = $0.start.map { .now - $0 } ?? .zero
-            $0.events.append(Event(at: at, write: write, bytes: bytes.count))
-            if write, $0.firstWrite == nil { $0.firstWrite = bytes }
+            var calls = 0
+            if write {
+                if $0.firstWrite == nil { $0.firstWrite = bytes }
+                $0.written.append(bytes)
+                if !$0.helloWritten, (try? $0.written.nextLine()) != nil {
+                    $0.helloWritten = true
+                    calls += 1
+                }
+                while $0.helloWritten, let frame = try? $0.written.nextFrame() {
+                    if frame.channel == 0, frame.kind == .data { calls += 1 }
+                }
+            }
+            $0.events.append(Event(at: at, write: write, bytes: bytes.count, calls: calls))
         }
     }
 }
