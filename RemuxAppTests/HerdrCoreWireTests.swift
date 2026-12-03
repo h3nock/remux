@@ -42,10 +42,8 @@ final class HerdrCoreWireTests: XCTestCase {
         let helloReply = try decode(server.lines[0], [recorded.id: { try $0.decode(HerdrCoreHello.self, forKey: .result) }])
         XCTAssertEqual(helloReply.id, recorded.id)
         let hello = try XCTUnwrap(try Self.result(helloReply) as? HerdrCoreHello)
-        XCTAssertEqual(hello.generation, recorded.generation)
         XCTAssertEqual(hello.version, recorded.version)
         XCTAssertEqual(hello.core, HerdrCoreHello.Core(id: recorded.core_id, name: recorded.core_name))
-        XCTAssertEqual(hello.framed, recorded.framed)
         XCTAssertEqual(hello.features, Set(recorded.features))
         XCTAssertEqual(hello.methods, Set(recorded.methods))
         XCTAssertEqual(hello.keepsRunningAfterLogout, recorded.keeps_running_after_logout)
@@ -135,38 +133,18 @@ final class HerdrCoreWireTests: XCTestCase {
         XCTAssertNil(try atMaximum.nextFrame(), "waits for the payload")
     }
 
+    /// A first line too long is refused while it waits for its newline, and when the newline comes in the same read.
     func testRefusesALineLongerThanCoreWrites() throws {
         let tooLong = HerdrCoreWire.maximumLine + 1
-        var splitter = HerdrCoreFrameSplitter()
-        splitter.append([UInt8](repeating: 0x20, count: HerdrCoreWire.maximumLine))
-        XCTAssertNil(try splitter.nextLine())
-        splitter.append([0x20])
-        XCTAssertThrowsError(try splitter.nextLine()) { XCTAssertEqual($0 as? HerdrCoreWireError, .lineTooLong(tooLong)) }
+        var waiting = HerdrCoreFrameSplitter()
+        waiting.append([UInt8](repeating: 0x20, count: HerdrCoreWire.maximumLine))
+        XCTAssertNil(try waiting.nextLine())
+        waiting.append([0x20])
+        XCTAssertThrowsError(try waiting.nextLine()) { XCTAssertEqual($0 as? HerdrCoreWireError, .lineTooLong(tooLong)) }
 
-        var reader = HerdrCoreEventReader<CoreTestSnapshot, CoreTestEvent>(after: CoreTestSnapshot(seq: 0, terminals: []))
-        XCTAssertEqual(try reader.notifications(in: [UInt8](repeating: 0x20, count: HerdrCoreWire.maximumLine), using: decoder), [])
-        XCTAssertThrowsError(try reader.notifications(in: [0x20], using: decoder)) {
-            XCTAssertEqual($0 as? HerdrCoreWireError, .lineTooLong(tooLong))
-        }
-    }
-
-    /// A line too long is refused when its newline comes in the same read, not only while it waits for one.
-    func testRefusesALineLongerThanCoreWritesThatEndsInTheSameRead() throws {
-        let tooLong = HerdrCoreWire.maximumLine + 1
-        let line = [UInt8](repeating: 0x20, count: tooLong) + [0x0A]
-        var splitter = HerdrCoreFrameSplitter()
-        splitter.append(line)
-        XCTAssertThrowsError(try splitter.nextLine()) { XCTAssertEqual($0 as? HerdrCoreWireError, .lineTooLong(tooLong)) }
-
-        var reader = HerdrCoreEventReader<CoreTestSnapshot, CoreTestEvent>(after: CoreTestSnapshot(seq: 0, terminals: []))
-        XCTAssertThrowsError(try reader.notifications(in: line, using: decoder)) {
-            XCTAssertEqual($0 as? HerdrCoreWireError, .lineTooLong(tooLong))
-        }
-        var continued = HerdrCoreEventReader<CoreTestSnapshot, CoreTestEvent>(after: CoreTestSnapshot(seq: 0, terminals: []))
-        XCTAssertEqual(try continued.notifications(in: Array(line[..<10]), using: decoder), [])
-        XCTAssertThrowsError(try continued.notifications(in: Array(line[10...]), using: decoder), "the start of the line came earlier") {
-            XCTAssertEqual($0 as? HerdrCoreWireError, .lineTooLong(tooLong))
-        }
+        var ended = HerdrCoreFrameSplitter()
+        ended.append([UInt8](repeating: 0x20, count: tooLong) + [0x0A])
+        XCTAssertThrowsError(try ended.nextLine()) { XCTAssertEqual($0 as? HerdrCoreWireError, .lineTooLong(tooLong)) }
     }
 
     // MARK: - Replies
@@ -196,7 +174,7 @@ final class HerdrCoreWireTests: XCTestCase {
         XCTAssertThrowsError(try decode(Array(#"{"id":7}"#.utf8), decoders), "neither a result nor an error")
     }
 
-    func testTheHelloMustSpeakGenerationOneFramedWithWhatRemuxUses() throws {
+    func testTheHelloMustBeRecentEnoughAndOfferWhatRemuxUses() throws {
         let recording = try CoreRecording.load()
         let server = try CoreRecording.split(recording.server, inChunksOf: recording.server.count)
         let line = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(server.lines[0])) as? [String: Any])
@@ -208,9 +186,8 @@ final class HerdrCoreWireTests: XCTestCase {
         }
 
         XCTAssertNil(try incompatibility { _ in })
-        XCTAssertEqual(try incompatibility { $0["generation"] = 2 }, "it speaks protocol generation 2")
-        XCTAssertEqual(try incompatibility { $0["framed"] = false }, "it didn't switch to framed mode")
-        XCTAssertEqual(try incompatibility { $0["core"] = ["id": "", "name": "host"] }, "it gave no core id")
+        XCTAssertNil(try incompatibility { $0["version"] = "0.1.11" })
+        XCTAssertEqual(try incompatibility { $0["version"] = "0.1.10" }, "it's version 0.1.10, older than 0.1.11")
         XCTAssertEqual(try incompatibility {
             $0["features"] = ["framed", "attach"]
             $0["methods"] = (recorded["methods"] as? [String] ?? []).filter { $0 != "doc.get" }
@@ -220,7 +197,9 @@ final class HerdrCoreWireTests: XCTestCase {
     // MARK: - Events
 
     /// As Herdr's desktop reads them (`hc.rs` `EventLines::push`): older events are dropped, any newer one applies,
-    /// `missed` replaces the snapshot, and heartbeats and unknown methods change nothing.
+    /// `missed` replaces the snapshot, and heartbeats and unknown methods change nothing. A `missed` can repeat the
+    /// newest number: core sends one without a new number when a linked machine's documents are lost (`events.rs`
+    /// `documents_missed`).
     func testEventsAfterTheSnapshotArriveOnceAndInOrder() throws {
         var reader = HerdrCoreEventReader<CoreTestSnapshot, CoreTestEvent>(after: CoreTestSnapshot(seq: 5, terminals: []))
         let lines = [
@@ -228,6 +207,7 @@ final class HerdrCoreWireTests: XCTestCase {
             CoreTest.missed(9, terminals: ["t2"]), CoreTest.event(8), CoreTest.event(9), CoreTest.event(10),
             #"{"jsonrpc":"2.0","method":"news","params":{}}"# + "\n",
             CoreTest.heartbeat(14), CoreTest.event(12), CoreTest.event(11), CoreTest.event(13),
+            CoreTest.missed(13, terminals: ["t3"]),
         ]
         XCTAssertEqual(try reader.notifications(in: Array(lines.joined().utf8), using: decoder), [
             .event(CoreTestEvent(seq: 6, type: "status", terminal: "t1")),
@@ -235,20 +215,9 @@ final class HerdrCoreWireTests: XCTestCase {
             .event(CoreTestEvent(seq: 10, type: "status", terminal: "t1")),
             .event(CoreTestEvent(seq: 12, type: "status", terminal: "t1")),
             .event(CoreTestEvent(seq: 13, type: "status", terminal: "t1")),
+            .missed(CoreTestSnapshot(seq: 13, terminals: [.init(address: "t3")])),
         ])
         XCTAssertEqual(reader.seq, 13)
-    }
-
-    /// Core sends `missed` without a new number when a linked machine's documents are lost (`events.rs`
-    /// `documents_missed`), so it can repeat the newest event's.
-    func testAMissedAtTheNewestNumberIsDelivered() throws {
-        var reader = HerdrCoreEventReader<CoreTestSnapshot, CoreTestEvent>(after: CoreTestSnapshot(seq: 5, terminals: []))
-        let lines = CoreTest.event(6) + CoreTest.missed(6, terminals: ["t1"]) + CoreTest.event(7)
-        XCTAssertEqual(try reader.notifications(in: Array(lines.utf8), using: decoder), [
-            .event(CoreTestEvent(seq: 6, type: "status", terminal: "t1")),
-            .missed(CoreTestSnapshot(seq: 6, terminals: [.init(address: "t1")])),
-            .event(CoreTestEvent(seq: 7, type: "status", terminal: "t1")),
-        ])
     }
 
     func testAnEventLineSurvivesAnySplit() throws {
@@ -289,7 +258,7 @@ final class HerdrCoreWireTests: XCTestCase {
     }
 }
 
-// MARK: - Shared with HerdrCoreConnectionTests
+// MARK: - Shared with the other Herdr core tests
 
 extension HerdrCoreEventReader {
     mutating func notifications(in payload: [UInt8], using decoder: JSONDecoder) throws -> [HerdrCoreNotification<Snapshot, Event>] {
@@ -305,11 +274,9 @@ struct CoreRecording {
     struct Expected: Decodable {
         struct Hello: Decodable {
             let id: UInt64
-            let generation: UInt32
             let version: String
             let core_id: String
             let core_name: String
-            let framed: Bool
             let features: [String]
             let methods: [String]
             let keeps_running_after_logout: Bool?
@@ -428,8 +395,60 @@ struct CoreTestAttachParams: Encodable, Sendable {
     var history: Int?
 }
 
-/// Lines of an events channel, as core writes them (`events.rs` `notification`).
+/// What core sends, as core writes it, and what Remux wrote to a fake bridge.
 enum CoreTest {
+    /// The recorded hello reply, answering `id`, with its result edited.
+    static func hello(id: UInt64 = 0, editing edit: (inout [String: Any]) -> Void = { _ in }) throws -> [UInt8] {
+        let recording = try CoreRecording.load()
+        let line = Data(recording.server[..<(recording.expected.server.lines[0].length - 1)])
+        var reply = try XCTUnwrap(try JSONSerialization.jsonObject(with: line) as? [String: Any])
+        var result = try XCTUnwrap(reply["result"] as? [String: Any])
+        edit(&result)
+        reply["result"] = result
+        reply["id"] = id
+        return Array(try JSONSerialization.data(withJSONObject: reply)) + [0x0A]
+    }
+
+    static func reply(_ id: UInt64, _ result: String) -> [UInt8] {
+        frame(0, #"{"id":\#(id),"jsonrpc":"2.0","result":\#(result)}"#)
+    }
+
+    static func frame(_ channel: UInt32, _ text: String) -> [UInt8] {
+        frame(channel, Array(text.utf8))
+    }
+
+    static func frame(_ channel: UInt32, _ payload: [UInt8]) -> [UInt8] {
+        HerdrCoreFrame.data(channel, payload).bytes
+    }
+
+    /// Every frame written after the hello line.
+    static func writtenFrames(_ transport: FakeBridgeTransport) async throws -> [HerdrCoreFrame] {
+        var bytes: [UInt8] = []
+        for index in 0..<(await transport.writtenCount) {
+            bytes += try await transport.written(index)
+        }
+        guard !bytes.isEmpty else { return [] }
+        return try CoreRecording.split(bytes, inChunksOf: bytes.count).frames
+    }
+
+    /// The frames written, once they satisfy `done`, waiting up to two seconds.
+    @discardableResult
+    static func waitForWritten(
+        _ transport: FakeBridgeTransport,
+        until done: ([HerdrCoreFrame]) -> Bool
+    ) async throws -> [HerdrCoreFrame] {
+        for _ in 0..<200 {
+            let frames = try await writtenFrames(transport)
+            if done(frames) { return frames }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let frames = try await writtenFrames(transport)
+        XCTFail("not written: \(frames.map { "\($0.channel)/\($0.kind.rawValue)" })")
+        return frames
+    }
+
+    // Lines of an events channel (`events.rs` `notification`).
+
     static func event(_ seq: UInt64, type: String = "status", terminal: String = "t1") -> String {
         #"{"jsonrpc":"2.0","method":"event","params":{"data":{},"seq":\#(seq),"terminal":"\#(terminal)","type":"\#(type)"}}"# + "\n"
     }

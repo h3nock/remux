@@ -76,15 +76,10 @@ struct HerdrCoreStreamEnd: Decodable, Equatable, Sendable {
     }
 }
 
-/// One channel's stream. It finishes after `.closed`, and throws what ended the connection if that came first.
-struct HerdrCoreStream: Sendable {
-    let channel: UInt32
-    let events: AsyncThrowingStream<HerdrCoreStreamEvent, Error>
-}
-
 struct HerdrCoreAttachment<Reply: HerdrCoreChannelReply>: Sendable {
     let reply: Reply
-    let stream: HerdrCoreStream
+    /// The channel's stream. It finishes after `.closed`, and throws what ended the connection if that came first.
+    let events: AsyncThrowingStream<HerdrCoreStreamEvent, Error>
 }
 
 struct HerdrCoreSubscription<Snapshot: HerdrCoreSequenced, Event: HerdrCoreSequenced>: Sendable {
@@ -133,9 +128,8 @@ struct HerdrCoreNotifications<Snapshot: HerdrCoreSequenced, Event: HerdrCoreSequ
 /// stream finishes, `onEnd` hears why and its tasks stop.
 actor HerdrCoreConnection {
     struct Timing: Sendable {
-        /// How long core has to answer a call, counted from the call and again from whatever arrives meanwhile,
-        /// since a reply can wait behind a stream's bytes already on their way. The hello's running out ends the
-        /// connection; another call's fails that call alone, as in Herdr's desktop (`hc.rs` `call_timeout`).
+        /// How long core has to answer a call, counted from the call. The hello's running out ends the connection;
+        /// another call's fails that call alone, as in Herdr's desktop (`hc.rs` `call_timeout`).
         var reply: Duration = .seconds(10)
         /// Silence that ends the connection while a subscription is open: three of the heartbeats core sends a
         /// quiet subscription (`server.rs` `heartbeat_every`, 15 s).
@@ -151,6 +145,7 @@ actor HerdrCoreConnection {
         let complete: (Result<any Sendable, Error>) -> Bool
         let budget: Duration
         var queuedAt: ContinuousClock.Instant
+        var due: ContinuousClock.Instant { queuedAt + budget }
         /// Its caller has been told it went unanswered. It waits on for its reply only to close the channel the
         /// reply opens.
         var expired = false
@@ -195,10 +190,10 @@ actor HerdrCoreConnection {
             return true
         }
 
-        mutating func credit(_ channel: UInt32, _ count: Int, flush: Bool) -> Bool {
-            guard !isClosed, count >= 0, let before = owed[channel] else { return false }
+        mutating func credit(_ channel: UInt32, _ count: Int) -> Bool {
+            guard !isClosed, let before = owed[channel] else { return false }
             let total = before + count
-            guard total > 0, flush || total >= HerdrCoreWire.creditBatch else {
+            guard total >= HerdrCoreWire.creditBatch else {
                 owed[channel] = total
                 return false
             }
@@ -275,11 +270,6 @@ actor HerdrCoreConnection {
         if Task.isCancelled {
             await close()
             throw CancellationError()
-        }
-        if let ending {
-            await teardown?.value
-            try Task.checkCancellation()
-            throw ending
         }
         let hello: HerdrCoreCall<HerdrCoreHello> = register(
             HerdrCoreWire.helloID,
@@ -377,7 +367,7 @@ actor HerdrCoreConnection {
             return Opened(
                 channel: reply.channel,
                 receiver: .stream(continuation),
-                result: HerdrCoreAttachment(reply: reply, stream: HerdrCoreStream(channel: reply.channel, events: events))
+                result: HerdrCoreAttachment(reply: reply, events: events)
             )
         })
     }
@@ -490,12 +480,7 @@ actor HerdrCoreConnection {
 
     /// `bytes` of an open channel were consumed: core is credited once `HerdrCoreWire.creditBatch` is owed.
     nonisolated func credit(_ channel: UInt32, bytes: Int) {
-        if outbox.withLock({ $0.credit(channel, bytes, flush: false) }) { wakeWriter.yield() }
-    }
-
-    /// Credits core now for everything consumed on the channel and not yet credited.
-    nonisolated func flushCredit(_ channel: UInt32) {
-        if outbox.withLock({ $0.credit(channel, 0, flush: true) }) { wakeWriter.yield() }
+        if outbox.withLock({ $0.credit(channel, bytes) }) { wakeWriter.yield() }
     }
 
     /// Leaves a channel: its stream finishes, and its bytes still on their way are dropped. Core detaches it and
@@ -676,7 +661,7 @@ actor HerdrCoreConnection {
     private var nextDue: ContinuousClock.Instant? {
         var due: ContinuousClock.Instant?
         for call in pending.values where !call.expired {
-            due = min(due ?? self.due(call), self.due(call))
+            due = min(due ?? call.due, call.due)
         }
         if receivers.values.contains(where: \.isEvents) {
             let silence = lastHeard + timing.subscription
@@ -685,8 +670,8 @@ actor HerdrCoreConnection {
         return due
     }
 
-    /// Arms the one deadline for the soonest wait whenever what is awaited changes. Bytes arriving only move waits
-    /// later, which the deadline finds when it wakes.
+    /// Arms the one deadline for the soonest wait whenever what is awaited changes. Bytes arriving only move a
+    /// subscription's silence later, which the deadline finds when it wakes.
     private func updateDeadline() {
         let due = ending == nil && reader != nil && appActive ? nextDue : nil
         guard due != armedDue else { return }
@@ -709,10 +694,6 @@ actor HerdrCoreConnection {
         armedDue = nil
     }
 
-    private func due(_ call: Pending) -> ContinuousClock.Instant {
-        max(call.queuedAt, lastHeard) + call.budget
-    }
-
     /// A subscription's silence, or the hello's, ends the connection, ahead of any call due with it; another call
     /// that has waited too long fails alone.
     private func expireDue() async {
@@ -720,10 +701,10 @@ actor HerdrCoreConnection {
         if receivers.values.contains(where: \.isEvents), lastHeard + timing.subscription <= now {
             return await end(.unresponsive, cause: .unresponsive)
         }
-        if let hello = pending[HerdrCoreWire.helloID], due(hello) <= now {
+        if let hello = pending[HerdrCoreWire.helloID], hello.due <= now {
             return await end(.unresponsive, cause: .unresponsive)
         }
-        for (id, call) in pending where !call.expired && due(call) <= now {
+        for (id, call) in pending where !call.expired && call.due <= now {
             if call.open == nil {
                 pending[id] = nil
             } else {

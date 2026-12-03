@@ -10,18 +10,14 @@ enum HerdrCoreWire {
     static let headerLength = 9
     /// Core ends a connection that sends it a longer frame (`wire.rs` `MAX_PAYLOAD`).
     static let maximumPayload = 16 << 20
-    /// What core sends on a channel before the first CREDIT (`wire.rs` `WINDOW`).
-    static let window = 256 * 1024
-    /// Core never queues an event line past this (`wire.rs` `MAX_PENDING`, `Outbox::data_lines`), and its hello
-    /// reply is far shorter, so a longer line isn't core's.
+    /// Core's hello reply is far shorter, so a longer first line isn't core's.
     static let maximumLine = 4 << 20
-    /// A channel is credited once this much of it is consumed: core keeps at least three quarters of its window,
-    /// and a quiet subscription's heartbeats don't each cost an upload.
+    /// A channel is credited once this much of it is consumed: core keeps at least three quarters of its 256 KiB
+    /// window (`wire.rs` `WINDOW`), and a quiet subscription's heartbeats don't each cost an upload.
     static let creditBatch = 64 * 1024
     /// Credit an events channel gets as it opens, on top of core's window, as Herdr's desktop gives its
     /// subscription (`hc.rs` `subscribe`).
     static let eventsHeadStart = 1 << 20
-    static let generation: UInt32 = 1
     /// The hello's id; calls count up from 1.
     static let helloID: UInt64 = 0
     /// The one plain-mode line Remux writes.
@@ -257,13 +253,11 @@ struct HerdrCoreCallError: Error, Equatable, Sendable, LocalizedError, Decodable
     let message: String
     let hint: String
 
-    init(code: Int, kind: String, message: String, hint: String) {
-        self.code = code
-        self.kind = kind
-        self.message = message
-        self.hint = hint
-    }
+    var errorDescription: String? { message }
+    var recoverySuggestion: String? { hint.isEmpty ? nil : hint }
+}
 
+extension HerdrCoreCallError {
     private enum CodingKeys: String, CodingKey {
         case code, message, data
     }
@@ -282,12 +276,10 @@ struct HerdrCoreCallError: Error, Equatable, Sendable, LocalizedError, Decodable
         message = try container.decodeIfPresent(String.self, forKey: .message) ?? ""
         hint = detail?.hint ?? ""
     }
-
-    var errorDescription: String? { message }
-    var recoverySuggestion: String? { hint.isEmpty ? nil : hint }
 }
 
-/// Core's answer to the hello (`api.rs` `hello`, `HelloResult`).
+/// Core's answer to the hello (`api.rs` `hello`, `HelloResult`). Core refuses a hello of another generation itself,
+/// and switches to framed mode as asked.
 struct HerdrCoreHello: Decodable, Equatable, Sendable {
     struct Core: Decodable, Equatable, Sendable {
         /// Permanent until the core's state is wiped or its disk turns up on another machine (`server.rs`
@@ -296,10 +288,8 @@ struct HerdrCoreHello: Decodable, Equatable, Sendable {
         let name: String
     }
 
-    let generation: UInt32
     let version: String
     let core: Core
-    let framed: Bool
     let methods: Set<String>
     let features: Set<String>
     /// False when the core's programs stop at the account's last logout, true when systemd keeps them; nil where
@@ -308,24 +298,30 @@ struct HerdrCoreHello: Decodable, Equatable, Sendable {
     /// The account an administrator's `loginctl enable-linger` would name.
     let logoutLingerUser: String?
 
+    /// The oldest core Herdr's desktop works with (app `distribution/core-version`).
+    static let oldestVersion = "0.1.11"
     static let requiredFeatures: Set<String> = ["framed", "attach", "events"]
     /// The methods Remux calls.
     static let requiredMethods: Set<String> = ["terminal.list", "terminal.attach", "events.subscribe", "doc.get"]
 
     private enum CodingKeys: String, CodingKey {
-        case generation, version, core, framed, methods, features
+        case version, core, methods, features
         case keepsRunningAfterLogout = "keeps_running_after_logout"
         case logoutLingerUser = "logout_linger_user"
     }
 
     /// Why this core can't serve Remux, or nil when it can.
     var incompatibility: String? {
-        if generation != HerdrCoreWire.generation { return "it speaks protocol generation \(generation)" }
-        if !framed { return "it didn't switch to framed mode" }
-        if core.id.isEmpty { return "it gave no core id" }
+        if Self.numbers(version).lexicographicallyPrecedes(Self.numbers(Self.oldestVersion)) {
+            return "it's version \(version), older than \(Self.oldestVersion)"
+        }
         let missing = Self.requiredFeatures.subtracting(features).union(Self.requiredMethods.subtracting(methods))
-        if !missing.isEmpty { return "it lacks \(missing.sorted().joined(separator: ", "))" }
-        return nil
+        return missing.isEmpty ? nil : "it lacks \(missing.sorted().joined(separator: ", "))"
+    }
+
+    /// `0.1.11` as `[0, 1, 11]`, compared as numbers, as the desktop compares versions (app `hc.rs` `semver`).
+    private static func numbers(_ version: String) -> [Int] {
+        version.split(whereSeparator: { $0 == "." || $0 == "-" }).prefix(3).map { Int($0) ?? 0 }
     }
 }
 
@@ -390,16 +386,13 @@ struct HerdrCoreEventReader<Snapshot: HerdrCoreSequenced, Event: HerdrCoreSequen
     ) throws {
         guard let last = payload.lastIndex(of: 0x0A) else {
             partial.append(contentsOf: payload)
-            try check(partial.count)
             return
         }
         var whole: [UInt8] = []
         swap(&whole, &partial)
         whole.append(contentsOf: payload[...last])
         partial = Array(payload[(last + 1)...])
-        try check(partial.count)
         for line in whole.split(separator: 0x0A) {
-            try check(line.count)
             let decoded: Line
             do {
                 decoded = try decoder.decode(Line.self, from: Data(line))
@@ -418,10 +411,6 @@ struct HerdrCoreEventReader<Snapshot: HerdrCoreSequenced, Event: HerdrCoreSequen
                 break
             }
         }
-    }
-
-    private func check(_ lineLength: Int) throws(HerdrCoreWireError) {
-        guard lineLength <= HerdrCoreWire.maximumLine else { throw .lineTooLong(lineLength) }
     }
 
     /// One line (`events.rs` `notification`).
