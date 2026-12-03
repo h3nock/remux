@@ -661,9 +661,9 @@ private struct RemuxWorkspaceShell: View {
                     onCloseSession: {
                         model.disconnectActiveSession(entry.id)
                     },
-                    onRestartSession: {
+                    onRestartSession: entry.runtime.canRestart ? {
                         model.reconnectActiveSession(entry.id, source: .restart)
-                    },
+                    } : nil,
                     onUpdateCredentials: {
                         Task {
                             await model.beginCredentialRepair(for: entry.id)
@@ -924,7 +924,8 @@ private struct ActiveTerminalSessionView: View {
     let shortcutStore: ShortcutStore
     let onReconnect: () -> Void
     let onCloseSession: () -> Void
-    let onRestartSession: () -> Void
+    /// Nil for a session Remux can't start again.
+    let onRestartSession: (() -> Void)?
     let onUpdateCredentials: () -> Void
     let onEditServer: () -> Void
     let onTrustHostKey: () -> Void
@@ -942,7 +943,7 @@ private struct ActiveTerminalSessionView: View {
         shortcutStore: ShortcutStore,
         onReconnect: @escaping () -> Void,
         onCloseSession: @escaping () -> Void,
-        onRestartSession: @escaping () -> Void,
+        onRestartSession: (() -> Void)?,
         onUpdateCredentials: @escaping () -> Void,
         onEditServer: @escaping () -> Void,
         onTrustHostKey: @escaping () -> Void,
@@ -978,6 +979,8 @@ private struct ActiveTerminalSessionView: View {
             case .tmux(let model):
                 screen(model.terminalScreenAdapter)
             case .herdr(let model):
+                screen(model.terminalScreenAdapter)
+            case .herdrCore(let model):
                 screen(model.terminalScreenAdapter)
             }
 
@@ -1292,7 +1295,7 @@ private struct ConnectionLibraryView: View {
                             .accessibilityIdentifier("library.session.resume")
                         }
                         .buttonStyle(.plain)
-                        .disabled(unavailableReason != nil || !workspace.backend.opens)
+                        .disabled(unavailableReason != nil)
                         .swipeActions(edge: .trailing) {
                             Button("Edit") {
                                 onEditWorkspace(server.id, workspace.id)
@@ -1370,7 +1373,7 @@ private struct ConnectionLibraryView: View {
                         } label: {
                             Label("Resume Latest", systemImage: "play.fill")
                         }
-                        .disabled(latestUnavailableReason != nil || !latest.backend.opens)
+                        .disabled(latestUnavailableReason != nil)
                     }
 
                     Button {
@@ -1630,7 +1633,7 @@ private struct ServerDetailView: View {
                         .accessibilityIdentifier("library.session.resume")
                     }
                     .buttonStyle(.plain)
-                    .disabled(unavailableReason != nil || !workspace.backend.opens)
+                    .disabled(unavailableReason != nil)
                     .swipeActions(edge: .trailing) {
                         Button("Edit") {
                             onEditWorkspace(server.id, workspace.id)
@@ -1665,7 +1668,7 @@ private struct ServerDetailView: View {
                         AvailableServerSessionRow(session: session)
                     }
                     .buttonStyle(.plain)
-                    .disabled(!session.opens)
+                    .disabled(session.unavailableReason != nil)
                     .accessibilityIdentifier("library.server.available.session")
                 }
 
@@ -1864,7 +1867,7 @@ private struct AvailableServerSessionRow: View {
 
             Spacer(minLength: 8)
 
-            if session.opens {
+            if session.unavailableReason == nil {
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
@@ -1875,8 +1878,8 @@ private struct AvailableServerSessionRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(sessionName), \(session.id.locator.backend.displayName), \(detail)")
-        .accessibilityHint(session.opens ? "Add this session to Remux" : "")
-        .accessibilityAddTraits(session.opens ? .isButton : [])
+        .accessibilityHint(session.unavailableReason == nil ? "Add this session to Remux" : "")
+        .accessibilityAddTraits(session.unavailableReason == nil ? .isButton : [])
     }
 }
 
@@ -1896,7 +1899,7 @@ private struct ServerAvailableSessionsView: View {
                         AvailableServerSessionRow(session: session)
                     }
                     .buttonStyle(.plain)
-                    .disabled(!session.opens)
+                    .disabled(session.unavailableReason != nil)
                     .accessibilityIdentifier("library.server.available.result")
                 }
 

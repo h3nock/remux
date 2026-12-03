@@ -1549,7 +1549,7 @@ final class HerdrPopupTests: XCTestCase {
         let attached = try XCTUnwrap(terminal)
         let renderer = try await makeRenderer(
             terminal: attached,
-            fence: HerdrTerminalAttachmentFence(attachment: attachment, terminal: attached),
+            fence: HerdrRendererFence(attachment: attachment, terminal: attached),
             columns: 40,
             rows: 2
         )

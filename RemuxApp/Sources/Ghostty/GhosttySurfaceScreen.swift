@@ -111,7 +111,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
 
     private let onReconnect: () -> Void
     private let onCloseSession: () -> Void
-    private let onRestartSession: () -> Void
+    private let onRestartSession: (() -> Void)?
     private let onShowSessions: () -> Void
     private let onShowLibrary: () -> Void
     /// What the Home button says of the agents waiting out of sight, read when the toolbar is drawn.
@@ -134,7 +134,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
         onPreviewSelection: ((UUID, TerminalPreviewCandidate) -> Void)? = nil,
         onReconnect: @escaping () -> Void,
         onCloseSession: @escaping () -> Void,
-        onRestartSession: @escaping () -> Void,
+        onRestartSession: (() -> Void)?,
         onShowSessions: @escaping () -> Void,
         onShowLibrary: @escaping () -> Void,
         waitingAgentStatus: @escaping () -> TerminalAgentStatus? = { nil },

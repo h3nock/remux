@@ -347,23 +347,40 @@ final class RemuxRootModelTests: XCTestCase {
         )
         let spaces = projection.availableSessions(on: pair.server.id)
         XCTAssertEqual(spaces.map(\.name), ["work", "work"])
-        XCTAssertEqual(spaces.map(\.opens), [false, false])
+        XCTAssertEqual(spaces.map(\.unavailableReason), [nil, nil])
     }
 
-    /// Opening a Herdr core session is refused with one plain error, before anything of it starts.
-    func testAHerdrCoreSessionIsntOpened() async throws {
+    /// Opening a Herdr core space puts its session on screen, on a Herdr core runtime that uses the server's link.
+    func testAHerdrCoreSpaceOpensOnTheServersLink() async throws {
         let pair = makePasswordBackedServer()
-        let harness = makeHarness(servers: [pair.server], identities: [pair.identity])
+        let transports = HerdrCoreTransports()
+        let layout = #"{"spaces":[{"id":"s1","name":"work","tabs":[]}]}"#
+        let harness = makeHarness(
+            servers: [pair.server],
+            identities: [pair.identity],
+            herdrCoreBridgeOpener: { _, _, _ in
+                let transport = try await Self.herdrCore(layout: layout)
+                await transports.append(transport)
+                return transport
+            }
+        )
         try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
         await harness.model.load()
         let locator = SessionLocator(core: HerdrCoreSessionID(core: "c0re", place: .space("s1")))
         await harness.model.connectToDiscoveredSession(locator, on: pair.server.id)
-        XCTAssertEqual(harness.model.state, .library)
-        XCTAssertTrue(harness.model.activeSessions.isEmpty)
-        XCTAssertEqual(
-            SessionOpeningRefusal(backend: .herdrCore).localizedDescription,
-            "Remux can't open Herdr core sessions yet."
-        )
+
+        let session = try XCTUnwrap(harness.model.activeSessions.first)
+        XCTAssertEqual(harness.model.state, .terminal(session.id))
+        XCTAssertEqual(session.target.workspace.core, locator.core)
+        guard case .herdrCore = harness.model.terminalRuntime(for: session) else {
+            return XCTFail("a Herdr core session runs on a Herdr core runtime")
+        }
+        var opened = false
+        for _ in 0..<200 where !opened {
+            opened = await transports.count == 1
+            if !opened { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        XCTAssertTrue(opened, "the session opens the server's link")
     }
 
     /// A server without herdr-core reads as not installed, as tmux and the Herdr TUI do: nothing of core's own on
@@ -6820,6 +6837,8 @@ private actor HerdrCoreTransports {
     func append(_ transport: FakeBridgeTransport) {
         transports.append(transport)
     }
+
+    var count: Int { transports.count }
 
     /// Whether one was opened, and every one opened has closed.
     func allClosed() async -> Bool {

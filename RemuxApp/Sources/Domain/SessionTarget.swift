@@ -172,20 +172,6 @@ enum SessionBackend: String, Codable, Sendable {
         case .herdrCore: HerdrCoreHello.oldestVersion
         }
     }
-
-    /// Whether Remux opens this kind's sessions. Herdr core's are only listed so far.
-    var opens: Bool {
-        self != .herdrCore
-    }
-}
-
-/// Opening a session of a kind Remux doesn't open.
-struct SessionOpeningRefusal: Error, Equatable, LocalizedError {
-    let backend: SessionBackend
-
-    var errorDescription: String? {
-        "Remux can't open \(backend.displayName) sessions yet."
-    }
 }
 
 /// A Herdr core space, or a terminal of core's in no space, by ids that last while names repeat and change: core's
