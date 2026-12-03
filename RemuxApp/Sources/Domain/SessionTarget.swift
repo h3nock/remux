@@ -155,6 +155,10 @@ enum SessionBackend: String, Codable, Sendable {
         }
     }
 
+    /// The kinds New Session makes and a session's form edits. Remux makes no Herdr core space, and a saved one is
+    /// its ids alone, with no name of Remux's to change.
+    static let madeInRemux: [SessionBackend] = [.tmux, .herdr]
+
     /// The name a new session starts with: Herdr's own default, and none for tmux. Remux makes no Herdr core space.
     var defaultSessionName: String {
         switch self {

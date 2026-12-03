@@ -1297,10 +1297,12 @@ private struct ConnectionLibraryView: View {
                         .buttonStyle(.plain)
                         .disabled(unavailableReason != nil)
                         .swipeActions(edge: .trailing) {
-                            Button("Edit") {
-                                onEditWorkspace(server.id, workspace.id)
+                            if SessionBackend.madeInRemux.contains(workspace.backend) {
+                                Button("Edit") {
+                                    onEditWorkspace(server.id, workspace.id)
+                                }
+                                .tint(.accentColor)
                             }
-                            .tint(.accentColor)
 
                             Button("Delete", role: .destructive) {
                                 onDeleteWorkspace(workspace.id)
@@ -1635,10 +1637,12 @@ private struct ServerDetailView: View {
                     .buttonStyle(.plain)
                     .disabled(unavailableReason != nil)
                     .swipeActions(edge: .trailing) {
-                        Button("Edit") {
-                            onEditWorkspace(server.id, workspace.id)
+                        if SessionBackend.madeInRemux.contains(workspace.backend) {
+                            Button("Edit") {
+                                onEditWorkspace(server.id, workspace.id)
+                            }
+                            .tint(.accentColor)
                         }
-                        .tint(.accentColor)
 
                         Button("Delete", role: .destructive) {
                             onDeleteWorkspace(workspace.id)
@@ -2668,8 +2672,9 @@ struct ConnectionSetupView: View {
                 Section {
                     if case .newWorkspace = mode {
                         Picker("Kind", selection: backendBinding) {
-                            Text("tmux").tag(SessionBackend.tmux)
-                            Text("Herdr").tag(SessionBackend.herdr)
+                            ForEach(SessionBackend.madeInRemux, id: \.self) { backend in
+                                Text(backend.displayName).tag(backend)
+                            }
                         }
                         .pickerStyle(.segmented)
                         .accessibilityIdentifier("connection.session.kind")

@@ -2947,6 +2947,55 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertEqual(tmux.sessionName, "")
     }
 
+    /// Remux makes no Herdr core space, so one opened last doesn't choose New Session's kind: the kind it makes that
+    /// was opened last does, else tmux. A saved space's form, which could never save, doesn't open.
+    func testAHerdrCoreSpaceNeitherStartsNewSessionOnItsKindNorOpensAnEditForm() async throws {
+        let passwordBackedServer = makePasswordBackedServer()
+        let server = passwordBackedServer.server
+        let other = SavedServer(displayName: "Other", host: "other.example.com", username: "demo", identityID: UUID())
+        let core = HerdrCoreSessionID(core: "c1", place: .space("s1"))
+        let space = SavedWorkspace(
+            serverID: server.id,
+            backend: .herdrCore,
+            sessionName: "work",
+            core: core,
+            lastOpenedAt: Date(timeIntervalSince1970: 300)
+        )
+        let harness = makeHarness(
+            servers: [server, other],
+            workspaces: [
+                SavedWorkspace(serverID: server.id, sessionName: "build", lastOpenedAt: Date(timeIntervalSince1970: 100)),
+                SavedWorkspace(
+                    serverID: server.id,
+                    backend: .herdr,
+                    sessionName: "agents",
+                    lastOpenedAt: Date(timeIntervalSince1970: 200)
+                ),
+                space,
+                SavedWorkspace(
+                    serverID: other.id,
+                    backend: .herdrCore,
+                    sessionName: "work",
+                    core: core,
+                    lastOpenedAt: Date(timeIntervalSince1970: 400)
+                ),
+            ],
+            identities: [passwordBackedServer.identity]
+        )
+        await harness.model.load()
+        await harness.model.showLibrary()
+
+        XCTAssertTrue(harness.model.beginNewWorkspace(for: server.id))
+        XCTAssertEqual(harness.model.connectionSetup?.draft.backend, .herdr)
+        harness.model.cancelSetup()
+        XCTAssertTrue(harness.model.beginNewWorkspace(for: other.id))
+        XCTAssertEqual(harness.model.connectionSetup?.draft.backend, .tmux)
+        harness.model.cancelSetup()
+
+        await harness.model.beginEditWorkspace(serverID: server.id, workspaceID: space.id)
+        XCTAssertNil(harness.model.connectionSetup)
+    }
+
     func testBeginNewWorkspaceReportsFailureWhileAnotherSetupOwnsTheModel() async throws {
         let passwordBackedServer = makePasswordBackedServer()
         let harness = makeHarness(

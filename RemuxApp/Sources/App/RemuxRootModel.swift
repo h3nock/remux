@@ -781,10 +781,10 @@ final class RemuxRootModel: ObservableObject {
         return true
     }
 
-    /// A new session starts on the kind most recently opened on its server, else tmux.
+    /// A new session starts on the kind New Session makes that was most recently opened on its server, else tmux.
     private func lastUsedBackend(on serverID: SavedServer.ID) -> SessionBackend {
         library.workspaces
-            .filter { $0.serverID == serverID }
+            .filter { $0.serverID == serverID && SessionBackend.madeInRemux.contains($0.backend) }
             .max { $0.lastOpenedAt < $1.lastOpenedAt }?
             .backend ?? .tmux
     }
@@ -860,7 +860,8 @@ final class RemuxRootModel: ObservableObject {
         guard activeSetupAction == nil, currentSetupID == nil else { return }
         guard
             let server = library.server(id: serverID),
-            let workspace = library.workspace(id: workspaceID)
+            let workspace = library.workspace(id: workspaceID),
+            SessionBackend.madeInRemux.contains(workspace.backend)
         else {
             return
         }
