@@ -275,34 +275,37 @@ struct HerdrCoreTerminals: Equatable, Sendable {
                 return false
             }
         }
-        let before = all[index]
+        // Changed on a copy, so a list a state still shares isn't copied for an event that changes nothing.
+        var terminal = all[index]
         switch event.change {
         case .created(let record), .restarted(let record):
-            all[index] = record
+            terminal = record
         case .removed:
             all.remove(at: index)
             return true
         case .finished(let end):
-            all[index].end(end, state: "finished")
+            terminal.end(end, state: "finished")
         case .lost(let end):
-            all[index].end(end, state: "live")
+            terminal.end(end, state: "live")
         case .status(let status):
-            all[index].status = status
+            terminal.status = status
         case .turn(let turn):
-            all[index].turn = turn
+            terminal.turn = turn
         case .title(let title):
-            all[index].title = title
+            terminal.title = title
         case .labels(let labels):
-            all[index].labels = labels
+            terminal.labels = labels
         case .size(let columns, let rows):
-            all[index].columns = columns
-            all[index].rows = rows
+            terminal.columns = columns
+            terminal.rows = rows
         case .foreground(let foreground):
-            all[index].foreground = foreground
+            terminal.foreground = foreground
         case .document, .other:
             return false
         }
-        return all[index] != before
+        guard terminal != all[index] else { return false }
+        all[index] = terminal
+        return true
     }
 }
 

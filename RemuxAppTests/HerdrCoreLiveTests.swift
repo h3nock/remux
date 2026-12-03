@@ -44,7 +44,7 @@ final class HerdrCoreLiveTests: XCTestCase {
         await transport.serve(CoreTest.reply(3, Self.result(version: 2, Self.second)))
         _ = try await watcher.state { $0.document?.version == 2 }
 
-        await transport.serve(CoreTest.frame(3, Self.missed(9, terminals: ["t7"])))
+        await transport.serve(CoreTest.frame(3, CoreTest.missed(9, terminals: ["t7"])))
         let missed = try await watcher.state { $0.terminals.all.map(\.address) == ["t7"] }
         XCTAssertEqual(missed.document?.version, 2)
         try await Self.waitForCalls(transport, Self.reads(3))
@@ -55,7 +55,7 @@ final class HerdrCoreLiveTests: XCTestCase {
         let (transport, watcher) = try await following(version: 1, Self.first)
         await transport.serve(CoreTest.frame(3, Self.docEvent(6)))
         try await Self.waitForCalls(transport, Self.reads(2))
-        await transport.serve(CoreTest.frame(3, Self.docEvent(7) + Self.docEvent(8) + Self.missed(9, terminals: ["t1"])))
+        await transport.serve(CoreTest.frame(3, Self.docEvent(7) + Self.docEvent(8) + CoreTest.missed(9, terminals: ["t1"])))
         _ = try await watcher.state { $0.terminals.all.map(\.address) == ["t1"] }
         try await Task.sleep(for: .milliseconds(100))
         let during = try await Self.calls(transport)
@@ -100,7 +100,7 @@ final class HerdrCoreLiveTests: XCTestCase {
         guard case .unreadable = failed.documentFailure else { return XCTFail("\(String(describing: failed.documentFailure))") }
         XCTAssertEqual(failed.document?.spaces.map(\.name), ["work"])
 
-        await transport.serve(CoreTest.frame(3, Self.titleEvent(7, "t1", "vim")))
+        await transport.serve(CoreTest.frame(3, #"{"jsonrpc":"2.0","method":"event","params":{"data":{"title":"vim"},"seq":7,"terminal":"t1","type":"title"}}"# + "\n"))
         let titled = try await watcher.state { $0.terminals["t1"]?.title == "vim" }
         XCTAssertNotNil(titled.documentFailure)
         try await Task.sleep(for: .milliseconds(100))
@@ -202,15 +202,6 @@ final class HerdrCoreLiveTests: XCTestCase {
 
     private static func result(version: UInt64, _ value: String) -> String {
         #"{"value":\#(value),"version":\#(version)}"#
-    }
-
-    private static func missed(_ seq: UInt64, terminals: [String]) -> String {
-        let records = terminals.map { HerdrCoreTerminalsTests.record($0) }.joined(separator: ",")
-        return #"{"jsonrpc":"2.0","method":"missed","params":{"seq":\#(seq),"terminals":[\#(records)]}}"# + "\n"
-    }
-
-    private static func titleEvent(_ seq: UInt64, _ terminal: String, _ title: String) -> String {
-        #"{"jsonrpc":"2.0","method":"event","params":{"data":{"title":"\#(title)"},"seq":\#(seq),"terminal":"\#(terminal)","type":"title"}}"# + "\n"
     }
 
     private static func docEvent(_ seq: UInt64) -> String {
