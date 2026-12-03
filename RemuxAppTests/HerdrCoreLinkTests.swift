@@ -86,6 +86,24 @@ final class HerdrCoreLinkTests: XCTestCase {
         XCTAssertEqual(other.localizedDescription, "herdr-core failed: Segmentation fault")
     }
 
+    /// A bridge whose program has ended fails writes with the program's failure, so a connection that hears of the
+    /// end from a write first still says it in core's words.
+    func testConnectsOwnFailureHeardFromAWriteIsShownInCoresWords() async throws {
+        let printed = #"{"error":{"hint":"stop it first","kind":"unavailable","message":"the core is stopping"}}"#
+        let ended = HerdrBridgeError.program(.failed(printed))
+        let opener = FakeOpener()
+        let transport = await opener.bridge()
+        await transport.failWrites(with: ended)
+        let link = Self.link(opener)
+        link.open()
+        let reason = try await Self.failure(link)
+        await transport.finishServing(throwing: ended)
+        XCTAssertEqual(reason as? HerdrCoreProgramFailure, .connect(
+            kind: "unavailable", message: "the core is stopping", hint: "stop it first"
+        ))
+        XCTAssertEqual(reason.localizedDescription, "the core is stopping\n\nstop it first")
+    }
+
     /// A connection that ends leaves the link failed with why; the terminals stay until the next connection's snapshot,
     /// which a retry brings with a new generation.
     func testAConnectionThatEndsLeavesTheLinkFailedAndARetryConnectsAgain() async throws {
