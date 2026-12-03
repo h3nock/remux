@@ -11,8 +11,8 @@ struct HerdrCoreAttached: HerdrCoreChannelReply {
 
 /// What a viewer tells core of its display (core `viewers.rs` `Display`): its default colours, which core answers the
 /// program's colour queries with, and its cell in device pixels, which it answers size queries with. As the desktop
-/// sends them (app `terminal.rs` `display_update`), a change carries only the facts that changed; core keeps the rest.
-/// Remux reads no cursor colour from its settings, so it sends none.
+/// does (app `terminal.rs` `display_update`), all of them go again whenever one changed. Remux reads no cursor colour
+/// from its settings, so it sends none, and core keeps what it had (`viewers.rs` `facts`).
 struct HerdrCoreDisplay: Encodable, Equatable, Sendable {
     var fg: String?
     var bg: String?
@@ -29,16 +29,6 @@ struct HerdrCoreDisplay: Encodable, Equatable, Sendable {
         fg = colors.map { Self.hex($0.foreground) }
         bg = colors.map { Self.hex($0.background) }
         self.cell = [cell.pixelWidth, cell.pixelHeight]
-    }
-
-    /// The facts of `self` that `sent` doesn't have; nil when there are none.
-    func changes(since sent: HerdrCoreDisplay) -> HerdrCoreDisplay? {
-        let changes = HerdrCoreDisplay(
-            fg: fg == sent.fg ? nil : fg,
-            bg: bg == sent.bg ? nil : bg,
-            cell: cell == sent.cell ? nil : cell
-        )
-        return changes == HerdrCoreDisplay() ? nil : changes
     }
 
     private static func hex(_ color: GhosttyTerminalColors.Color) -> String {
@@ -235,7 +225,7 @@ actor HerdrCorePane: HerdrRendererHost {
     private func apply() {
         guard ending == nil, let channel, let producer, let grid else { return }
         let wanted = wanted.withLock { $0 }
-        if let changes = wanted.display.changes(since: display), let json = try? JSONEncoder.sortedKeys.encode(changes) {
+        if wanted.display != display, let json = try? JSONEncoder.sortedKeys.encode(wanted.display) {
             display = wanted.display
             connection.send(.facts(channel, [UInt8](json)))
         }

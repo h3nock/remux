@@ -2865,12 +2865,20 @@ final class RemuxAppUITests: XCTestCase {
             case "gone":
                 XCTAssertTrue(text(step.text ?? "").waitForNonExistence(timeout: step.seconds ?? 20), "Still shows \(step.text ?? "")")
             case "tap":
+                // By label: the repair panel's container identifier covers its buttons' own.
                 let button = app.buttons[step.text ?? ""].firstMatch
                 XCTAssertTrue(button.waitForExistence(timeout: step.seconds ?? 10), "No button \(step.text ?? "")")
                 mark("tap")
                 button.tap()
             case "home":
-                openHomeFromTerminal()
+                let closeSwitcher = app.buttons["terminal.sessions.close"]
+                if closeSwitcher.exists {
+                    closeSwitcher.tap()
+                    XCTAssertTrue(closeSwitcher.waitForNonExistence(timeout: 5))
+                }
+                if !app.descendants(matching: .any)["library.list"].waitForExistence(timeout: 1) {
+                    openHomeFromTerminal()
+                }
             case "background":
                 XCUIDevice.shared.press(.home)
                 RunLoop.current.run(until: Date().addingTimeInterval(step.seconds ?? 3))

@@ -85,7 +85,8 @@ final class HerdrCorePaneTests: XCTestCase {
         XCTAssertFalse(pane.send(Data("late".utf8)))
     }
 
-    /// Core hears the size, the display and the keys only when they change; the phone's terminal takes the new size.
+    /// Core hears the size, the display and the keys only when they change, the display whole; the phone's terminal
+    /// takes the new size.
     func testSizeFocusAndDisplayGoOnlyWhenTheyChange() async throws {
         let (transport, connection) = try await opened()
         let producers = CorePaneProducers()
@@ -113,7 +114,7 @@ final class HerdrCorePaneTests: XCTestCase {
         XCTAssertEqual(sent, [
             .focus(4, focused: true),
             .resize(4, columns: 93, rows: 18),
-            .facts(4, Array(##"{"bg":"#000000"}"##.utf8)),
+            .facts(4, Array(##"{"bg":"#000000","cell":[24,53],"fg":"#ffffff"}"##.utf8)),
             .focus(4, focused: false),
         ])
         XCTAssertEqual(producers.sizes.last, [93, 18])
