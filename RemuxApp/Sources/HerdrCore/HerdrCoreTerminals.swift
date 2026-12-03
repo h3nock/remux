@@ -134,10 +134,9 @@ struct HerdrCoreTerminalSnapshot: HerdrCoreSequenced, Equatable {
 /// One change a subscription hears (core's `schema/README.md`, Events; `events.rs` `deliver`).
 struct HerdrCoreEvent: HerdrCoreSequenced, Equatable {
     enum Change: Equatable, Sendable {
-        /// A new terminal's whole record.
-        case created(HerdrCoreTerminal)
-        /// A kept terminal's whole record once its new shell started.
-        case restarted(HerdrCoreTerminal)
+        /// A whole record: a new terminal's (`created`), or a kept terminal's once its new shell started
+        /// (`restarted`). Herdr's desktop treats the two alike (app `hc.rs` `apply`).
+        case record(HerdrCoreTerminal)
         case removed
         /// Its program ended for good.
         case finished(End)
@@ -212,8 +211,7 @@ struct HerdrCoreEvent: HerdrCoreSequenced, Equatable {
             try container.nestedContainer(keyedBy: DataKeys.self, forKey: .data)
         }
         switch type {
-        case "created": return .created(try container.decode(HerdrCoreTerminal.self, forKey: .data))
-        case "restarted": return .restarted(try container.decode(HerdrCoreTerminal.self, forKey: .data))
+        case "created", "restarted": return .record(try container.decode(HerdrCoreTerminal.self, forKey: .data))
         case "removed": return .removed
         // The state changes whatever the data holds, as the desktop sets it (app `hc.rs` `apply`).
         case "finished": return .finished(container.loose(.data) ?? End(reason: nil))
@@ -267,18 +265,14 @@ struct HerdrCoreTerminals: Equatable, Sendable {
         let index = event.terminal.flatMap { address in all.firstIndex { $0.address == address } }
         // A whole record takes the place of the one held at the event's address, or joins the end.
         guard let index else {
-            switch event.change {
-            case .created(let record), .restarted(let record):
-                all.append(record)
-                return true
-            default:
-                return false
-            }
+            guard case .record(let record) = event.change else { return false }
+            all.append(record)
+            return true
         }
         // Changed on a copy, so a list a state still shares isn't copied for an event that changes nothing.
         var terminal = all[index]
         switch event.change {
-        case .created(let record), .restarted(let record):
+        case .record(let record):
             terminal = record
         case .removed:
             all.remove(at: index)
