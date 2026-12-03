@@ -385,7 +385,8 @@ final class HerdrCoreLinkLiveTests: XCTestCase {
     private func corePID() async throws -> Int32? {
         let output = try await control("pgrep -f '\(configuration.coreProcess)' || true")
         let pids = output.split(separator: "\n").compactMap { Int32($0) }
-        XCTAssertLessThanOrEqual(pids.count, 1, "one core: \(pids)")
+        // More than one match may include a process that isn't this test's core, and a pid from here gets killed.
+        guard pids.count <= 1 else { throw TimedOut(description: "more than one process matches the core: \(pids)") }
         return pids.first
     }
 

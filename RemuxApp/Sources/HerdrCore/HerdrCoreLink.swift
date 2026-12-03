@@ -85,6 +85,8 @@ final class HerdrCoreLink {
     }
 
     private func run(_ attempt: UInt64) async {
+        // Left while it waited for the attempt before: nothing is run on the server, where `connect` could start a core.
+        guard isCurrent(attempt) else { return }
         let transport: any HerdrBridgeTransport
         do {
             transport = try await openBridge()

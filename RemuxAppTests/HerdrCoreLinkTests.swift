@@ -211,6 +211,21 @@ final class HerdrCoreLinkTests: XCTestCase {
         link.close()
     }
 
+    func testAnAttemptClosedBeforeItStartsRunsNothingOnTheServer() async throws {
+        let opener = FakeOpener()
+        let bridge = await opener.bridge()
+        let link = Self.link(opener)
+        link.open()
+        link.close()
+        link.open()
+        await bridge.serve(try CoreTest.hello())
+        let connected = try await Self.connected(link)
+        XCTAssertEqual(connected.generation, 2)
+        let opened = await opener.opened
+        XCTAssertEqual(opened, 1, "the attempt that was closed never ran connect")
+        link.close()
+    }
+
     func testClosingWhileConnectedClosesTheConnection() async throws {
         let opener = FakeOpener()
         let first = await opener.bridge()
