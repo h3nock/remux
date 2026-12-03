@@ -70,13 +70,13 @@ final class HerdrCoreLinks {
         }
     }
 
-    /// The server's settings changed: its link ends, and a new one, which signs in as saved now, takes the uses.
+    /// The server's settings are changing: its link ends, and a new one takes the uses. The new one stays closed until
+    /// a refresh opens it, which is once the address and the credential saved agree.
     func reset(_ serverID: SavedServer.ID) {
         guard let entry = entries[serverID] else { return }
         entry.link.onChange = nil
         entry.link.close()
         entry.link = makeLink(serverID)
-        if isActive, entry.uses > 0 { entry.link.open() }
     }
 
     /// The server is gone: its link ends, and its uses end with nothing to give back.

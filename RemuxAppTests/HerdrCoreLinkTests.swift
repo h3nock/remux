@@ -471,6 +471,34 @@ final class HerdrCoreLinksTests: XCTestCase {
         XCTAssertEqual(opened, 2)
     }
 
+    /// While a server's settings are being saved its link is closed even with its page on screen: opening then
+    /// would sign in to the old address with the new credential. The refresh after the save opens it.
+    func testAResetLinkStaysClosedUntilARefreshOpensIt() async throws {
+        let opener = FakeOpener()
+        let first = await opener.bridge()
+        let second = await opener.bridge()
+        let links = Self.links(opener)
+        let screen = Task { await links.hold(server) }
+        await first.serve(try CoreTest.hello() + HerdrCoreLinkTests.subscribed(terminals: []))
+        try await opener.waitForOpenings(1)
+        links.reset(server)
+        try await Self.waitUntil { await first.isClosed }
+        try await Task.sleep(for: .milliseconds(50))
+        var opened = await opener.opened
+        XCTAssertEqual(opened, 1, "nothing opens during the save")
+        let refresh = Task { await links.list(server) }
+        await second.serve(try CoreTest.hello() + HerdrCoreLinkTests.subscribed(terminals: []))
+        try await HerdrCoreLinkTests.serveDocument(second, version: 3)
+        await refresh.value
+        opened = await opener.opened
+        XCTAssertEqual(opened, 2)
+        let closed = await second.isClosed
+        XCTAssertFalse(closed, "the page still uses it")
+        screen.cancel()
+        await screen.value
+        try await Self.waitUntil { await second.isClosed }
+    }
+
     /// A refresh cancelled while it waits lets go at once.
     func testACancelledListLetsGo() async throws {
         let opener = FakeOpener()
