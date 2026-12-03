@@ -853,6 +853,10 @@ final class TmuxTerminalSessionShutdownDrainTests: XCTestCase {
             y: 0,
             width: 80,
             height: 24,
+            terminalX: 0,
+            terminalY: 0,
+            columns: 80,
+            rows: 24,
             currentCommand: "",
             currentPath: "",
             phase: phase

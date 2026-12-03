@@ -438,14 +438,9 @@ final class TmuxTerminalSession: ObservableObject {
         in topology: TmuxSessionController.TopologySnapshot
     ) -> GhosttySurfaceDisplayMetrics? {
         guard let viewportMeasurement,
-              let pane = topology.panes.first(where: { $0.id == paneID }),
-              let window = topology.windows.first(where: { $0.id == pane.windowID })
+              let pane = topology.panes.first(where: { $0.id == paneID })
         else { return nil }
-        let isVisibleZoomPane = window.zoomed && window.activePaneID == paneID
-        return viewportMeasurement.displayMetrics(
-            columns: isVisibleZoomPane ? window.width : pane.width,
-            rows: isVisibleZoomPane ? window.height : pane.height
-        )
+        return viewportMeasurement.displayMetrics(columns: pane.columns, rows: pane.rows)
     }
 
     // MARK: Keyboard resize (slide-then-swap)
@@ -652,6 +647,10 @@ final class TmuxTerminalSession: ObservableObject {
             for index in published.panes.indices where published.panes[index].id == hold.pane.id {
                 published.panes[index].width = hold.pane.width
                 published.panes[index].height = hold.pane.height
+                published.panes[index].terminalX = hold.pane.terminalX
+                published.panes[index].terminalY = hold.pane.terminalY
+                published.panes[index].columns = hold.pane.columns
+                published.panes[index].rows = hold.pane.rows
             }
         }
         topology = published

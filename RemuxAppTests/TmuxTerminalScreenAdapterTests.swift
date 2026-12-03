@@ -99,6 +99,10 @@ final class TmuxTerminalScreenAdapterTests: XCTestCase {
         y: UInt32 = 0,
         width: UInt32 = 80,
         height: UInt32 = 24,
+        terminalX: UInt32? = nil,
+        terminalY: UInt32? = nil,
+        columns: UInt32? = nil,
+        rows: UInt32? = nil,
         currentCommand: String = "",
         currentPath: String = ""
     ) -> TmuxSessionController.PaneInfo {
@@ -109,6 +113,10 @@ final class TmuxTerminalScreenAdapterTests: XCTestCase {
             y: y,
             width: width,
             height: height,
+            terminalX: terminalX ?? x,
+            terminalY: terminalY ?? y,
+            columns: columns ?? width,
+            rows: rows ?? height,
             currentCommand: currentCommand,
             currentPath: currentPath,
             phase: .live
@@ -385,11 +393,15 @@ final class TmuxTerminalScreenAdapterTests: XCTestCase {
                     currentCommand: "nvim",
                     currentPath: "/work/editor"
                 ),
+                // tmux gives the pane a zoomed window shows the window's size.
                 pane(
                     id: 11,
                     windowID: 1,
                     x: 40,
                     width: 40,
+                    terminalX: 0,
+                    columns: 80,
+                    rows: 24,
                     currentCommand: "node",
                     currentPath: "/work/server"
                 )
@@ -427,6 +439,101 @@ final class TmuxTerminalScreenAdapterTests: XCTestCase {
         XCTAssertEqual(panePicker.panes.map(\.currentPath), ["/work/editor", "/work/server"])
 
         await session.shutdown()
+    }
+
+    /// tmux keeps part of a pane's layout cell for itself where it draws a `pane-border-status` line (a row) or a
+    /// scrollbar (a column). The pane's terminal is drawn where tmux has it, here below a status line at the top
+    /// and right of a scrollbar on the left, and tmux's dividers stay between the cells.
+    func testPaneSmallerThanItsCellIsShownWhereTmuxHasIt() async throws {
+        let runtime = try GhosttyKitRuntime()
+        let session = makeSession(runtime: runtime)
+        let adapter = TmuxTerminalScreenAdapter()
+        adapter.activate(
+            session: session,
+            initialViewportHandler: { _, _, _ in }
+        )
+        func topology(zoomed: Bool) -> TmuxSessionController.TopologySnapshot {
+            TmuxSessionController.TopologySnapshot(
+                sessionName: "border-status-test",
+                windows: [
+                    TmuxSessionController.WindowInfo(
+                        id: 1, name: "split", active: true, zoomed: zoomed, width: 80, height: 24, activePaneID: 11
+                    )
+                ],
+                panes: [
+                    pane(id: 10, windowID: 1, width: 39, terminalX: 1, terminalY: 1, columns: 38, rows: 23),
+                    zoomed
+                        ? pane(
+                            id: 11, windowID: 1, x: 40, width: 40, terminalX: 1, terminalY: 1, columns: 79, rows: 23
+                        )
+                        : pane(
+                            id: 11, windowID: 1, x: 40, width: 40, terminalX: 41, terminalY: 1, columns: 39, rows: 23
+                        ),
+                ],
+                activeWindowID: 1
+            )
+        }
+
+        session.handleTopology(topology(zoomed: false))
+        var viewport = adapter.terminalScreenPresentationProjection.viewport
+        XCTAssertEqual(viewport.panes.map(\.normalFrame), [
+            .init(x: 0, y: 0, columns: 39, rows: 24),
+            .init(x: 40, y: 0, columns: 40, rows: 24),
+        ])
+        XCTAssertEqual(viewport.panes.map(\.visibleFrame), [
+            .init(x: 1, y: 1, columns: 38, rows: 23),
+            .init(x: 41, y: 1, columns: 39, rows: 23),
+        ])
+        XCTAssertEqual(viewport.paneLines, [
+            GhosttyPaneLine(orientation: .vertical, position: 39.5, start: -0.5, end: 24.5, ink: .separator, width: 1, cap: .butt),
+            GhosttyPaneLine(orientation: .vertical, position: 39.5, start: 12, end: 24.5, ink: .focus, width: 2, cap: .butt),
+        ], "the divider stays in tmux's border between the cells")
+
+        session.handleTopology(topology(zoomed: true))
+        viewport = adapter.terminalScreenPresentationProjection.viewport
+        XCTAssertEqual(viewport.panes.map(\.visibleFrame), [nil, .init(x: 1, y: 1, columns: 79, rows: 23)])
+        XCTAssertEqual(viewport.paneLines, [])
+
+        await session.shutdown()
+    }
+
+    /// A pane the user picks in a zoomed window is drawn at once, before tmux has zoomed it. Until then tmux's
+    /// rectangle for it is still its cell's, so it is drawn in the place tmux has for the pane it did zoom.
+    func testPanePickedInAZoomedWindowIsDrawnInTheZoomedPlaceBeforeTmuxZoomsIt() {
+        let window = TmuxSessionController.WindowInfo(
+            id: 1, name: "zoomed", active: true, zoomed: true, width: 80, height: 24, activePaneID: 11
+        )
+        let hidden = pane(id: 10, windowID: 1, width: 39, terminalX: 1, terminalY: 1, columns: 38, rows: 23)
+        let zoomed = pane(id: 11, windowID: 1, x: 40, width: 40, terminalX: 1, terminalY: 1, columns: 79, rows: 23)
+        let panes = [hidden, zoomed]
+        let zoomedPlace = GhosttyTerminalGridRect(x: 1, y: 1, columns: 79, rows: 23)
+
+        XCTAssertEqual(
+            TmuxTerminalScreenAdapter.visibleFrame(of: zoomed, isFocused: true, in: window, panes: panes),
+            zoomedPlace
+        )
+        XCTAssertNil(TmuxTerminalScreenAdapter.visibleFrame(of: hidden, isFocused: false, in: window, panes: panes))
+        XCTAssertEqual(
+            TmuxTerminalScreenAdapter.visibleFrame(of: hidden, isFocused: true, in: window, panes: panes),
+            zoomedPlace,
+            "the picked pane takes the window's place, not its old cell"
+        )
+        XCTAssertNil(TmuxTerminalScreenAdapter.visibleFrame(of: zoomed, isFocused: false, in: window, panes: panes))
+
+        // tmux has zoomed the picked pane: the kit names it the window's active pane with the layout, has it in
+        // the window's place and the other pane back in its cell.
+        let picked = pane(id: 10, windowID: 1, width: 39, terminalX: 1, terminalY: 1, columns: 79, rows: 23)
+        let left = pane(id: 11, windowID: 1, x: 40, width: 40, terminalX: 41, terminalY: 1, columns: 39, rows: 23)
+        let after = TmuxSessionController.WindowInfo(
+            id: 1, name: "zoomed", active: true, zoomed: true, width: 80, height: 24, activePaneID: 10
+        )
+        XCTAssertEqual(
+            TmuxTerminalScreenAdapter.visibleFrame(of: picked, isFocused: true, in: after, panes: [picked, left]),
+            zoomedPlace
+        )
+        XCTAssertNil(
+            TmuxTerminalScreenAdapter.visibleFrame(of: left, isFocused: false, in: after, panes: [picked, left])
+        )
     }
 
     /// Removing a window asks first, saying how many panes close with it; removing a pane asks only when it

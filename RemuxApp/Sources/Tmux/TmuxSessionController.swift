@@ -55,10 +55,19 @@ final class TmuxSessionController: @unchecked Sendable {
 
         let id: TmuxPaneID
         let windowID: TmuxWindowID
+        /// The pane's cell in its window's layout: where it is among the window's panes.
         let x: UInt32
         let y: UInt32
         var width: UInt32
         var height: UInt32
+        /// The pane's terminal in what the window shows, which its view is placed and sized for. It is tmux's
+        /// rectangle for the pane, not the cell: tmux keeps a row of the cell for a `pane-border-status` line and
+        /// columns for a scrollbar, which move the terminal when they are at the top or the left, and the pane a
+        /// zoomed window shows has the window's.
+        var terminalX: UInt32
+        var terminalY: UInt32
+        var columns: UInt32
+        var rows: UInt32
         let currentCommand: String
         let currentPath: String
         let phase: Phase
@@ -1904,6 +1913,10 @@ private struct TopologyAccumulator {
                 y: Self.uint32(pane.y),
                 width: Self.uint32(pane.width),
                 height: Self.uint32(pane.height),
+                terminalX: Self.uint32(pane.terminal_x),
+                terminalY: Self.uint32(pane.terminal_y),
+                columns: Self.uint32(pane.columns),
+                rows: Self.uint32(pane.rows),
                 currentCommand: decodeTmuxString(pane.current_command),
                 currentPath: decodeTmuxString(pane.current_path),
                 phase: pane.phase == GHOSTTY_TMUX_PANE_LIVE ? .live : .hydrating

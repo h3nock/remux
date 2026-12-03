@@ -85,6 +85,7 @@ final class TmuxKeyboardWindowSizeTests: XCTestCase {
                 window.panes.enumerated().map { index, paneID in
                     TmuxSessionController.PaneInfo(
                         id: paneID, windowID: window.id, x: 0, y: UInt32(index * 20), width: 50, height: 20,
+                        terminalX: 0, terminalY: UInt32(index * 20), columns: 50, rows: 20,
                         currentCommand: "vim", currentPath: "/", phase: .live
                     )
                 }

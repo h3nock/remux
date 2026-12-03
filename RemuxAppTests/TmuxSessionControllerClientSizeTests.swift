@@ -1619,7 +1619,7 @@ final class TmuxSessionControllerClientSizeTests: XCTestCase {
     /// The tmux client samples every pane around `refresh-client -C` so it
     /// can repeat tmux's resize of each pane.
     private static func clientResize(cols: Int, rows: Int) -> String {
-        let sample = "list-panes -s -F '#{pane_id};#{pane_width};#{pane_height};"
+        let sample = "list-panes -s -F '#{pane_id};#{pane_width};#{pane_height};#{pane_left};#{pane_top};"
             + "#{cursor_x};#{cursor_y};#{history_size};#{alternate_on};"
             + "#{?#{||:#{&&:#{window_zoomed_flag},#{pane_active}},#{&&:#{pane_at_top},#{pane_at_left}}},"
             + "#{window_layout};#{?window_zoomed_flag,#{window_visible_layout},},;}'"
@@ -1630,9 +1630,9 @@ final class TmuxSessionControllerClientSizeTests: XCTestCase {
     /// own client resize resized. The fixtures report tmux 3.1, which can't
     /// pause a pane, so the snapshot group goes out directly.
     private static func paneRecapture(_ paneID: Int) -> String {
-        "display-message -p -t %\(paneID) -F '#{pane_id};#{pane_width};#{pane_height};"
-            + "#{cursor_x};#{cursor_y};#{cursor_flag};#{cursor_shape};#{cursor_colour};"
-            + "#{cursor_blinking};#{alternate_on};#{alternate_saved_x};#{alternate_saved_y};"
+        "display-message -p -t %\(paneID) -F '#{pane_id};#{pane_width};#{pane_height};#{pane_left};#{pane_top};"
+            + "#{pane-scrollbars};#{cursor_x};#{cursor_y};#{cursor_flag};#{cursor_shape};#{cursor_colour};"
+            + "#{cursor_blinking};#{alternate_on};#{alternate-screen};#{alternate_saved_x};#{alternate_saved_y};"
             + "#{insert_flag};#{wrap_flag};#{keypad_flag};#{keypad_cursor_flag};#{origin_flag};"
             + "#{mouse_all_flag};#{mouse_button_flag};#{mouse_standard_flag};#{mouse_utf8_flag};"
             + "#{mouse_sgr_flag};#{history_size};"

@@ -150,12 +150,6 @@ final class TmuxTerminalScreenAdapter: ObservableObject {
             )
         }
 
-        let fullWindowFrame = GhosttyTerminalGridRect(
-            x: 0,
-            y: 0,
-            columns: window.width,
-            rows: window.height
-        )
         let focusedPaneID = effectiveFocusedPaneID
         let panes = topology.panes
             .filter { $0.windowID == activeWindowID }
@@ -174,9 +168,9 @@ final class TmuxTerminalScreenAdapter: ObservableObject {
                 return GhosttyTerminalViewportPresentationProjection.Pane(
                     id: surfaceID,
                     normalFrame: normalFrame,
-                    visibleFrame: window.zoomed
-                        ? (isFocused ? fullWindowFrame : nil)
-                        : normalFrame,
+                    visibleFrame: Self.visibleFrame(
+                        of: pane, isFocused: isFocused, in: window, panes: topology.panes
+                    ),
                     isFocused: isFocused,
                     currentCommand: pane.currentCommand,
                     currentPath: pane.currentPath
@@ -195,6 +189,23 @@ final class TmuxTerminalScreenAdapter: ObservableObject {
             isServerZoomed: window.zoomed,
             windowCount: topology.windows.count
         )
+    }
+
+    /// Where a pane's terminal is drawn, or nil for a pane its window doesn't show. It is tmux's rectangle for the
+    /// pane: in its cell, less what tmux keeps there for itself. A zoomed window shows one pane, in the place tmux
+    /// has for the pane it zoomed; a pane the user has just picked is drawn in that place until tmux zooms it.
+    /// tmux zooms a window's active pane, and GhosttyKit names the pane of a zoomed window's visible layout as its
+    /// active pane, so `window.activePaneID` is the zoomed pane as soon as the layout is.
+    static func visibleFrame(
+        of pane: TmuxSessionController.PaneInfo,
+        isFocused: Bool,
+        in window: TmuxSessionController.WindowInfo,
+        panes: [TmuxSessionController.PaneInfo]
+    ) -> GhosttyTerminalGridRect? {
+        guard window.zoomed else { return pane.terminalFrame }
+        guard isFocused else { return nil }
+        let zoomedPane = panes.first { $0.id == window.activePaneID && $0.windowID == window.id }
+        return (zoomedPane ?? pane).terminalFrame
     }
 
     private func rebuildTopologySnapshot() {
@@ -944,5 +955,11 @@ private extension TmuxSessionController.SplitDirection {
         case GHOSTTY_SPLIT_DIRECTION_DOWN: self = .down
         default: self = .right
         }
+    }
+}
+
+private extension TmuxSessionController.PaneInfo {
+    var terminalFrame: GhosttyTerminalGridRect {
+        GhosttyTerminalGridRect(x: terminalX, y: terminalY, columns: columns, rows: rows)
     }
 }

@@ -1002,7 +1002,7 @@ final class TmuxZoomOwnershipTests: XCTestCase {
 
     /// One line of the client's pane-state scan for a 44-row pane at the prompt.
     private static func paneState(_ id: Int, width: Int) -> String {
-        "%\(id);\(width);44;0;0;1;;;;0;4294967295;4294967295;0;1;0;0;0;0;0;0;0;0;0;0;43;8,16;VT10x;zsh;/tmp\n"
+        "%\(id);\(width);44;0;0;off;0;0;1;;;;0;1;4294967295;4294967295;0;1;0;0;0;0;0;0;0;0;0;0;43;8,16;VT10x;zsh;/tmp\n"
     }
 
     private static func policyTopology(zoomed: Bool) -> TmuxSessionController.TopologySnapshot {
@@ -1014,6 +1014,7 @@ final class TmuxZoomOwnershipTests: XCTestCase {
             panes: ([10, 11] as [TmuxPaneID]).map { id in
                 TmuxSessionController.PaneInfo(
                     id: id, windowID: 1, x: 0, y: 0, width: 39, height: 24,
+                    terminalX: 0, terminalY: 0, columns: 39, rows: 24,
                     currentCommand: "", currentPath: "", phase: .live
                 )
             },
