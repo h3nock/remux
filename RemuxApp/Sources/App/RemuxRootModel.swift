@@ -1068,7 +1068,7 @@ final class RemuxRootModel: ObservableObject {
             } catch {
                 guard isCurrentSetupAction(action) else { return nil }
                 connectionSetup = setupWithSubmissionIssue(
-                    .verificationFailed(Self.newServerVerificationMessage(for: error)),
+                    .verificationFailed(Self.newServerVerificationMessage(for: error, server: server)),
                     from: setup
                 )
                 return nil
@@ -2221,27 +2221,29 @@ final class RemuxRootModel: ObservableObject {
         }
     }
 
-    private static func newServerVerificationMessage(for error: any Error) -> String {
+    /// What Add Server says when the new server's check fails. A failure whose cause Remux knows says what the
+    /// session's panel says.
+    private static func newServerVerificationMessage(for error: any Error, server: SavedServer) -> String {
+        let reason = GhosttyTerminalDisconnectReasonClassifier.transportStartFailure(error)
+        if let causeMessage = reason.causeMessage(serverName: server.displayName) {
+            return causeMessage
+        }
         if let tailscaleCheckError = error as? TailscaleSSHCheckError {
             return tailscaleCheckError.localizedDescription
         }
         if let deviceKeyError = error as? SecureEnclaveSSHError {
             return deviceKeyError.localizedDescription
         }
-        if let keyError = error as? SSHPrivateKeyUnreadableError {
-            return keyError.localizedDescription
-        }
 
-        let reason = GhosttyTerminalDisconnectReasonClassifier.transportStartFailure(error)
         switch reason.kind {
         case .serverUnreachable:
-            return "Remux could not reach the server. Check the address, port, network, or VPN."
+            return "Remux couldn't reach the server. Check the address, port, network, or VPN."
         case .authentication:
             return "The server rejected these credentials. Check the user and authentication details."
         case .backendUnavailable:
             return reason.message
         case .hostKey:
-            return "Remux could not verify the SSH host key."
+            return "Remux couldn't verify the SSH host key."
         case .verificationExpired, .sessionEnded, .transportIO, .profile, .invalidSettings, .remoteExit, .runtime,
              .userClosed, .unknown:
             return error.localizedDescription
@@ -2338,7 +2340,7 @@ final class RemuxRootModel: ObservableObject {
         if let error = error as? SSHPrivateKeyInspectionError {
             validation.privateKey = error.localizedDescription
         } else {
-            validation.privateKey = "Private key could not be read."
+            validation.privateKey = "Private key couldn't be read."
         }
         return validation
     }

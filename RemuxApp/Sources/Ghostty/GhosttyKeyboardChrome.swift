@@ -71,6 +71,24 @@ enum GhosttyKeyboardChromeSizing {
     /// the bar can show, at `keyLabelFontSize` bold, it leaves all of them within half a point but pgup, whose
     /// descenders keep it 0.9 pt low.
     static let nameOpticalLift: CGFloat = 2.0 / 3
+
+    /// A modifier inside a key that holds it, as the ⇧ of ⇧tab, drawn a size down from the key's name.
+    static let comboModifierScale: CGFloat = 0.875
+    /// A key's symbol beside a modifier, a size down and bold, so its stroke matches a single symbol key's and the
+    /// pair fits inside a compact key.
+    static let comboSymbolPointSize: CGFloat = 14
+    /// The gap between a modifier and a key's symbol: their frames carry side bearings, so they sit a point closer.
+    static let comboSymbolSpacing: CGFloat = -1
+
+    /// Lifts a modifier beside a key's symbol so the two main shapes share the row, as measured on the filled shapes
+    /// of every modifier-and-symbol pair the bar can show.
+    static func comboModifierLift(forSymbol name: String) -> CGFloat {
+        switch name {
+        case "shift": 5.0 / 3
+        case "option": 4.0 / 3
+        default: 0
+        }
+    }
     static let pageDotSize: CGFloat = 5
     static let pageDotSpacing: CGFloat = 6
     /// Lifts the dots so they sit one dot above the group's edge and further below the labels, a descender's
@@ -153,6 +171,8 @@ struct GhosttyKeyboardChrome<ComposerContent: View>: View {
     let onToggleModifier: (ShortcutModifiers) -> Void
     let onShowShortcuts: () -> Void
     let sendKey: (GhosttySurfaceKeyEvent) -> Bool
+    /// Types a toolbar key's text with the modifiers the key holds.
+    let sendText: (String, ShortcutModifiers) -> Bool
     let composerContent: () -> ComposerContent
     var allowsTerminalKeys = true
 
@@ -320,7 +340,7 @@ struct GhosttyKeyboardChrome<ComposerContent: View>: View {
                 let isArmed = key.modifier.map(armedModifiers.contains) ?? false
                 accessoryKey(
                     label: key.toolbarLabel,
-                    accessibilityLabel: key.settingsTitle,
+                    accessibilityLabel: key.spokenName,
                     accessibilityHint: toolbarKeyAccessibilityHint(key),
                     accessibilityIdentifier: "terminal.toolbar-key.\(pageIndex * page.values.count + slot)",
                     accessibilityValue: isArmed ? "Armed" : nil,
@@ -473,7 +493,6 @@ struct GhosttyKeyboardChrome<ComposerContent: View>: View {
             accessibilityHint: accessibilityHint,
             accessibilityIdentifier: accessibilityIdentifier,
             accessibilityValue: accessibilityValue,
-            fontSize: GhosttyKeyboardChromeSizing.keyLabelFontSize,
             width: dockButtonWidth,
             height: GhosttyKeyboardChromeSizing.dockButtonHeight,
             isArmed: isArmed,
@@ -484,20 +503,22 @@ struct GhosttyKeyboardChrome<ComposerContent: View>: View {
     }
 
     private func activateToolbarKey(_ key: TerminalToolbarKey) -> Bool {
-        if let modifier = key.modifier {
+        switch key.action {
+        case .arm(let modifier):
             onToggleModifier(modifier)
             return true
+        case .key(let shortcutKey, let modifiers):
+            return sendKey(.init(keyCode: shortcutKey.ghosttyKeyCode, mods: modifiers.ghosttyModifiers))
+        case .text(let text, let modifiers):
+            return sendText(text, modifiers)
         }
-
-        guard let shortcutKey = key.shortcutKey else { return false }
-        return sendKey(.init(keyCode: shortcutKey.ghosttyKeyCode, mods: key.shortcutModifiers.ghosttyModifiers))
     }
 
     private func toolbarKeyAccessibilityHint(_ key: TerminalToolbarKey) -> String {
         if key.modifier != nil {
-            return "Arms \(key.settingsTitle) for the next terminal input."
+            return "Arms \(key.spokenName) for the next terminal input."
         }
-        return "Sends \(key.settingsTitle) to the terminal."
+        return "Sends \(key.spokenName) to the terminal."
     }
 
     private var dockButtonWidth: CGFloat {
@@ -651,6 +672,56 @@ private extension View {
     }
 }
 
+/// A toolbar key as the toolbar draws it, shared by the toolbar and the Toolbar Keys settings. Names are text; symbols
+/// come from SF Symbols, as the toolbar's other buttons, and the ⇧ of ⇧tab sits inline on the name's baseline.
+struct TerminalToolbarKeyLabelView: View {
+    let label: TerminalToolbarKeyLabel
+    /// Draws the key larger than the toolbar does, its sizes and measured optical corrections alike.
+    var scale: CGFloat = 1
+
+    var body: some View {
+        let nameFont = Font.system(size: GhosttyKeyboardChromeSizing.keyLabelFontSize * scale, weight: .bold)
+        let modifierFont = Font.system(
+            size: GhosttyKeyboardChromeSizing.keyLabelFontSize * GhosttyKeyboardChromeSizing.comboModifierScale * scale,
+            weight: .bold
+        )
+        let nameLift = CGSize(width: 0, height: -GhosttyKeyboardChromeSizing.nameOpticalLift * scale)
+        switch label {
+        case .name(let name):
+            Text(name)
+                .font(nameFont)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .opticalOffset(nameLift)
+        case .symbol(let symbol):
+            let offset = GhosttyKeyboardChromeSizing.opticalOffset(forSymbol: symbol)
+            Image(systemName: symbol)
+                .font(.system(size: GhosttyKeyboardChromeSizing.toolbarSymbolPointSize * scale, weight: .semibold))
+                .opticalOffset(CGSize(width: offset.width * scale, height: offset.height * scale))
+        case .modifierThenName(let modifier, let name):
+            // The modifier a size down, so ⇧ stands no taller than "tab" beside it and the label fits inside the key's
+            // disc.
+            (Text(Image(systemName: modifier)).font(modifierFont) + Text(name).font(nameFont))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .opticalOffset(nameLift)
+        case .modifierThenSymbol(let modifier, let symbol):
+            // Two images on one baseline, centred as a pair: a single symbol key's optical nudge isn't measured for a
+            // pair. The modifier is drawn as in ⇧tab and lifted onto the key symbol's main shape.
+            HStack(alignment: .firstTextBaseline, spacing: GhosttyKeyboardChromeSizing.comboSymbolSpacing * scale) {
+                Image(systemName: modifier)
+                    .font(modifierFont)
+                    .offset(y: -GhosttyKeyboardChromeSizing.comboModifierLift(forSymbol: modifier) * scale)
+                Image(systemName: symbol)
+                    .font(.system(size: GhosttyKeyboardChromeSizing.comboSymbolPointSize * scale, weight: .bold))
+            }
+            // One element, as the key's other labels are, so the key reads and is found once.
+            .accessibilityElement(children: .combine)
+            .fixedSize()
+        }
+    }
+}
+
 private struct GhosttyKeyboardKeyButton: View {
     /// How long a key is held to open Shortcuts: as long as iOS's own controls that act on a tap and open a menu on a
     /// hold, such as a button with a menu.
@@ -661,7 +732,6 @@ private struct GhosttyKeyboardKeyButton: View {
     let accessibilityHint: String?
     let accessibilityIdentifier: String
     let accessibilityValue: String?
-    var fontSize: CGFloat = 13
     var width: CGFloat = GhosttyKeyboardChromeSizing.dockButtonWidth
     var height: CGFloat = GhosttyKeyboardChromeSizing.dockButtonHeight
     var isArmed = false
@@ -674,33 +744,8 @@ private struct GhosttyKeyboardKeyButton: View {
     @State private var didHold = false
     private let discDiameter = GhosttyKeyboardChromeSizing.keyDiscDiameter
 
-    /// Names are text; symbols come from SF Symbols, as the toolbar's other buttons, and the ⇧ of ⇧tab sits inline on
-    /// the name's baseline.
-    @ViewBuilder
-    private var labelContent: some View {
-        switch label {
-        case .name(let name):
-            Text(name)
-                .font(.system(size: fontSize, weight: .bold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .opticalOffset(CGSize(width: 0, height: -GhosttyKeyboardChromeSizing.nameOpticalLift))
-        case .symbol(let symbol):
-            Image(systemName: symbol)
-                .font(.system(size: GhosttyKeyboardChromeSizing.toolbarSymbolPointSize, weight: .semibold))
-                .opticalOffset(GhosttyKeyboardChromeSizing.opticalOffset(forSymbol: symbol))
-        case .symbolThenName(let symbol, let name):
-            // The symbol a size down, so ⇧ stands no taller than "tab" beside it and the label fits inside the key's disc.
-            (Text(Image(systemName: symbol)).font(.system(size: fontSize * 0.875, weight: .bold))
-                + Text(name).font(.system(size: fontSize, weight: .bold)))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .opticalOffset(CGSize(width: 0, height: -GhosttyKeyboardChromeSizing.nameOpticalLift))
-        }
-    }
-
     var body: some View {
-        labelContent
+        TerminalToolbarKeyLabelView(label: label)
             .foregroundStyle(isArmed ? GhosttyPhoneChromePalette.armedKeyLabel : GhosttyPhoneChromePalette.chromeForeground)
             .frame(width: width, height: height)
             .background {

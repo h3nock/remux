@@ -94,11 +94,11 @@ enum KeychainSSHCredentialStoreError: LocalizedError, Sendable {
     var errorDescription: String? {
         switch self {
         case .loadFailed(let status):
-            return "Remux could not load the saved SSH credential from Keychain (\(status))."
+            return "Remux couldn't load the saved SSH credential from Keychain (\(status))."
         case .saveFailed(let status):
-            return "Remux could not save the SSH credential in Keychain (\(status))."
+            return "Remux couldn't save the SSH credential in Keychain (\(status))."
         case .deleteFailed(let status):
-            return "Remux could not delete the saved SSH credential from Keychain (\(status))."
+            return "Remux couldn't delete the saved SSH credential from Keychain (\(status))."
         case .invalidPayload:
             return "Remux received an invalid Keychain SSH credential payload."
         }
@@ -313,9 +313,9 @@ enum SecureEnclaveSSHError: LocalizedError {
         switch self {
         case .unavailable: "This device can't create this key."
         case .passcodeNotSet: "This key couldn’t be created because no device passcode is set."
-        case .keyUnusable: "This key no longer works on this device. Add a new key in Edit Server."
-        case .keyUnreadable: "Remux couldn't read this key on this device."
-        case .unavailableWhileLocked: "Saved sign-in details can't be read while this device is locked. Unlock it to connect."
+        case .keyUnusable: "This key no longer works on this device. Add a new key."
+        case .keyUnreadable: "Remux couldn't read the SSH key on this device."
+        case .unavailableWhileLocked: "Remux couldn't read your sign-in details while this device was locked."
         }
     }
 }

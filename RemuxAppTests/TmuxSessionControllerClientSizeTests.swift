@@ -865,6 +865,62 @@ final class TmuxSessionControllerClientSizeTests: XCTestCase {
         )
     }
 
+    /// The size this client asked for the window under the software keyboard is its own doing, also while tmux still
+    /// shows it after the size is cleared. A size another client gives the window afterwards is claimed back before
+    /// the next key, as on a window the keyboard never sized.
+    func testInputClaimsTheWindowBackFromAnotherClientAfterTheKeyboardSizeIsCleared() async throws {
+        let harness = try await readyController(
+            listWindowsBody: Self.onePaneWindow,
+            expectedPaneCount: 1,
+            tmuxVersion: "3.3"
+        )
+        let controller = harness.controller
+        var nextCommandNumber = harness.nextCommandNumber
+        // Answers every command written so far and returns what was written.
+        func answerWrites() async -> String {
+            let writes = harness.recorder.takeStrings().joined()
+            let count = writes.split(separator: "\n").reduce(0) { $0 + $1.components(separatedBy: " ; ").count }
+            controller.pump(Data(responseBlocks(count: count, commandNumber: &nextCommandNumber).utf8))
+            await drain(controller)
+            return writes
+        }
+        func showWindow(_ layout: String) async {
+            controller.pump(Data("%layout-change @0 \(layout) \(layout) *\n".utf8))
+            await drain(controller)
+            _ = await answerWrites()
+        }
+        func type(_ text: String) async -> String {
+            XCTAssertTrue(controller.sendInput(paneID: 0, Data(text.utf8)))
+            await drain(controller)
+            return await answerWrites()
+        }
+
+        controller.setKeyboardWindowSize((windowID: 0, cols: 83, rows: 25), unsupported: {
+            XCTFail("tmux 3.3 sizes one window")
+        })
+        await drain(controller)
+        let asked = await answerWrites()
+        XCTAssertTrue(asked.contains("refresh-client -C @0:83x25"), asked)
+        await showWindow("b7dd,83x25,0,0,0")
+        let underKeyboard = await type("a")
+        XCTAssertFalse(underKeyboard.contains("select-window"), "the keyboard's size is this client's own")
+        XCTAssertTrue(underKeyboard.contains("send-keys -H -t %0 61"), underKeyboard)
+
+        controller.setKeyboardWindowSize(nil, unsupported: {})
+        await drain(controller)
+        let cleared = await answerWrites()
+        XCTAssertTrue(cleared.contains("refresh-client -C @0:"), cleared)
+        let clearing = await type("b")
+        XCTAssertFalse(clearing.contains("select-window"), "tmux shows the cleared size until it applies the client's")
+        XCTAssertTrue(clearing.contains("send-keys -H -t %0 62"), clearing)
+
+        await showWindow("d4fd,189x49,0,0,0")
+        let afterTakeover = await type("c")
+        let claim = try XCTUnwrap(afterTakeover.range(of: "select-window\n"), "another client's size is claimed back")
+        let key = try XCTUnwrap(afterTakeover.range(of: "send-keys -H -t %0 63"), afterTakeover)
+        XCTAssertLessThan(claim.lowerBound, key.lowerBound, "the claim goes before the key")
+    }
+
     func testSelectedViewportResizePublishesRefreshThenClaimInOneWrite() async throws {
         let harness = try await readyController(
             listWindowsBody: Self.onePaneWindow,
@@ -1459,14 +1515,16 @@ final class TmuxSessionControllerClientSizeTests: XCTestCase {
         callbacks: TmuxSessionController.Callbacks = .init(),
         zoomOwner: TmuxZoomOwner? = nil,
         zoomMarks: String = "",
-        renderHoldTimeout: DispatchTimeInterval = TmuxSessionController.defaultRenderHoldTimeout
+        renderHoldTimeout: DispatchTimeInterval = TmuxSessionController.defaultRenderHoldTimeout,
+        tmuxVersion: String = "3.1"
     ) async throws -> ReadyControllerHarness {
         let harness = try await hydratingController(
             listWindowsBody: listWindowsBody,
             expectedPaneCount: expectedPaneCount,
             callbacks: callbacks,
             zoomOwner: zoomOwner,
-            renderHoldTimeout: renderHoldTimeout
+            renderHoldTimeout: renderHoldTimeout,
+            tmuxVersion: tmuxVersion
         )
         let hydration = harness.hydrationCommands.enumerated()
             .map { index, command in
@@ -1492,7 +1550,8 @@ final class TmuxSessionControllerClientSizeTests: XCTestCase {
         expectedPaneCount: Int,
         callbacks: TmuxSessionController.Callbacks = .init(),
         zoomOwner: TmuxZoomOwner? = nil,
-        renderHoldTimeout: DispatchTimeInterval = TmuxSessionController.defaultRenderHoldTimeout
+        renderHoldTimeout: DispatchTimeInterval = TmuxSessionController.defaultRenderHoldTimeout,
+        tmuxVersion: String = "3.1"
     ) async throws -> HydratingControllerHarness {
         let runtime = try GhosttyKitRuntime()
         let recorder = ControllerOutboundRecorder()
@@ -1526,7 +1585,7 @@ final class TmuxSessionControllerClientSizeTests: XCTestCase {
             ]
         )
         controller.pump(Data(
-            ("%begin 2 2 1\n3.1\n%end 2 2 1\n"
+            ("%begin 2 2 1\n\(tmuxVersion)\n%end 2 2 1\n"
                 + "%begin 3 3 1\n%end 3 3 1\n"
                 + "%begin 4 4 1\n\(listWindowsBody)%end 4 4 1\n").utf8
         ))
@@ -1560,7 +1619,7 @@ final class TmuxSessionControllerClientSizeTests: XCTestCase {
     /// The tmux client samples every pane around `refresh-client -C` so it
     /// can repeat tmux's resize of each pane.
     private static func clientResize(cols: Int, rows: Int) -> String {
-        let sample = "list-panes -s -F '#{pane_id};#{pane_width};#{pane_height};"
+        let sample = "list-panes -s -F '#{pane_id};#{pane_width};#{pane_height};#{pane_left};#{pane_top};"
             + "#{cursor_x};#{cursor_y};#{history_size};#{alternate_on};"
             + "#{?#{||:#{&&:#{window_zoomed_flag},#{pane_active}},#{&&:#{pane_at_top},#{pane_at_left}}},"
             + "#{window_layout};#{?window_zoomed_flag,#{window_visible_layout},},;}'"
@@ -1571,9 +1630,9 @@ final class TmuxSessionControllerClientSizeTests: XCTestCase {
     /// own client resize resized. The fixtures report tmux 3.1, which can't
     /// pause a pane, so the snapshot group goes out directly.
     private static func paneRecapture(_ paneID: Int) -> String {
-        "display-message -p -t %\(paneID) -F '#{pane_id};#{pane_width};#{pane_height};"
-            + "#{cursor_x};#{cursor_y};#{cursor_flag};#{cursor_shape};#{cursor_colour};"
-            + "#{cursor_blinking};#{alternate_on};#{alternate_saved_x};#{alternate_saved_y};"
+        "display-message -p -t %\(paneID) -F '#{pane_id};#{pane_width};#{pane_height};#{pane_left};#{pane_top};"
+            + "#{pane-scrollbars};#{cursor_x};#{cursor_y};#{cursor_flag};#{cursor_shape};#{cursor_colour};"
+            + "#{cursor_blinking};#{alternate_on};#{alternate-screen};#{alternate_saved_x};#{alternate_saved_y};"
             + "#{insert_flag};#{wrap_flag};#{keypad_flag};#{keypad_cursor_flag};#{origin_flag};"
             + "#{mouse_all_flag};#{mouse_button_flag};#{mouse_standard_flag};#{mouse_utf8_flag};"
             + "#{mouse_sgr_flag};#{history_size};"
@@ -1795,7 +1854,7 @@ private final class PaneWakeCounter {
 
     var callbacks: TmuxSessionController.Callbacks {
         var callbacks = TmuxSessionController.Callbacks()
-        callbacks.onActivePaneChanged = { [self] paneID in
+        callbacks.onActivePaneChanged = { [self] paneID, _, _ in
             MainActor.assumeIsolated {
                 if paneID == 0 { count += 1 }
             }

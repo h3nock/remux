@@ -527,12 +527,10 @@ final class RemuxAppUITests: XCTestCase {
             settingsForm.swipeUp()
         }
         toolbarKeys.tap()
-        app.buttons["settings.toolbar-keys.slot.0"].tap()
-        selectToolbarKey("Page Down")
-        app.buttons["settings.toolbar-keys.slot.1"].tap()
-        selectToolbarKey("Control")
-        app.buttons["settings.toolbar-keys.slot.2"].tap()
-        selectToolbarKey("Home")
+        chooseToolbarKey(slot: 0, "pageDown")
+        chooseToolbarKey(slot: 1, "control")
+        chooseToolbarKey(slot: 2, "home")
+        closeToolbarKeyPanel()
         app.navigationBars["Toolbar Keys"].buttons.firstMatch.tap()
         app.navigationBars["Settings"].buttons.firstMatch.tap()
 
@@ -1385,7 +1383,7 @@ final class RemuxAppUITests: XCTestCase {
 
         swipeToolbarKeys(from: keys[4], toLeft: true)
         XCTAssertTrue(waitUntilOnShownPage(keys[6]))
-        XCTAssertEqual(keys.suffix(3).map { $0.label }, ["Shift-Tab", "Alt", "Shift"])
+        XCTAssertEqual(keys.suffix(3).map { $0.label }, ["Shift + Tab", "Alt", "Shift"])
         XCTAssertFalse(isOnShownKeyPage(keys[3]))
         attachScreenshot(named: "toolbar-key-pages-3-keyboard-hidden")
 
@@ -1540,46 +1538,66 @@ final class RemuxAppUITests: XCTestCase {
         XCTAssertTrue(toolbarKeys.waitForExistence(timeout: 2))
         XCTAssertEqual(
             toolbarKeys.value as? String,
-            "Page 1: Control, Escape, Tab. Page 2: Enter, Up Arrow, Down Arrow. Page 3: Shift-Tab, Alt, Shift"
+            "Page 1: Control, Escape, Tab. Page 2: Enter, Up Arrow, Down Arrow. Page 3: Shift + Tab, Alt, Shift"
         )
         attachScreenshot(named: "settings-toolbar-keys-row-default")
         toolbarKeys.tap()
 
         XCTAssertTrue(app.navigationBars["Toolbar Keys"].waitForExistence(timeout: 2))
-        let first = app.buttons["settings.toolbar-keys.slot.0"]
-        let second = app.buttons["settings.toolbar-keys.slot.1"]
-        let third = app.buttons["settings.toolbar-keys.slot.2"]
-        XCTAssertEqual(first.value as? String, "Control")
-        XCTAssertEqual(second.value as? String, "Escape")
-        XCTAssertEqual(third.value as? String, "Tab")
+        let slots = (0..<9).map { app.buttons["settings.toolbar-keys.slot.\($0)"] }
+        XCTAssertEqual(slots.map { $0.value as? String }, [
+            "Control", "Escape", "Tab", "Enter", "Up Arrow", "Down Arrow", "Shift + Tab", "Alt", "Shift",
+        ])
         attachScreenshot(named: "settings-toolbar-keys-default")
 
-        first.tap()
-        XCTAssertTrue(app.navigationBars["First Key"].waitForExistence(timeout: 2))
-        attachScreenshot(named: "settings-toolbar-keys-picker")
-        selectToolbarKey("Page Down")
-        XCTAssertEqual(first.value as? String, "Page Down")
-
-        second.tap()
-        XCTAssertTrue(app.navigationBars["Second Key"].waitForExistence(timeout: 2))
-        selectToolbarKey("Page Down")
-        XCTAssertEqual(second.value as? String, "Page Down")
-
-        third.tap()
-        XCTAssertTrue(app.navigationBars["Third Key"].waitForExistence(timeout: 2))
-        selectToolbarKey("Home")
-        XCTAssertEqual(third.value as? String, "Home")
+        chooseToolbarKey(slot: 0, "pageDown")
+        XCTAssertEqual(slots[0].value as? String, "Page Down")
+        attachScreenshot(named: "settings-toolbar-keys-panel")
+        chooseToolbarKey(slot: 1, "control+c", holding: "control")
+        XCTAssertEqual(slots[1].value as? String, "Control + c")
+        XCTAssertTrue(app.navigationBars["Ctrl + Key"].staticTexts["Page 1 · Second Key"].exists)
+        chooseToolbarKey(slot: 2, "alt+shift+p", holding: "alt", capitals: true)
+        XCTAssertEqual(slots[2].value as? String, "Alt + Shift + P")
+        chooseToolbarKey(slot: 3, "shift+arrowUp", holding: "shift")
+        XCTAssertEqual(slots[3].value as? String, "Shift + Up Arrow")
+        chooseToolbarKey(slot: 5, "control+shift+c", holding: "control", capitals: true)
+        XCTAssertEqual(slots[5].value as? String, "Control + Shift + C")
+        // A slot holding a combination opens on all the keys, with its modifier's way into the combinations lit.
+        openToolbarKeyPanel(slot: 1)
+        let combinations = ["control", "alt", "shift"].map { app.buttons["settings.toolbar-keys.combinations.\($0)"] }
+        XCTAssertTrue(combinations[0].waitForExistence(timeout: 2))
+        XCTAssertEqual(combinations.map { $0.value as? String }, ["Control + c", "", ""])
+        XCTAssertEqual(combinations.map { $0.isSelected }, [true, false, false])
+        attachScreenshot(named: "settings-toolbar-keys-panel-combination")
+        chooseToolbarCharacter(slot: 4, "/", refusing: " ")
+        XCTAssertEqual(slots[4].value as? String, "/")
+        // A slot holding a character opens the alert on it; the character typed replaces it.
+        chooseToolbarCharacter(slot: 4, "|", over: "/")
+        XCTAssertEqual(slots[4].value as? String, "|")
+        // The last page's card sits lowest, where on a small phone the panel opens over it.
+        chooseToolbarKey(slot: 8, "home")
+        XCTAssertEqual(slots[8].value as? String, "Home")
+        closeToolbarKeyPanel()
         attachScreenshot(named: "settings-toolbar-keys-customized")
 
         let reset = app.buttons["settings.toolbar-keys.reset"]
         XCTAssertTrue(reset.waitForExistence(timeout: 2))
         reset.tap()
+        let confirm = app.alerts["Reset Toolbar Keys?"].buttons["Reset"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 2))
+        confirm.tap()
 
-        XCTAssertEqual(first.value as? String, "Control")
-        XCTAssertEqual(second.value as? String, "Escape")
-        XCTAssertEqual(third.value as? String, "Tab")
+        XCTAssertEqual(slots.prefix(5).map { $0.value as? String }, ["Control", "Escape", "Tab", "Enter", "Up Arrow"])
         XCTAssertFalse(reset.exists)
         attachScreenshot(named: "settings-toolbar-keys-reset")
+
+        // The footnote under the panel's pages is the way to Shortcuts.
+        openToolbarKeyPanel(slot: 0)
+        let footnote = app.buttons["settings.toolbar-keys.shortcuts-footnote"]
+        XCTAssertTrue(footnote.waitForExistence(timeout: 2))
+        footnote.tap()
+        XCTAssertTrue(app.navigationBars["Shortcuts"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.descendants(matching: .any)["settings.toolbar-keys.panel"].exists)
     }
 
     func testPrivateKeyAuthenticationFlowShowsActionsUntilKeySelected() {
@@ -1810,25 +1828,8 @@ final class RemuxAppUITests: XCTestCase {
         let keys = (0..<9).map { app.buttons["terminal.toolbar-key.\($0)"] }
         XCTAssertTrue(keys[0].waitForExistence(timeout: 5))
 
-        // Each check reads what arrives within a few seconds in raw mode and prints a marker it builds at run
-        // time, which the harness then finds in the pane.
-        func expectBytes(_ marker: String, _ expected: String, seconds: Int = 6, then act: () -> Void) {
-            sendTerminalCommand(
-                "python3 -c 'import os,select,sys,termios,tty; f=sys.stdin.fileno(); o=termios.tcgetattr(f); "
-                    + "tty.setraw(f); r=select.select([f],[],[],\(seconds))[0]; b=os.read(f,16) if r else b\"\"; "
-                    + "termios.tcsetattr(f,termios.TCSADRAIN,o); "
-                    + "print(\"REMUX_\(marker)_\" + (\"OK\" if b==\(expected) else \"BAD_\"+b.hex()))'"
-            )
-            // Raw mode discards what arrived before it, so the key waits until Python has had time to start.
-            RunLoop.current.run(until: Date().addingTimeInterval(2.5))
-            act()
-            RunLoop.current.run(until: Date().addingTimeInterval(Double(seconds) + 0.5))
-            recordLiveTmuxPaneCaptureExpectation(
-                sessionName: sessionName,
-                paneIndex: 1,
-                marker: "REMUX_\(marker)_OK",
-                includingHistory: true
-            )
+        func expectBytes(_ marker: String, _ expected: String, then act: () -> Void) {
+            expectLiveBytes(marker, expected, sessionName: sessionName, then: act)
         }
 
         // The third page holds Shift-Tab, Alt and Shift; swiping to it sends nothing.
@@ -1862,6 +1863,71 @@ final class RemuxAppUITests: XCTestCase {
         }
     }
 
+
+    /// Keys that hold a modifier, and a character key, set in Settings and sent from the toolbar. An armed modifier
+    /// adds to a key's own.
+    func testLiveToolbarKeysWithModifiersAndCharactersSendTheirBytesWhenConfigured() throws {
+        let sessionName = try generatedLiveLatencySessionName("key-combos")
+        defer {
+            cleanupGeneratedLiveLatencySessionIfPossible(sessionName)
+        }
+
+        try launchLiveSSHAppIfConfigured(traceRuntime: true, sessionNameOverride: sessionName)
+        openFirstSavedSession()
+        waitForLiveTerminalReady(timeout: 60)
+        XCTAssertTrue(app.buttons["terminal.toolbar-key.0"].waitForExistence(timeout: 5))
+
+        openHomeFromTerminal()
+        app.buttons["library.settings"].tap()
+        let toolbarKeys = app.buttons["settings.toolbar-keys"]
+        if !toolbarKeys.waitForExistence(timeout: 1) {
+            settingsForm.swipeUp()
+        }
+        toolbarKeys.tap()
+        chooseToolbarKey(slot: 0, "control+c", holding: "control")
+        chooseToolbarKey(slot: 1, "alt+shift+p", holding: "alt", capitals: true)
+        chooseToolbarKey(slot: 3, "alt+enter", holding: "alt")
+        chooseToolbarKey(slot: 4, "control+arrowUp", holding: "control")
+        chooseToolbarCharacter(slot: 2, "/")
+        app.navigationBars["Toolbar Keys"].buttons.firstMatch.tap()
+        app.navigationBars["Settings"].buttons.firstMatch.tap()
+        app.buttons["library.active-session.show"].firstMatch.tap()
+        waitForLiveTerminalReady(timeout: 10)
+
+        let keys = (0..<9).map { app.buttons["terminal.toolbar-key.\($0)"] }
+        XCTAssertTrue(keys[0].waitForExistence(timeout: 5))
+        XCTAssertEqual(keys.prefix(5).map { $0.label }, ["Control + c", "Alt + Shift + P", "/", "Alt + Enter", "Control + Up Arrow"])
+
+        expectLiveBytes("CTRL_C_KEY", "b\"\\x03\"", sessionName: sessionName) {
+            keys[0].tap()
+        }
+        expectLiveBytes("ALT_SHIFT_P_KEY", "b\"\\x1bP\"", sessionName: sessionName) {
+            keys[1].tap()
+        }
+        expectLiveBytes("SLASH_KEY", "b\"/\"", sessionName: sessionName) {
+            keys[2].tap()
+        }
+        swipeToolbarKeys(from: keys[1], toLeft: true)
+        XCTAssertTrue(waitUntilOnShownPage(keys[3]))
+        expectLiveBytes("ALT_ENTER_KEY", "b\"\\x1b\\r\"", sessionName: sessionName) {
+            keys[3].tap()
+        }
+        expectLiveBytes("CTRL_UP_KEY", "b\"\\x1b[1;5A\"", sessionName: sessionName) {
+            keys[4].tap()
+        }
+        // Page 3's Alt, armed, then the slash key from page 1: Alt adds to the character. Alt is armed once the reader
+        // runs, or it would apply to the reader's own command.
+        swipeToolbarKeys(from: keys[4], toLeft: true)
+        XCTAssertTrue(waitUntilOnShownPage(keys[6]))
+        expectLiveBytes("ARMED_ALT_SLASH", "b\"\\x1b/\"", sessionName: sessionName, seconds: 14) {
+            keys[7].tap()
+            swipeToolbarKeys(from: keys[7], toLeft: false)
+            XCTAssertTrue(waitUntilOnShownPage(keys[3]))
+            swipeToolbarKeys(from: keys[4], toLeft: false)
+            XCTAssertTrue(waitUntilOnShownPage(keys[0]))
+            keys[2].tap()
+        }
+    }
     func testLiveCustomizedToolbarKeysExecuteAndRetainSessionWhenConfigured() throws {
         let sessionName = try generatedLiveLatencySessionName("toolbar-keys")
         defer {
@@ -1885,15 +1951,10 @@ final class RemuxAppUITests: XCTestCase {
         XCTAssertTrue(toolbarKeys.waitForExistence(timeout: 2))
         toolbarKeys.tap()
 
-        let firstSetting = app.buttons["settings.toolbar-keys.slot.0"]
-        let secondSetting = app.buttons["settings.toolbar-keys.slot.1"]
-        let thirdSetting = app.buttons["settings.toolbar-keys.slot.2"]
-        firstSetting.tap()
-        selectToolbarKey("Escape")
-        secondSetting.tap()
-        selectToolbarKey("Control")
-        thirdSetting.tap()
-        selectToolbarKey("Up Arrow")
+        chooseToolbarKey(slot: 0, "escape")
+        chooseToolbarKey(slot: 1, "control")
+        chooseToolbarKey(slot: 2, "arrowUp")
+        closeToolbarKeyPanel()
 
         app.navigationBars["Toolbar Keys"].buttons.firstMatch.tap()
         app.navigationBars["Settings"].buttons.firstMatch.tap()
@@ -1985,8 +2046,8 @@ final class RemuxAppUITests: XCTestCase {
             settingsForm.swipeUp()
         }
         changedToolbarKeys.tap()
-        app.buttons["settings.toolbar-keys.slot.1"].tap()
-        selectToolbarKey("Tab")
+        chooseToolbarKey(slot: 1, "tab")
+        closeToolbarKeyPanel()
         app.navigationBars["Toolbar Keys"].buttons.firstMatch.tap()
         app.navigationBars["Settings"].buttons.firstMatch.tap()
         app.buttons["library.active-session.show"].firstMatch.tap()
@@ -6335,15 +6396,117 @@ final class RemuxAppUITests: XCTestCase {
         }
     }
 
-    private func selectToolbarKey(_ title: String) {
-        let option = app.collectionViews.buttons[title].firstMatch
-        var swipes = 0
-        while !(option.waitForExistence(timeout: 1) && option.isHittable), swipes < 3 {
-            app.collectionViews.firstMatch.swipeUp()
-            swipes += 1
+    /// Reads what arrives within a few seconds in raw mode and prints a marker it builds at run time, which the
+    /// harness then finds in the pane. `expected` is a Python bytes literal.
+    private func expectLiveBytes(
+        _ marker: String,
+        _ expected: String,
+        sessionName: String,
+        seconds: Int = 6,
+        then act: () -> Void
+    ) {
+        sendTerminalCommand(
+            "python3 -c 'import os,select,sys,termios,tty; f=sys.stdin.fileno(); o=termios.tcgetattr(f); "
+                + "tty.setraw(f); r=select.select([f],[],[],\(seconds))[0]; b=os.read(f,16) if r else b\"\"; "
+                + "termios.tcsetattr(f,termios.TCSADRAIN,o); "
+                + "print(\"REMUX_\(marker)_\" + (\"OK\" if b==\(expected) else \"BAD_\"+b.hex()))'"
+        )
+        // Raw mode discards what arrived before it, so the key waits until Python has had time to start.
+        RunLoop.current.run(until: Date().addingTimeInterval(2.5))
+        act()
+        RunLoop.current.run(until: Date().addingTimeInterval(Double(seconds) + 0.5))
+        recordLiveTmuxPaneCaptureExpectation(
+            sessionName: sessionName,
+            paneIndex: 1,
+            marker: "REMUX_\(marker)_OK",
+            includingHistory: true
+        )
+    }
+
+    /// Picks a slot's key in Settings › Toolbar Keys: the slot's card opens the panel, or moves it to that slot, and the
+    /// key's tile applies it. `holding` opens that modifier's combinations first; `capitals` shows its capitals.
+    private func chooseToolbarKey(slot: Int, _ savedName: String, holding modifier: String? = nil, capitals: Bool = false) {
+        openToolbarKeyPanel(slot: slot)
+        if let modifier {
+            let combinations = app.buttons["settings.toolbar-keys.combinations.\(modifier)"]
+            XCTAssertTrue(combinations.waitForExistence(timeout: 2), modifier)
+            combinations.tap()
         }
-        XCTAssertTrue(option.isHittable)
-        option.tap()
+        if capitals {
+            let capitalsTile = app.buttons["settings.toolbar-keys.capitals"]
+            XCTAssertTrue(capitalsTile.waitForExistence(timeout: 2))
+            capitalsTile.tap()
+        }
+        let tile = app.buttons["settings.toolbar-keys.choice.\(savedName)"]
+        XCTAssertTrue(tile.waitForExistence(timeout: 2), savedName)
+        tile.tap()
+    }
+
+    /// Saves a slot's character from the panel's Character alert, typed over the character it opens on (`current`,
+    /// empty for a slot that holds none), then closes the panel. `refused`, typed first, must leave the field as it was.
+    private func chooseToolbarCharacter(
+        slot: Int, _ character: String, over current: String = "", refusing refused: String? = nil
+    ) {
+        openToolbarKeyPanel(slot: slot)
+        let tile = app.buttons["settings.toolbar-keys.choice.character"]
+        XCTAssertTrue(tile.waitForExistence(timeout: 2))
+        tile.tap()
+        let alert = app.alerts["Custom Character"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 2))
+        let field = alert.textFields.firstMatch
+        let save = alert.buttons["Set"]
+        XCTAssertTrue(field.waitForExistence(timeout: 2))
+        // An empty field reads as its placeholder.
+        func shows(_ text: String) -> Bool {
+            let expected = text.isEmpty ? (field.placeholderValue ?? "") : text
+            let shown = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: field)
+            return XCTWaiter.wait(for: [shown], timeout: 2) == .completed
+        }
+        XCTAssertTrue(shows(current), "the alert opens on \(current.debugDescription)")
+        XCTAssertEqual(save.isEnabled, !current.isEmpty, "Save for \(current.debugDescription)")
+        if let refused {
+            field.typeText(refused)
+            XCTAssertTrue(shows(current), "the field took \(refused.debugDescription)")
+            XCTAssertEqual(save.isEnabled, !current.isEmpty, "Save after \(refused.debugDescription)")
+        }
+        field.typeText(character)
+        XCTAssertTrue(shows(character), "\(character.debugDescription) replaces \(current.debugDescription)")
+        XCTAssertTrue(waitUntil(save, isEnabled: true, timeout: 2), character)
+        save.tap()
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 2))
+        closeToolbarKeyPanel()
+    }
+
+    /// Opens the panel on a slot, or moves it there, and waits until it shows that slot's first page: a page pushed
+    /// for the slot before is left as the panel moves, and its tiles would still be found until then. A card the open
+    /// panel covers is first scrolled clear of it, from the cards still showing above the panel; a card the panel
+    /// opens over must come to rest clear of it by itself.
+    private func openToolbarKeyPanel(slot: Int) {
+        let card = app.buttons["settings.toolbar-keys.slot.\(slot)"]
+        let panel = app.descendants(matching: .any)["settings.toolbar-keys.panel"]
+        let panelClose = app.buttons["settings.toolbar-keys.panel.close"]
+        for _ in 0..<4 where panelClose.exists && card.frame.maxY > panelClose.frame.minY {
+            let grip = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: app.frame.midX, dy: panelClose.frame.minY - 60))
+            grip.press(forDuration: 0.1, thenDragTo: grip.withOffset(CGVector(dx: 0, dy: -160)))
+        }
+        card.tap()
+        let subtitle = "Page \(slot / 3 + 1) · " + ["First Key", "Second Key", "Third Key"][slot % 3]
+        let panelBar = app.navigationBars.matching(NSPredicate(format: "identifier == %@", "Choose Key")).firstMatch
+        XCTAssertTrue(panelBar.waitForExistence(timeout: 5), "Choose Key")
+        XCTAssertTrue(panelBar.staticTexts[subtitle].waitForExistence(timeout: 5), subtitle)
+        let deadline = Date().addingTimeInterval(3)
+        while card.frame.maxY > panel.frame.minY, Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        XCTAssertLessThanOrEqual(card.frame.maxY, panel.frame.minY, "slot \(slot) rests under the panel")
+    }
+
+    private func closeToolbarKeyPanel() {
+        let close = app.buttons["settings.toolbar-keys.panel.close"]
+        guard close.exists else { return }
+        close.tap()
+        XCTAssertFalse(app.descendants(matching: .any)["settings.toolbar-keys.panel"].waitForExistence(timeout: 2))
     }
 
     /// Presses the first key for each duration and notes whether Shortcuts opened, closing it again each time.

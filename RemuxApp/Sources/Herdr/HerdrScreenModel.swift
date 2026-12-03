@@ -90,7 +90,8 @@ final class HerdrScreenModel {
         case show(HerdrSurfaceGeometry, to: HerdrDestination?)
         case hide
         case find(HerdrFindIntent)
-        case resize(HerdrSurfaceGeometry)
+        /// `redrawOf`: the pane on screen whose rows the keyboard changes (`HerdrEngineFeed.resize`).
+        case resize(HerdrSurfaceGeometry, redrawOf: String?)
         case theme([HerdrHostThemeUpdate])
         case appActive(Bool)
         /// Input for a pane, or for a popup drawn from its frames; `delivered`, when given, learns whether
@@ -552,6 +553,8 @@ final class HerdrScreenModel {
         pendingReveal = (destination, bootID)
         guard let attempt = shownOpenAttempt else { return true }
         guard let destination = takePendingReveal() else { return false }
+        // A pick of the pane the user is already in, as a tap on the pane on screen, asks nothing of Herdr.
+        if case .place(.pane(let paneID)) = destination, paneID == userPaneID { return true }
         move(attempt, to: destination)
         return true
     }
@@ -774,6 +777,7 @@ final class HerdrScreenModel {
         measurement = measured
         popup.setViewport(cell: measured.cellMetrics, columns: measured.controlViewport.columns, rows: measured.controlViewport.rows)
         reconcileShellGeometry()
+        reconcileKeyboardRows()
         // The panes of a frame held off screen take a new cell size there, and the frame on screen keeps its
         // picture until they have drawn at it.
         for (paneID, surface) in pendingFrame == nil ? surfaces : stagedSurfaces {
@@ -1232,6 +1236,7 @@ final class HerdrScreenModel {
     /// attach: the panes it covered are drawn again.
     private func popupChanged() {
         reconcilePresentationActivity()
+        reconcileKeyboardRows()
         didChange()
     }
 
@@ -1340,6 +1345,8 @@ final class HerdrScreenModel {
         reconcilePresentationActivity()
         // A frame held while the move went elsewhere is the newest Herdr sent, as when the move was refused.
         showPreparedFrameIfReady()
+        // The tab the move landed on is judged for the keyboard now.
+        reconcileKeyboardRows()
         didChange()
     }
 
@@ -1807,6 +1814,9 @@ final class HerdrScreenModel {
     private func restart() {
         cancelRecovery()
         if let attempt { giveUp(attempt) }
+        // The new connection says hello at the screen's own rows and is judged from its own first frame.
+        keyboardRows = nil
+        if let full = shellGeometry() { geometry = full }
         attemptCount += 1
         let attempt = Attempt(id: attemptCount)
         self.attempt = attempt
@@ -1925,9 +1935,8 @@ final class HerdrScreenModel {
         case .hide:
             // Frames from here on show what leaving does, so the engine holds them before anything goes out.
             await feed.start(.hidden, within: connectionTiming.activation)
-        case .resize(let geometry):
-            await feed.resize(columns: geometry.cols, rows: geometry.rows)
-            await connection.resize(geometry)
+        case .resize(let geometry, let redrawOf):
+            await send(geometry, redrawOf: redrawOf, on: connection, feed: feed)
             await engine.setCellSize(widthPx: geometry.cellWidthPx, heightPx: geometry.cellHeightPx)
         case .theme(let updates):
             for update in updates {
@@ -1953,7 +1962,13 @@ final class HerdrScreenModel {
             // A newer move replaces a pick still queued here. A creation or close goes on, as the engine keeps
             // its command when a newer move replaces it (`HerdrCommandLane`).
             if case .place = destination, ask != attempt.moveAsks { return }
-            reconcileShellGeometry(forNavigation: true)
+            // A move goes at the screen's own size, sent here ahead of it: the tab it shows is sized for the keyboard
+            // once it lands, if eligible.
+            keyboardRows = nil
+            if let next = shellGeometry(), next != geometry {
+                geometry = next
+                await send(next, redrawOf: nil, on: connection, feed: feed)
+            }
             guard let geometry else { return moveTaken(ask, by: nil, on: attempt) }
             let request = await feed.start(
                 .moved(destination, fromAnotherTab: fromAnotherTab, columns: geometry.cols, rows: geometry.rows, zoom: zoomPolicy),
@@ -2012,20 +2027,34 @@ final class HerdrScreenModel {
         !stopped && self.attempt === attempt && !attempt.ended
     }
 
-    private func reconcileShellGeometry(forNavigation: Bool = false) {
-        guard let measurement,
-              !isSelected || !popup.resizesIndependently || forNavigation
+    private func send(
+        _ geometry: HerdrSurfaceGeometry,
+        redrawOf paneID: String?,
+        on connection: HerdrConnection,
+        feed: HerdrEngineFeed
+    ) async {
+        await feed.resize(columns: geometry.cols, rows: geometry.rows, redrawOf: paneID)
+        await connection.resize(geometry)
+    }
+
+    private func reconcileShellGeometry(forNavigation: Bool = false, redrawOf paneID: String? = nil) {
+        guard !isSelected || !popup.resizesIndependently || forNavigation,
+              let next = shellGeometry(), next != geometry
         else { return }
-        let next = HerdrSurfaceGeometry(
+        geometry = next
+        attempt?.ask(.resize(next, redrawOf: paneID))
+        resumeSizeWaiter()
+    }
+
+    /// The size the shell asks of Herdr: the screen's, with the keyboard's rows while it has them.
+    private func shellGeometry() -> HerdrSurfaceGeometry? {
+        guard let measurement else { return nil }
+        return HerdrSurfaceGeometry(
             cellWidthPx: measurement.cellMetrics.pixelWidth,
             cellHeightPx: measurement.cellMetrics.pixelHeight,
             cols: measurement.controlViewport.columns,
-            rows: measurement.controlViewport.rows
+            rows: keyboardRows ?? measurement.controlViewport.rows
         )
-        guard next != geometry else { return }
-        geometry = next
-        attempt?.ask(.resize(next))
-        resumeSizeWaiter()
     }
 
     /// The screen's size once it has one, or nil when the attempt is over or `deadline` passed before
@@ -2255,6 +2284,11 @@ final class HerdrScreenModel {
         let wanted = isOnScreen
         guard wanted != attempt.wantsShown else { return }
         let destination = wanted ? takePendingReveal() : nil
+        // The session leaves at the screen's own rows, asked ahead of the hide; its next show asks for them too.
+        if !wanted, keyboardRows != nil {
+            keyboardRows = nil
+            reconcileShellGeometry(forNavigation: true)
+        }
         // An accepted navigation sizes the view it is about to show. An ordinary resume keeps a popup's
         // covered shell size, including while its attachment is being opened again.
         if wanted { reconcileShellGeometry(forNavigation: destination != nil) }
@@ -2391,12 +2425,15 @@ final class HerdrScreenModel {
         if pendingFrame == nil, frame.layout == layout, !shown.contains(where: lacksRenderer) {
             presentedFrame = frame.presented
             acknowledgeShownAgents()
+            // A new connection's first frame can be the layout on screen: it is judged for the keyboard as its own.
+            reconcileKeyboardRows()
             return false
         }
         if holdsScreen(for: frame.layout) {
             pendingFrame = frame
             stage()
             showPreparedFrameIfReady()
+            reconcileKeyboardRows()
         } else {
             let discarded = stagedSurfaces.values
             stagedSurfaces.removeAll()
@@ -2531,6 +2568,8 @@ final class HerdrScreenModel {
         acknowledgeShownAgents()
         reconcilePresentationActivity()
         closeReleasedSurfaces()
+        // The frame on screen can change the keyboard's call: a split closed, a zoom or popup ended, another tab.
+        reconcileKeyboardRows()
     }
 
     /// Closes the retired surfaces the screen has let go of: a view out of the window, or one whose pane shows
@@ -2788,6 +2827,56 @@ final class HerdrScreenModel {
             isSwitchingCueDue = true
             didChange()
         }
+    }
+
+    // MARK: - Keyboard resize (slide-then-swap)
+
+    /// The rows above the software keyboard, nil while it is down.
+    private var keyboardTargetRows: UInt16?
+    /// The rows the keyboard gives the shell, nil for the screen's own: what the keyboard's call is compared against.
+    private var keyboardRows: UInt16?
+
+    /// The terminal area above the software keyboard, or nil when it is down.
+    func updateKeyboardViewport(_ request: GhosttyKeyboardViewportRequest?) {
+        guard !stopped else { return }
+        if let request {
+            guard let runtime, let rows = (try? runtime.measureTmuxViewport(size: request.size, scale: request.scale))?.rows
+            else { return }
+            keyboardTargetRows = rows
+        } else {
+            keyboardTargetRows = nil
+        }
+        reconcileKeyboardRows()
+    }
+
+    /// The pane the keyboard can resize in `layout`, the newest frame of this connection: the only pane of a tab on
+    /// screen, not zoomed and with no popup, whose program is on the alternate screen. Everything else only slides.
+    private func keyboardEligiblePane(in layout: HerdrPaneLayout?, connection: UInt64?) -> String? {
+        guard isSelected, !popup.takesInput, connection != nil, connection == attempt?.id, let layout,
+              layout.popup == nil, let tab = layout.tab, !tab.zoomed,
+              layout.panes.count == 1, let pane = layout.panes.first, pane.innerRect != nil, pane.alternateScreen
+        else { return nil }
+        return pane.paneID
+    }
+
+    /// Makes the rows the shell asks of Herdr match what the keyboard calls for, judged from the newest frame Herdr
+    /// drew (the pending one, else the one on screen), acting only on a difference. It runs after anything that can
+    /// change the call: the keyboard, a frame, a popup, the selection, the screen's size, a move landing. A move in
+    /// flight decides nothing until it lands. A change of rows for the pane on screen has the engine hold its
+    /// picture until its program has redrawn (`redrawOf`); any other change shows as it comes.
+    private func reconcileKeyboardRows() {
+        guard !stopped, attempt?.move == nil, keyboardTargetRows != nil || keyboardRows != nil, let measurement
+        else { return }
+        let paneID = keyboardEligiblePane(
+            in: pendingFrame?.layout ?? layout,
+            connection: pendingFrame?.connection ?? presentedFrame?.connection
+        )
+        let wanted = keyboardTargetRows.flatMap { rows in
+            paneID != nil && rows < measurement.controlViewport.rows ? rows : nil
+        }
+        guard wanted != keyboardRows else { return }
+        keyboardRows = wanted
+        reconcileShellGeometry(redrawOf: paneID)
     }
 
     // MARK: - Reporting

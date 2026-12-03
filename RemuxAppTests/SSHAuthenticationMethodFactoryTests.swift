@@ -70,13 +70,10 @@ final class SSHAuthenticationMethodFactoryTests: XCTestCase {
         ))
 
         XCTAssertThrowsError(try SSHAuthenticationMethodFactory.prepare(username: "test", credential: credential)) {
-            XCTAssertTrue($0 is SSHPrivateKeyUnreadableError, "\($0)")
+            XCTAssertEqual(($0 as? SSHPrivateKeyUnreadableError)?.isEncrypted, true, "\($0)")
             let reason = GhosttyTerminalDisconnectReasonClassifier.transportStartFailure($0)
             XCTAssertEqual(reason.kind, .authentication)
-            XCTAssertEqual(
-                reason.message,
-                "This private key couldn't be read with this passphrase, or isn't in a format Remux supports."
-            )
+            XCTAssertEqual(reason.cause, .keyCantBeUsed)
         }
     }
 

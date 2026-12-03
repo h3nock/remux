@@ -153,9 +153,10 @@ struct GhosttyTerminalInputController: Equatable {
     }
 
     /// The text to send for typed text. An armed modifier applies to it unless `appliesModifiers` is false, as for
-    /// a draft an app action finishes, which leaves it armed for that action's own key.
-    mutating func receiveText(_ text: String, appliesModifiers: Bool = true) -> String {
-        appliesModifiers ? modifierState.apply(to: text) : text
+    /// a draft an app action finishes, which leaves it armed for that action's own key. `holding` is what a toolbar
+    /// key sends with its text, added to the armed modifiers.
+    mutating func receiveText(_ text: String, holding: ShortcutModifiers = [], appliesModifiers: Bool = true) -> String {
+        appliesModifiers ? modifierState.apply(to: text, holding: holding) : text
     }
 
     /// A paste isn't the key armed modifiers wait for, so it turns them off rather than leaving them armed for
