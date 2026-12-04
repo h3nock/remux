@@ -143,7 +143,70 @@ final class HerdrCoreLayoutDocumentTests: XCTestCase {
         XCTAssertNil(root.title(of: "t3"))
     }
 
-    private static func read(_ result: String) throws -> HerdrCoreLayoutDocument {
-        try JSONDecoder().decode(HerdrCoreLayoutDocument.self, from: Data(result.utf8))
+    // MARK: - Editing
+
+    /// A layout as core gives it back, its keys sorted, with what Remux doesn't model: a space's colour, a floating
+    /// block over a tab and one over a block, a block's size as a float and its title, a row's corners, a tab root's
+    /// options, a tab's zoom, a top-level view, and a space and a tab without a name.
+    static let stored = ##"{"spaces":[{"color":"teal","folder":"/w","id":"s","name":"work","tabs":[{"floating":[{"pane":{"content":{"terminal":"t2"},"id":"q","type":"block"},"rect":[0.2,0.2,0.6,0.6]}],"id":"t","name":"","root":{"children":[{"content":{"terminal":"t1"},"id":"p","size":{"weight":1.0},"title":"café","type":"block"},{"content":{"mod":"board"},"floating":[{"content":{"terminal":"t3"},"edge":"bottom","id":"f"}],"id":"m","type":"block"}],"corners":{"outside":"#000","radii":[4.0,4.0,0.0,0.0]},"id":"t","options":{"zebra":{"default":true,"future_field":42,"kind":"switch","label":"Zebra"}},"type":"row"},"zoom":null},{"id":"u","root":{"children":[],"id":"u","type":"column"}}]},{"folder":"/x","id":"s2","tabs":[]}],"view":{"focus":"s","ratio":0.5}}"##
+
+    /// A rename changes that name and nothing else: everything Remux doesn't model, each number as written, and the
+    /// members' order come back as core gave them.
+    func testARenameChangesTheNameAlone() throws {
+        let document = try Self.read(#"{"value":\#(Self.stored),"version":7}"#)
+        XCTAssertEqual(try Self.text(document.applying(.renameTab(id: "t", name: "build"))),
+                       Self.stored.replacingOccurrences(of: #""id":"t","name":"""#, with: #""id":"t","name":"build""#))
+        XCTAssertEqual(try Self.text(document.applying(.renameSpace(id: "s", name: "mine"))),
+                       Self.stored.replacingOccurrences(of: #""name":"work""#, with: #""name":"mine""#))
+        // A name left out is added after the fields there.
+        XCTAssertEqual(try Self.text(document.applying(.renameSpace(id: "s2", name: "logs"))),
+                       Self.stored.replacingOccurrences(of: #""id":"s2","tabs":[]}"#, with: #""id":"s2","tabs":[],"name":"logs"}"#))
+        XCTAssertEqual(try Self.text(document.applying(.renameTab(id: "u", name: "x"))),
+                       Self.stored.replacingOccurrences(of: #""type":"column"}}"#, with: #""type":"column"},"name":"x"}"#))
+
+        let edited = try HerdrCoreLayoutDocument(value: try XCTUnwrap(document.applying(.renameTab(id: "t", name: "build"))), version: 7)
+        XCTAssertEqual(edited.spaces.first?.tabs.map(\.name), ["build", ""])
+        XCTAssertEqual(edited.spaces.first?.tabs.first?.root, document.spaces.first?.tabs.first?.root)
+    }
+
+    /// The order a document's own writer gave its members stays, sorted or not.
+    func testARenameKeepsTheMembersOrder() throws {
+        let document = try Self.read(#"{"value":{"spaces":[{"tabs":[],"name":"a","id":"s"}],"b":1,"a":2.50},"version":1}"#)
+        XCTAssertEqual(try Self.text(document.applying(.renameSpace(id: "s", name: "z"))),
+                       #"{"spaces":[{"tabs":[],"name":"z","id":"s"}],"b":1,"a":2.50}"#)
+    }
+
+    /// Trimmed as the desktop's `space.rename` and `tab.rename` trim, so an empty name gives the automatic one back.
+    func testANameIsTrimmedAsTheDesktopTrimsIt() throws {
+        let document = try Self.read(#"{"value":\#(Self.stored),"version":7}"#)
+        XCTAssertEqual(try Self.text(document.applying(.renameSpace(id: "s", name: " \n\t\u{3000}"))),
+                       Self.stored.replacingOccurrences(of: #""name":"work""#, with: #""name":"""#))
+        XCTAssertEqual(HerdrCoreLayoutDocument.trimmed("\u{3000} a  b \u{85}"), "a  b")
+        XCTAssertEqual(HerdrCoreLayoutDocument.trimmed("build"), "build")
+    }
+
+    /// A rename to the name the desktop reads there already, one left out being empty, leaves the document as it is.
+    func testARenameToTheNameAPlaceHasChangesNothing() throws {
+        let document = try Self.read(#"{"value":\#(Self.stored),"version":7}"#)
+        XCTAssertEqual(try Self.text(document.applying(.renameSpace(id: "s", name: " work"))), Self.stored)
+        XCTAssertEqual(try Self.text(document.applying(.renameTab(id: "t", name: ""))), Self.stored)
+        XCTAssertEqual(try Self.text(document.applying(.renameSpace(id: "s2", name: " "))), Self.stored, "a name left out")
+    }
+
+    /// What the edit names must be in the document, as what it is.
+    func testAnEditOfWhatIsntThereIsNone() throws {
+        let document = try Self.read(#"{"value":\#(Self.stored),"version":7}"#)
+        XCTAssertNil(document.applying(.renameTab(id: "gone", name: "x")))
+        XCTAssertNil(document.applying(.renameSpace(id: "t", name: "x")), "a tab's id")
+        XCTAssertNil(document.applying(.renameTab(id: "s", name: "x")), "a space's id")
+        XCTAssertNil(try Self.read(#"{"value":null,"version":0}"#).applying(.renameSpace(id: "s", name: "x")))
+    }
+
+    private static func text(_ value: HerdrCoreJSON?) throws -> String {
+        String(decoding: try XCTUnwrap(value).bytes, as: UTF8.self)
+    }
+
+    static func read(_ result: String) throws -> HerdrCoreLayoutDocument {
+        try HerdrCoreLayoutDocument(result: HerdrCoreJSON(parsing: Array(result.utf8)))
     }
 }

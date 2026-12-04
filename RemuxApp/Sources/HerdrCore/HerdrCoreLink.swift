@@ -48,6 +48,8 @@ final class HerdrCoreLink {
     @ObservationIgnored private var liveCoreID: String?
     /// The connection `live` came from.
     @ObservationIgnored private var liveGeneration: UInt64?
+    /// Where the current connection's layout edits go, and that connection's generation.
+    @ObservationIgnored private var following: (generation: UInt64, live: HerdrCoreLive.Following)?
 
     init(openBridge: @escaping BridgeOpener) {
         self.openBridge = openBridge
@@ -65,6 +67,25 @@ final class HerdrCoreLink {
         guard case .connected(let connected) = state, liveGeneration == connected.generation, let live,
               live.document != nil || live.documentFailure != nil else { return nil }
         return (connected.hello.core.id, live)
+    }
+
+    /// The current connection's layout while it can be edited: its latest read succeeded, so it is the layout core
+    /// holds as far as Remux knows; nil otherwise, as the desktop writes only a layout it has read (app `window.rs`
+    /// `flush_documents`, `Slot::available`).
+    var editableLayout: HerdrCoreLayoutDocument? {
+        guard let live = listed?.live, live.documentFailure == nil else { return nil }
+        return live.document
+    }
+
+    /// Writes `edit`, made in `layout`, on the current connection, in the layout it holds unless another screen's has
+    /// overtaken `layout`; `live` follows what came of it. Returns once core has answered, or the connection ended.
+    /// Never repeated: a connection that ends first is `.ended`, and the next connection's read says whether core
+    /// holds it.
+    func write(_ edit: HerdrCoreLayoutDocument.Edit, in layout: HerdrCoreLayoutDocument) async -> HerdrCoreLayoutWrite {
+        guard case .connected(let connected) = state, let following, following.generation == connected.generation else {
+            return .ended
+        }
+        return await following.live.write(edit, in: layout)
     }
 
     /// Opens core, once, from idle.
@@ -113,10 +134,13 @@ final class HerdrCoreLink {
         var failure: any Error = HerdrCoreConnectionError.closed
         do {
             // The subscription and a read of the layout go in the hello's write.
-            let states = try await HerdrCoreLive.states(of: connection)
+            let followed = try await HerdrCoreLive.follow(connection)
             let hello = try await connection.open()
-            if isCurrent(attempt) { connected(Connected(connection: connection, hello: hello, generation: attempt)) }
-            for try await state in states where isCurrent(attempt) {
+            if isCurrent(attempt) {
+                following = (attempt, followed)
+                connected(Connected(connection: connection, hello: hello, generation: attempt))
+            }
+            for try await state in followed.states where isCurrent(attempt) {
                 live = state
                 liveCoreID = hello.core.id
                 liveGeneration = attempt
@@ -125,6 +149,7 @@ final class HerdrCoreLink {
         } catch {
             failure = error
         }
+        if following?.generation == attempt { following = nil }
         // A connection that ended has closed its bridge already; one whose subscription failed closes it here, before
         // anyone hears of the failure.
         await connection.close()

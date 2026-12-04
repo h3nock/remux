@@ -387,6 +387,48 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertTrue(opened, "the session opens the server's link again, once the refresh let it go")
     }
 
+    /// A saved space takes the name core lists it by now, so Recent and Home show the one it has; a saved session that
+    /// is one terminal keeps the name it was saved with, as the list names it by the terminal's title.
+    func testSavedHerdrCoreSpacesTakeTheirListedNames() async throws {
+        let pair = makePasswordBackedServer()
+        let layout = #"{"spaces":[{"id":"s1","name":"home","tabs":[]}]}"#
+        let harness = makeHarness(
+            servers: [pair.server],
+            identities: [pair.identity],
+            herdrCoreBridgeOpener: { _, _, _ in
+                try await Self.herdrCore(layout: layout, terminals: [HerdrCoreTerminalsTests.record("t1", title: "vim")])
+            }
+        )
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        await harness.model.load()
+        await harness.model.refreshSessionsAndWait(for: pair.server.id)
+        let core = try XCTUnwrap(harness.model.sessionDiscovery(for: pair.server.id).herdrCore.sessions.first?.core?.core)
+        let space = SavedWorkspace(
+            serverID: pair.server.id, backend: .herdrCore, sessionName: "work",
+            core: HerdrCoreSessionID(core: core, place: .space("s1"))
+        )
+        let terminal = SavedWorkspace(
+            serverID: pair.server.id, backend: .herdrCore, sessionName: "shell",
+            core: HerdrCoreSessionID(core: core, place: .terminal("t1"))
+        )
+        try await harness.profileRepository.saveWorkspace(space)
+        try await harness.profileRepository.saveWorkspace(terminal)
+        await harness.model.load()
+        XCTAssertEqual(harness.model.library.workspace(id: space.id)?.sessionName, "work")
+
+        await harness.model.refreshSessionsAndWait(for: pair.server.id)
+        let followed = await waitUntil { harness.model.library.workspace(id: space.id)?.sessionName == "home" }
+        XCTAssertTrue(followed)
+        let saved = try await harness.profileRepository.loadSnapshot()
+        XCTAssertEqual(saved.workspace(id: space.id)?.sessionName, "home")
+        XCTAssertEqual(saved.workspace(id: terminal.id)?.sessionName, "shell")
+        XCTAssertEqual(
+            harness.model.sessionDiscovery(for: pair.server.id).herdrCore.sessions.first { $0.core?.place == .terminal("t1") }?.name,
+            "vim",
+            "listed by its title"
+        )
+    }
+
     /// A saved space core no longer lists opens to say it has ended, with nothing attached: its row can be tapped
     /// before the server's list is in, and a space's id never comes back.
     func testASavedSpaceThatIsGoneSaysItHasEnded() async throws {
@@ -6705,6 +6747,11 @@ private actor TestConnectionProfileRepository: ConnectionProfileRepository {
         }
 
         upsert(workspace, into: &workspaces)
+    }
+
+    func saveSessionName(_ name: String, ofWorkspace id: SavedWorkspace.ID) async throws {
+        guard let index = workspaces.firstIndex(where: { $0.id == id }) else { return }
+        workspaces[index].sessionName = name
     }
 
     func saveIdentity(_ identity: SSHIdentity) async throws {

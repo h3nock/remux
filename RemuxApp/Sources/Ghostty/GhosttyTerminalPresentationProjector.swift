@@ -615,6 +615,8 @@ struct GhosttyPaneSelectionSheetTopologyProjection: Equatable, Sendable {
 struct TerminalRenameField: Equatable, Sendable {
     let name: String
     let placeholder: String
+    /// An empty name may be saved, which gives the automatic one back.
+    var allowsEmpty = false
 }
 
 /// What a close asks the user first, in its backend's words, as the selection sheets' dialog shows it.

@@ -6,7 +6,10 @@ import Foundation
 /// Remux reads only the fields it draws from. Each must have the type the desktop's own types give it, and a node the
 /// type, children and content its `Node` needs. A field the desktop gives a default may be absent but not null, as
 /// serde reads it there, so a document written wrong fails to read and the last one read stays.
-struct HerdrCoreLayoutDocument: Decodable, Equatable, Sendable {
+///
+/// It keeps the document as core holds it too, which Remux edits and writes back: what Remux doesn't change goes back
+/// as it came.
+struct HerdrCoreLayoutDocument: Equatable, Sendable {
     static let name = "herdr-app"
 
     struct Space: Decodable, Equatable, Sendable {
@@ -214,11 +217,9 @@ struct HerdrCoreLayoutDocument: Decodable, Equatable, Sendable {
 
     /// Core's version of the document: 0 while it was never written, and one more with each write.
     let version: UInt64
+    /// The document as core holds it, all of it; null for none.
+    let value: HerdrCoreJSON
     let spaces: [Space]
-
-    private enum CodingKeys: String, CodingKey {
-        case value, version
-    }
 
     private struct Value: Decodable {
         let spaces: [Space]
@@ -234,11 +235,99 @@ struct HerdrCoreLayoutDocument: Decodable, Equatable, Sendable {
 
     /// The document `doc.get` answered with, `{value, version}`. A null or absent value is an empty document, as the
     /// desktop reads it (app `mirror_sync.rs` `read`).
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        version = try container.decode(UInt64.self, forKey: .version)
-        spaces = try container.decodeIfPresent(Value.self, forKey: .value)?.spaces ?? []
+    init(result: HerdrCoreJSON) throws {
+        guard let version = result["version"]?.unsignedInteger else {
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "The layout has no version."))
+        }
+        try self.init(value: result["value"] ?? .null, version: version)
     }
+
+    /// `value` as core's document at `version`, read as the desktop reads it.
+    init(value: HerdrCoreJSON, version: UInt64) throws {
+        self.init(version: version, value: value, spaces: value == .null ? [] : try JSONDecoder().decode(Value.self, from: Data(value.bytes)).spaces)
+    }
+
+    private init(version: UInt64, value: HerdrCoreJSON, spaces: [Space]) {
+        self.version = version
+        self.value = value
+        self.spaces = spaces
+    }
+
+    /// The same document at `version`, as core numbers it once written.
+    func at(_ version: UInt64) -> HerdrCoreLayoutDocument {
+        HerdrCoreLayoutDocument(version: version, value: value, spaces: spaces)
+    }
+
+    // MARK: - Editing
+
+    /// A change Remux makes to the layout, by id, as the desktop's own command makes it.
+    enum Edit: Equatable, Sendable {
+        /// A space's name, as the desktop's `space.rename` sets it (app `window.rs`): trimmed, and empty for the
+        /// automatic one, its folder's name.
+        case renameSpace(id: String, name: String)
+        /// A tab's name, as the desktop's `tab.rename` sets it: trimmed, and empty for the automatic one, its number.
+        case renameTab(id: String, name: String)
+    }
+
+    /// The document's own JSON with `edit` made and everything else as it was; nil when what `edit` names isn't in the
+    /// document. A rename changes a name alone, so nothing under a tab's root moves, and one to the name the place has
+    /// changes nothing.
+    func applying(_ edit: Edit) -> HerdrCoreJSON? {
+        guard case .array(var spaces)? = value["spaces"] else { return nil }
+        // An id or a name left out is the empty one the desktop reads there (`mirror.rs`, `#[serde(default)]`).
+        func named(_ id: String) -> (HerdrCoreJSON) -> Bool {
+            { ($0["id"] ?? .string("")) == .string(id) }
+        }
+        func rename(_ place: inout HerdrCoreJSON, _ name: String) {
+            let name = HerdrCoreJSON.string(Self.trimmed(name))
+            if (place["name"] ?? .string("")) != name { place.set("name", to: name) }
+        }
+        switch edit {
+        case .renameSpace(let id, let name):
+            guard let index = spaces.firstIndex(where: named(id)) else { return nil }
+            rename(&spaces[index], name)
+        case .renameTab(let id, let name):
+            // The first tab of that id in the spaces' order, as the desktop finds it (`model.rs` `tab_mut`).
+            let found = spaces.indices.lazy.compactMap { index -> (Int, [HerdrCoreJSON], Int)? in
+                guard case .array(let tabs)? = spaces[index]["tabs"], let tab = tabs.firstIndex(where: named(id)) else { return nil }
+                return (index, tabs, tab)
+            }.first
+            guard var (space, tabs, tab) = found else { return nil }
+            rename(&tabs[tab], name)
+            spaces[space].set("tabs", to: .array(tabs))
+        }
+        var edited = value
+        edited.set("spaces", to: .array(spaces))
+        return edited
+    }
+
+    /// Without the white space at either end, as Rust's `str::trim` takes it off.
+    static func trimmed(_ name: String) -> String {
+        let scalars = name.unicodeScalars
+        guard let first = scalars.firstIndex(where: { !$0.properties.isWhitespace }),
+              let last = scalars.lastIndex(where: { !$0.properties.isWhitespace })
+        else { return "" }
+        return String(scalars[first...last])
+    }
+
+    /// Writes `value` as the connected core's document at `version`, the one its edit was read at, behind everything
+    /// queued before it: core refuses it with `conflict` once the document is at another version (core `api/doc.rs`
+    /// `doc_set`).
+    static func write(_ value: HerdrCoreJSON, at version: UInt64, on connection: HerdrCoreConnection) async throws -> HerdrCoreCall<Written> {
+        let params = HerdrCoreJSON.object([
+            .init(key: "name", value: .string(name)),
+            .init(key: "value", value: value),
+            .init(key: "version", value: .number(String(version))),
+        ])
+        return try await connection.call("doc.set", json: params, returning: Written.self)
+    }
+
+    /// `doc.set`'s result: the document's version now.
+    struct Written: Decodable, Sendable {
+        let version: UInt64
+    }
+
+    // MARK: - Reading
 
     /// A read of the connected core's own document, asked behind everything queued before it.
     struct Read: Sendable {
@@ -265,13 +354,15 @@ struct HerdrCoreLayoutDocument: Decodable, Equatable, Sendable {
     }
 
     /// `doc.get`'s result, holding why the document in it doesn't read, which a call whose result doesn't decode
-    /// leaves out.
+    /// leaves out. It is read from the reply as core wrote it (`HerdrCoreRPC.reply`), so the document's own JSON comes
+    /// with it.
     fileprivate struct Answer: Decodable, Sendable {
         let document: Result<HerdrCoreLayoutDocument, HerdrCoreDocumentFailure>
 
         init(from decoder: Decoder) {
             do {
-                document = .success(try HerdrCoreLayoutDocument(from: decoder))
+                let reply = try HerdrCoreJSON(parsing: decoder.userInfo[HerdrCoreRPC.reply] as? [UInt8] ?? [])
+                document = .success(try HerdrCoreLayoutDocument(result: reply["result"] ?? .null))
             } catch {
                 document = .failure(.unreadable(String(describing: error)))
             }

@@ -450,6 +450,69 @@ final class HerdrCoreScreenModel {
         return link?.live?.document?.spaces.first { $0.id == spaceID }?.tabs.first { $0.id == id }?.root
     }
 
+    // MARK: - Renaming
+
+    /// What renaming one of the space's tabs starts with, while the layout can be written and holds the tab: its name,
+    /// and its number as the automatic name an empty one gives it (app `model.rs` `tab_name`).
+    func renameField(ofTab id: String?) -> TerminalRenameField? {
+        guard let id, let space = editableSpace, let index = space.tabs.firstIndex(where: { $0.id == id }) else { return nil }
+        return TerminalRenameField(name: space.tabs[index].name, placeholder: String(index + 1), allowsEmpty: true)
+    }
+
+    /// What renaming the space starts with, while the layout can be written and holds the space: its name, and the
+    /// automatic name an empty one gives it, its first terminal's folder (app `model.rs` `space_name`).
+    var spaceRenameField: TerminalRenameField? {
+        guard let space = editableSpace, let listed = link?.listed else { return nil }
+        let automatic = HerdrCoreListing(core: listed.core, live: listed.live).spaces.first { $0.id == space.id }?.automaticName
+        return TerminalRenameField(name: space.name, placeholder: automatic ?? "", allowsEmpty: true)
+    }
+
+    /// Renames one of the space's tabs, as the desktop's `tab.rename` does; false when it isn't offered.
+    @discardableResult
+    func renameTab(_ id: String, to name: String) -> Bool {
+        guard renameField(ofTab: id) != nil else { return false }
+        write(.renameTab(id: id, name: name))
+        return true
+    }
+
+    /// Renames the space, as the desktop's `space.rename` does; false when it isn't offered.
+    @discardableResult
+    func renameSpace(to name: String) -> Bool {
+        guard let space = editableSpace else { return false }
+        write(.renameSpace(id: space.id, name: name))
+        return true
+    }
+
+    /// The session's space in the layout as it can be written; nil for a terminal's session, and while the layout
+    /// can't be written or doesn't hold the space, as one whose terminals' labels made it.
+    private var editableSpace: HerdrCoreLayoutDocument.Space? {
+        guard case .space(let id) = session.place, link?.listed?.core == session.core else { return nil }
+        return link?.editableLayout?.spaces.first { $0.id == id }
+    }
+
+    /// The link writes the edit, made in the layout shown; the screen says what kept it from the layout.
+    private func write(_ edit: HerdrCoreLayoutDocument.Edit) {
+        guard let link, let layout = link.editableLayout else { return }
+        Task { [weak self] in
+            let outcome = await link.write(edit, in: layout)
+            GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "layoutWrite", fields: ["outcome": "\(outcome)"])
+            guard let self, !self.stopped, let message = Self.message(outcome) else { return }
+            self.terminalScreenAdapter.presentFailure(message)
+        }
+    }
+
+    /// What the screen says of an edit that didn't reach the layout: a layout changed elsewhere in the desktop's words
+    /// (app `window.rs` `documents_updated`), and core's refusal in its own. Nothing for the rest: an edit that changes
+    /// nothing has nothing to say, an unanswered write shows in the layout once core's next change brings it, an ended
+    /// connection says so itself, and a place gone is gone from the screen.
+    nonisolated static func message(_ outcome: HerdrCoreLayoutWrite) -> String? {
+        switch outcome {
+        case .changedElsewhere: "Layout changed elsewhere. The other screen's layout is shown."
+        case .refused(let refusal): "Herdr core didn't save the layout: \(refusal.message)"
+        case .written, .unchanged, .notFound, .unanswered, .ended: nil
+        }
+    }
+
     /// A terminal as the session names it: its name, else its title as the desktop shows it, else what runs in it.
     static func name(_ terminal: HerdrCoreTerminal) -> String {
         [terminal.name ?? "", HerdrCoreListing.shownTitle(terminal.title), terminal.foreground?.name ?? ""]

@@ -232,6 +232,9 @@ private struct RemuxWorkspaceShell: View {
                 herdrWorkspaceCloseConfirmation: model.herdrWorkspaceCloseConfirmation(_:in:),
                 onCloseHerdrWorkspace: model.closeHerdrWorkspace(confirmed:in:),
                 herdrScreen: model.herdrScreen(of:),
+                herdrCoreSpaceRenameField: model.herdrCoreSpaceRenameField(in:),
+                onRenameHerdrCoreSpace: model.renameHerdrCoreSpace(to:in:),
+                herdrCoreScreen: model.herdrCoreScreen(of:),
                 herdrAgents: model.herdrAgents(of:)
             )
             .remuxSheetPresentationBackground()
