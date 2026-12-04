@@ -2981,6 +2981,21 @@ final class RemuxAppUITests: XCTestCase {
                 for close in ["terminal.windows.close", "terminal.panes.close"] where app.buttons[close].exists {
                     app.buttons[close].tap()
                 }
+            case "preview":
+                // The file path on the terminal's first row held, then Preview from its menu, until the file shows.
+                let screen = app.otherElements["terminal.screen"].firstMatch
+                XCTAssertTrue(screen.waitForExistence(timeout: 5))
+                screen.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.02)).press(forDuration: 0.7)
+                let preview = waitForSelectionMenuItem("Preview", timeout: 5)
+                mark("tap")
+                preview.tap()
+                XCTAssertTrue(elementWithIdentifier("terminal.preview.content").waitForExistence(timeout: 20), "No preview")
+                mark("shown")
+            case "close-preview":
+                let close = app.buttons["terminal.preview.close"].firstMatch
+                XCTAssertTrue(close.waitForExistence(timeout: 5))
+                mark("tap")
+                close.tap()
             case "flick":
                 // `index` quick swipes across the terminal, toward `text` (left by default), `seconds` apart.
                 let screen = app.otherElements["terminal.screen"].firstMatch

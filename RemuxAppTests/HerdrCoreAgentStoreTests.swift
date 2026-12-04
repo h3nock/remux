@@ -83,11 +83,15 @@ final class HerdrCoreAgentStoreTests: XCTestCase {
 final class SessionAgentsCoreProjectionTests: XCTestCase {
     private let mac = SavedServer.ID()
 
-    private func computer(_ records: [String], now: ContinuousClock.Instant) throws -> HerdrCoreAgentStore.Computer {
+    private func computer(
+        _ records: [String],
+        runtimeState: TerminalRuntimeState = .connected,
+        now: ContinuousClock.Instant
+    ) throws -> HerdrCoreAgentStore.Computer {
         let listed = try HerdrCoreAgentStoreTests.listed(records)
         return HerdrCoreAgentStore.Computer(
             serverName: "mac",
-            runtimeState: .connected,
+            runtimeState: runtimeState,
             agents: HerdrCoreComputerAgents(listing: listed.listing, live: listed.live, agents: listed.agents, after: nil, now: now)
         )
     }
@@ -146,6 +150,29 @@ final class SessionAgentsCoreProjectionTests: XCTestCase {
         XCTAssertEqual(unpinned.group, .idle)
         XCTAssertEqual(pinned.group, .pinned)
         XCTAssertNotEqual(unpinned.id, pinned.id)
+    }
+
+    /// Pin and Unpin are offered on a core agent's row while its computer is connected to take the write: never on a
+    /// Herdr TUI session's agent's row, nor on the dimmed row of a computer that isn't connected.
+    func testOnlyAConnectedComputersAgentsOfferPin() throws {
+        let devbox = ActiveSessionSwitcherItem(
+            id: UUID(), backend: .herdr, sessionName: "default", serverName: "devbox", runtimeState: .connected, isSelected: false
+        )
+        let tui = try HerdrSnapshotJSON.presentation([("w1:p1", .working)], seen: .now)
+        let records = [Record.record("t1", word: "idle", space: "s1")]
+        let connected = SessionAgentsProjection(
+            activeSessions: [devbox], agents: { _ in tui }, computers: [mac: try computer(records, now: .now)]
+        )
+        XCTAssertEqual(connected.entries.map(\.agent.paneID), ["w1:p1", "t1"])
+        XCTAssertEqual(connected.entries.map(\.canPin), [false, true])
+
+        let away = SessionAgentsProjection(
+            activeSessions: [],
+            agents: { _ in nil },
+            computers: [mac: try computer(records, runtimeState: .reconnecting(.transportLoss), now: .now)]
+        )
+        XCTAssertEqual(away.entries.map(\.session.isStale), [true])
+        XCTAssertEqual(away.entries.map(\.canPin), [false])
     }
 }
 

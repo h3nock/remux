@@ -152,6 +152,8 @@ final class HerdrCoreScreenModel {
     private var stopped = false
     private(set) var isSelected = false
     private var appPhase = GhosttyAppLifecyclePhase.active
+    /// Something presented over the terminal keeps it from being read (`setCovered`).
+    private var isCovered = false
     private(set) var lastViewport: (size: CGSize, scale: CGFloat)?
     private(set) var measurement: GhosttyTerminalViewportMeasurement?
     /// The rows above the software keyboard while it is up.
@@ -512,9 +514,11 @@ final class HerdrCoreScreenModel {
 
     /// The terminal a person is looking at: drawn in front, live, in the session on screen with the app in front, as
     /// the desktop counts a terminal in a pane of its active window (app `window.rs` `share_seen`). A picture kept from
-    /// before, while the screen switches or the session reconnects, isn't the terminal now.
+    /// before, while the screen switches or the session reconnects, isn't the terminal now; nor is one under a sheet,
+    /// a preview or a picker, which a person can't read (labels.md: "really in front of someone").
     var lookedAt: String? {
-        guard isSelected, appPhase == .active, failure == nil, isAttached, let surface, surface.hasShownFrame else { return nil }
+        guard isSelected, appPhase == .active, !isCovered, failure == nil, isAttached, let surface, surface.hasShownFrame
+        else { return nil }
         return surface.address
     }
 
@@ -614,6 +618,14 @@ final class HerdrCoreScreenModel {
     /// The session is shown and the app isn't in the background, so the terminal on screen may be attached.
     private var isAttachable: Bool {
         isSelected && appPhase != .background
+    }
+
+    /// A sheet, a preview or a picker over the terminal, or none: a person can't read the terminal under one, so it
+    /// isn't looked at (`lookedAt`) until it is back in front.
+    func setCovered(_ covered: Bool) {
+        guard !stopped, covered != isCovered else { return }
+        isCovered = covered
+        didChange()
     }
 
     /// Live settings: the renderer takes the new appearance in place, and core hears the new colours.

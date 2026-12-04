@@ -807,6 +807,9 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
         .onChange(of: isSelected) { _, selected in
             handleTerminalCoverSelectionChange(selected)
         }
+        .onChange(of: isTerminalHidden, initial: true) { _, hidden in
+            model.setTerminalCovered(hidden)
+        }
     }
 
     private var shouldHandleTerminalKeyboardNotification: Bool {
@@ -832,6 +835,15 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
     /// sheet; with a menu open there, UIKit's keyboard and the sheet's layout then never settle.
     private var isTerminalInputCovered: Bool {
         isTerminalCovered || selectionSheet != nil
+    }
+
+    /// Whether the terminal can't be read: something is presented over it, the Tabs or Panes sheet included, which
+    /// in portrait leaves only its top rows, or a picker, an attachment's preview or the shortcut settings are.
+    private var isTerminalHidden: Bool {
+        isTerminalInputCovered
+            || isAttachmentInputOwnerPresented
+            || isShortcutsSettingsPresented
+            || shortcutEditorRequest != nil
     }
 
     private var isTransientInputOwnerPresented: Bool {

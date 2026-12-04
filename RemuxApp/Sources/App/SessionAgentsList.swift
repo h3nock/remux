@@ -104,6 +104,13 @@ struct SessionAgentsProjection: Equatable {
 
         /// The name the user gave the agent, unless the heading or the tab already says it.
         var givenName: String? { agent.givenName == heading ? nil : agent.givenName }
+
+        /// Whether its row offers Pin or Unpin: a core agent's, while its computer is connected to take the write. A
+        /// Herdr TUI session's agents can't be pinned.
+        var canPin: Bool {
+            guard case .computer = session.id else { return false }
+            return !session.isStale
+        }
     }
 
     struct Section: Identifiable, Equatable {
@@ -298,6 +305,39 @@ struct AgentOpenGate {
     }
 }
 
+extension View {
+    /// Pin or Unpin on an agent's row, on Home as on the Agents page, as a tab's row offers its actions: by a swipe,
+    /// or by touch and hold. A swipe action can't be disabled, so neither is offered where the pin can't be written
+    /// (`Entry.canPin`).
+    func sessionAgentPinActions(
+        _ entry: SessionAgentsProjection.Entry,
+        onPin: @escaping (SessionAgentsProjection.Entry, Bool) -> Void
+    ) -> some View {
+        swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            sessionAgentPinButton(entry, onPin: onPin)
+        }
+        .contextMenu {
+            sessionAgentPinButton(entry, onPin: onPin)
+        }
+    }
+}
+
+@MainActor @ViewBuilder
+private func sessionAgentPinButton(
+    _ entry: SessionAgentsProjection.Entry,
+    onPin: @escaping (SessionAgentsProjection.Entry, Bool) -> Void
+) -> some View {
+    if entry.canPin {
+        Button {
+            Haptic.selection()
+            onPin(entry, !entry.isPinned)
+        } label: {
+            Label(entry.isPinned ? "Unpin" : "Pin", systemImage: entry.isPinned ? "pin.slash" : "pin")
+        }
+        .tint(RemuxAccent.fill)
+    }
+}
+
 /// The Agents page: a section for each group that has agents, each of which folds away under its header and
 /// keeps its count. A row opens the agent's pane. A core agent's row pins it to the top of the list, or unpins it,
 /// for every client of its computer, as a tab's row offers its actions: by a swipe, or by touch and hold.
@@ -334,12 +374,7 @@ struct SessionAgentsList: View {
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("agents.agent")
                             .libraryHomeListRowSurface()
-                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                pinAction(entry)
-                            }
-                            .contextMenu {
-                                pinAction(entry)
-                            }
+                            .sessionAgentPinActions(entry, onPin: onPin)
                         }
                     }
                 } header: {
@@ -362,20 +397,6 @@ struct SessionAgentsList: View {
         .navigationTitle("Agents")
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("agents.list")
-    }
-
-    /// Pin or Unpin, for a core agent; a Herdr TUI session's agents can't be pinned.
-    @ViewBuilder
-    private func pinAction(_ entry: SessionAgentsProjection.Entry) -> some View {
-        if case .computer = entry.session.id {
-            Button {
-                Haptic.selection()
-                onPin(entry, !entry.isPinned)
-            } label: {
-                Label(entry.isPinned ? "Unpin" : "Pin", systemImage: entry.isPinned ? "pin.slash" : "pin")
-            }
-            .tint(RemuxAccent.fill)
-        }
     }
 
     private func header(_ section: SessionAgentsProjection.Section) -> some View {
@@ -422,10 +443,14 @@ struct SessionAgentsList: View {
 }
 
 /// Home's Agents section: the list's first agents, each saying its state, since Home has no header to say it,
-/// and, when the list has more, a last row that says what all the agents are doing and opens the list.
+/// and, when the list has more, a last row that says what all the agents are doing and opens the list. A core
+/// agent's row pins it or unpins it as its row on the Agents page does, since Home is the only list of those who
+/// have three agents or fewer.
 struct SessionAgentsHomeRows: View {
     let projection: SessionAgentsProjection
     let onOpen: (SessionAgentsProjection.Session, HerdrAgentPresentation.Agent) -> Void
+    /// Pins a core agent, or unpins it.
+    var onPin: (SessionAgentsProjection.Entry, Bool) -> Void = { _, _ in }
     let onShowAll: () -> Void
 
     @State private var gate = AgentOpenGate()
@@ -441,6 +466,7 @@ struct SessionAgentsHomeRows: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("library.agents.agent")
             .libraryHomeListRowSurface()
+            .sessionAgentPinActions(entry, onPin: onPin)
         }
 
         if projection.hasMoreThanHomeShows {

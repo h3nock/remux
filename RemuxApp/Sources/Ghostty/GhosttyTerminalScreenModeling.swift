@@ -105,6 +105,10 @@ protocol GhosttyTerminalRenderingModeling: ObservableObject {
     /// The area above the software keyboard while the terminal holds it, or nil when the keyboard is
     /// down. A backend that can resize a full-screen program to it does (slide-then-swap).
     func updateKeyboardViewport(_ request: GhosttyKeyboardViewportRequest?)
+
+    /// Whether something presented over the terminal keeps it from being read: a sheet, a preview or a picker. A
+    /// backend that shares what a person has read (Herdr core's `herdr.seen`) doesn't count it read under one.
+    func setTerminalCovered(_ covered: Bool)
 }
 
 /// The area above the software keyboard.
@@ -121,6 +125,8 @@ extension GhosttyTerminalRenderingModeling {
             claimActiveViewport: false
         )
     }
+
+    func setTerminalCovered(_ covered: Bool) {}
 }
 
 @MainActor

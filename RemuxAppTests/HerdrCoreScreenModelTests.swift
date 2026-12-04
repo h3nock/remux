@@ -461,6 +461,22 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(harness.log.looks, ["t1", nil, "t1", nil])
     }
 
+    /// A terminal under a sheet, a preview or a picker can't be read, so it isn't looked at until it is back in front.
+    /// What isn't looked at isn't shared as seen (`HerdrCoreLiveSeenTests`) and its alert shows
+    /// (`HerdrCoreAlertBannerTests`).
+    func testATerminalUnderASheetIsntLookedAtUntilItIsBackInFront() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        let adapter = harness.model.terminalScreenAdapter
+        XCTAssertEqual(harness.model.lookedAt, "t1")
+
+        adapter.setTerminalCovered(true)
+        XCTAssertNil(harness.model.lookedAt)
+        adapter.setTerminalCovered(false)
+        XCTAssertEqual(harness.model.lookedAt, "t1")
+        XCTAssertEqual(harness.log.looks, ["t1", nil, "t1"])
+    }
+
     /// A session that ends while a person looks at its terminal says it looks at nothing.
     func testASessionThatEndsLooksAtNothing() async throws {
         let harness = try await makeHarness()

@@ -1240,7 +1240,7 @@ private struct ConnectionLibraryView: View {
     private func agentsSection(_ agents: SessionAgentsProjection) -> some View {
         if !agents.entries.isEmpty {
             Section {
-                SessionAgentsHomeRows(projection: agents, onOpen: openAgent) {
+                SessionAgentsHomeRows(projection: agents, onOpen: openAgent, onPin: onPinHerdrCoreAgent) {
                     showsAgents = true
                 }
             } header: {
@@ -1261,8 +1261,13 @@ private struct ConnectionLibraryView: View {
                     Button {
                         onShowActiveSession(session.id)
                     } label: {
-                        ActiveSessionLibraryRow(session: session)
-                            .accessibilityIdentifier("library.active-session.show")
+                        ActiveSessionLibraryRow(
+                            session: session,
+                            agentDot: herdrCoreListedAgentDot(
+                                RemoteSessionIdentity(serverID: session.target.server.id, locator: session.target.workspace.locator)
+                            )
+                        )
+                        .accessibilityIdentifier("library.active-session.show")
                     }
                     .buttonStyle(.plain)
                     .swipeActions(edge: .trailing) {
@@ -2055,15 +2060,24 @@ private extension View {
 
 private struct ActiveSessionLibraryRow: View {
     let session: ActiveTerminalSession
+    /// A Herdr core space's most urgent agent, as its row on Recent and the server's page show it.
+    var agentDot: HerdrCoreAgentStore.Dot?
 
     var body: some View {
         HStack(spacing: 12) {
             SessionBackendLogo(backend: session.target.workspace.backend)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(session.target.workspace.sessionName)
-                    .font(.headline)
-                    .lineLimit(1)
+                HStack(spacing: 7) {
+                    Text(session.target.workspace.sessionName)
+                        .font(.headline)
+                        .lineLimit(1)
+
+                    if let agentDot {
+                        TerminalAgentDot(status: agentDot.status, size: 9, isStale: agentDot.isStale)
+                            .accessibilityLabel("agent \(agentDot.status.word)")
+                    }
+                }
                 Text(session.target.server.displayName)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
