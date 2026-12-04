@@ -2696,6 +2696,10 @@ final class RemuxAppUITests: XCTestCase {
         let steps: [Step]
         /// More of the app's trace: its terminal input diagnostics.
         let diagnostics: Bool?
+        /// A Herdr and a tmux for the app to find on the server, for a case that compares a Herdr TUI session;
+        /// missing otherwise, so the server page lists core's spaces alone.
+        let herdrExecutablePath: String?
+        let tmuxExecutablePath: String?
     }
 
     /// A Herdr core space opened from the server page, driven by the case's steps: open a space, type, paste,
@@ -2715,8 +2719,8 @@ final class RemuxAppUITests: XCTestCase {
         app.launchEnvironment["REMUX_DEBUG_SERVER_PORT"] = configuration.port
         app.launchEnvironment["REMUX_DEBUG_SERVER_USERNAME"] = configuration.username
         app.launchEnvironment["REMUX_DEBUG_CREDENTIALS_FILE"] = path
-        app.launchEnvironment["REMUX_DEBUG_TMUX_EXECUTABLE_PATH"] = configuration.missingPath
-        app.launchEnvironment["REMUX_DEBUG_HERDR_EXECUTABLE_PATH"] = configuration.missingPath
+        app.launchEnvironment["REMUX_DEBUG_TMUX_EXECUTABLE_PATH"] = configuration.tmuxExecutablePath ?? configuration.missingPath
+        app.launchEnvironment["REMUX_DEBUG_HERDR_EXECUTABLE_PATH"] = configuration.herdrExecutablePath ?? configuration.missingPath
         app.launchEnvironment["REMUX_DEBUG_HERDR_CORE_PROGRAM"] = configuration.program
         app.launchEnvironment["REMUX_DEBUG_EPHEMERAL_STORAGE"] = "1"
         app.launchEnvironment["REMUX_TRACE_FLOWS"] = "1"
