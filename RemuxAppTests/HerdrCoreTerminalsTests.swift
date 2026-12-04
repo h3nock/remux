@@ -80,10 +80,11 @@ final class HerdrCoreTerminalsTests: XCTestCase {
     func testRestartedReplacesTheWholeRecordInPlace() throws {
         var terminals = try Self.terminals()
         _ = terminals.apply(try Self.event("lost", "t2", #"{"exit_code":null,"finished_ms":null,"reason":"signaled","signal":9}"#))
-        XCTAssertTrue(terminals.apply(try Self.event("restarted", "t2", Self.record("t2", title: "fresh"))))
+        XCTAssertTrue(terminals.apply(try Self.event("restarted", "t2", Self.record("t2", title: "fresh", pid: 77))))
         XCTAssertEqual(terminals.all.map(\.address), ["t1", "t2", "t3"])
         let restarted = try XCTUnwrap(terminals["t2"])
         XCTAssertEqual(restarted.title, "fresh")
+        XCTAssertEqual(restarted.pid, 77)
         XCTAssertNil(restarted.reason)
         XCTAssertNil(restarted.signal)
     }
@@ -120,14 +121,16 @@ final class HerdrCoreTerminalsTests: XCTestCase {
         XCTAssertEqual(terminals.live.map(\.address), [])
     }
 
-    /// A kept terminal that lost its program stays live, waiting for a new shell.
+    /// A kept terminal that lost its program stays live, waiting for a new shell, and has no process until then.
     func testLostKeepsTheTerminalLiveAndDropsWhatRunsInIt() throws {
         var terminals = try Self.terminals()
+        XCTAssertEqual(terminals["t1"]?.pid, 41)
         XCTAssertTrue(terminals.apply(try Self.event("lost", "t1", #"{"exit_code":null,"finished_ms":null,"reason":"holder_lost","signal":null}"#)))
         let lost = try XCTUnwrap(terminals["t1"])
         XCTAssertEqual(lost.state, "live")
         XCTAssertEqual(lost.reason, "holder_lost")
         XCTAssertNil(lost.foreground)
+        XCTAssertNil(lost.pid)
         XCTAssertEqual(terminals.live.map(\.address), ["t1", "t2"])
     }
 
@@ -219,7 +222,7 @@ final class HerdrCoreTerminalsTests: XCTestCase {
     /// t1 and t2 live, t3 finished: each with a title, t1 with a foreground.
     private static func terminals() throws -> HerdrCoreTerminals {
         let records = [
-            record("t1", title: "t1 title", foreground: #"{"argv":["sh"],"cwd":"/","name":"sh","pid":3}"#),
+            record("t1", title: "t1 title", foreground: #"{"argv":["sh"],"cwd":"/","name":"sh","pid":3}"#, pid: 41),
             record("t2", title: "t2 title"),
             record("t3", state: "finished", title: "t3 title"),
         ]
@@ -228,13 +231,16 @@ final class HerdrCoreTerminalsTests: XCTestCase {
     }
 
     /// A record as core writes it, with what the schema requires and what is given.
-    static func record(_ address: String, state: String = "live", title: String? = nil, foreground: String? = nil) -> String {
+    static func record(
+        _ address: String, state: String = "live", title: String? = nil, foreground: String? = nil, pid: UInt32? = nil
+    ) -> String {
         var fields = [
             #""address":"\#(address)""#, #""argv":["sh"]"#, #""cols":80"#, #""created_ms":1"#, #""cwd":"/""#,
             #""labels":{}"#, #""rows":24"#, #""screen":"exact""#, #""state":"\#(state)""#,
         ]
         if let title { fields.append(#""title":"\#(title)""#) }
         if let foreground { fields.append(#""foreground":\#(foreground)"#) }
+        if let pid { fields.append(#""pid":\#(pid)"#) }
         return "{" + fields.joined(separator: ",") + "}"
     }
 

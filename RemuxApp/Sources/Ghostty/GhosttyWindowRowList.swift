@@ -4,9 +4,9 @@ import UIKit
 /// The windows as a plain list, as the Sessions sheet lists sessions, for a backend that says what each window
 /// holds. A row has its panes' marks, its label and what its focused pane is doing, a
 /// spinner while an agent in it works, and the checkmark on the window on screen. Its most urgent agent's
-/// other states show as the dot on its front mark. Native row actions offer Rename and Close. The marks take one fixed column,
-/// `TerminalProgramStack.width`, and the text starts 8 points after it, so every row's front tile and text start at
-/// the same x, whatever each row's mark holds.
+/// other states show as the dot on its front mark. Native row actions offer Rename and Close, each where the session
+/// can do it. The marks take one fixed column, `TerminalProgramStack.width`, and the text starts 8 points after it, so
+/// every row's front tile and text start at the same x, whatever each row's mark holds.
 struct GhosttyWindowRowList: View {
     /// A row's content, without the list's insets above and below it.
     private static let contentHeight: CGFloat = 44
@@ -17,7 +17,8 @@ struct GhosttyWindowRowList: View {
     let windows: [GhosttyWindowSelectionSheetRenderProjection.Window]
     let topLevelNoun: GhosttyTopLevelNoun
     let onSelect: (GhosttyWindowSelectionSheetRenderProjection.Window) -> Void
-    let onClose: (GhosttyWindowSelectionSheetRenderProjection.Window) -> Void
+    /// Nil when the session can't close a window, and left out.
+    let onClose: ((GhosttyWindowSelectionSheetRenderProjection.Window) -> Void)?
     let onRename: (GhosttyWindowSelectionSheetRenderProjection.Window) -> Void
 
     /// The rows' height, as tall as `rowCount` rows at the user's text size, up to `maximumContentHeight`.
@@ -47,7 +48,7 @@ struct GhosttyWindowRowList: View {
                     if window.renameField != nil {
                         Button("Rename \(topLevelNoun.singular)") { onRename(window) }
                     }
-                    Button("Close \(topLevelNoun.singular)") { onClose(window) }
+                    if let onClose { Button("Close \(topLevelNoun.singular)") { onClose(window) } }
                 }
                 .sessionSwitcherListRow(accessibilityIdentifier: "terminal.window.tile.\(window.displayIndex)")
             }
@@ -66,12 +67,14 @@ struct GhosttyWindowRowList: View {
             }
             .accessibilityIdentifier("terminal.window.rename.\(window.displayIndex)")
         }
-        Button(role: .destructive) {
-            onClose(window)
-        } label: {
-            Label("Close", systemImage: "xmark")
+        if let onClose {
+            Button(role: .destructive) {
+                onClose(window)
+            } label: {
+                Label("Close", systemImage: "xmark")
+            }
+            .accessibilityIdentifier("terminal.window.remove.\(window.displayIndex)")
         }
-        .accessibilityIdentifier("terminal.window.remove.\(window.displayIndex)")
     }
 }
 

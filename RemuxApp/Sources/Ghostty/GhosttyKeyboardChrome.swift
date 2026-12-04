@@ -143,6 +143,8 @@ enum GhosttyKeyboardChromeAnimation {
 struct GhosttyKeyboardChrome<ComposerContent: View>: View {
     let keyboardMode: GhosttyKeyboardChromeMode
     let isEnabled: Bool
+    /// Whether the Tabs and Panes work, which they can while the terminal keys don't.
+    let isNavigationEnabled: Bool
     let isInteractionLocked: Bool
     let isCompact: Bool
     let armedModifiers: ShortcutModifiers
@@ -529,7 +531,7 @@ struct GhosttyKeyboardChrome<ComposerContent: View>: View {
 
     private var navigation: GhosttyKeyboardChromeNavigation {
         GhosttyKeyboardChromeNavigation(
-            isEnabled: isEnabled && !isInteractionLocked,
+            isEnabled: isNavigationEnabled && !isInteractionLocked,
             isHeldByPopup: isNavigationHeldByPopup,
             windowCount: windowCount,
             paneCount: paneCount
@@ -571,8 +573,8 @@ struct GhosttyKeyboardChromeNavigation: Equatable {
 
     static let heldByPopupHint = "Unavailable while a popup is open."
 
-    /// `isEnabled`: the terminal takes input and nothing holds the chrome. A popup over the tab holds both
-    /// buttons, which stay visible, dimmed and say why.
+    /// `isEnabled`: the session's tabs and panes can be gone to and nothing holds the chrome. A popup over the tab
+    /// holds both buttons, which stay visible, dimmed and say why.
     init(isEnabled: Bool, isHeldByPopup: Bool, windowCount: Int, paneCount: Int) {
         isTabsEnabled = isEnabled && !isHeldByPopup && windowCount > 0
         isPanesEnabled = isEnabled && !isHeldByPopup && paneCount > 0

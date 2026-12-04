@@ -66,6 +66,9 @@ struct HerdrCoreTerminal: Decodable, Equatable, Sendable {
     var cwd: String
     /// `live` or `finished`. A kept terminal whose program was lost stays live while it waits for a new shell.
     var state: String
+    /// Its program's process; nil while a kept terminal waits for a new one. A kept terminal's new shell is a new
+    /// process, which is how the desktop tells it has one to attach to (app `window.rs` `tend_terminals`).
+    var pid: UInt32?
     var columns: UInt16
     var rows: UInt16
     /// Why its program ended, or why a live one has none: `exited`, `killed`, `signaled`, `spawn_pending` and so on.
@@ -81,7 +84,7 @@ struct HerdrCoreTerminal: Decodable, Equatable, Sendable {
     var isLive: Bool { state == "live" }
 
     private enum CodingKeys: String, CodingKey {
-        case address, name, labels, cwd, state, rows, reason, signal, status, turn, title, foreground
+        case address, name, labels, cwd, state, pid, rows, reason, signal, status, turn, title, foreground
         case columns = "cols"
         case exitCode = "exit_code"
     }
@@ -93,6 +96,7 @@ struct HerdrCoreTerminal: Decodable, Equatable, Sendable {
         labels = container.loose(.labels) ?? [:]
         cwd = container.loose(.cwd) ?? ""
         state = container.loose(.state) ?? ""
+        pid = container.loose(.pid)
         columns = container.loose(.columns) ?? 0
         rows = container.loose(.rows) ?? 0
         reason = container.loose(.reason)
@@ -283,6 +287,8 @@ struct HerdrCoreTerminals: Equatable, Sendable {
             terminal.end(end, state: "finished")
         case .lost(let end):
             terminal.end(end, state: "live")
+            // As the desktop marks it: no program until it is restarted (app `hc.rs` `apply`).
+            terminal.pid = nil
         case .status(let status):
             terminal.status = status
         case .turn(let turn):

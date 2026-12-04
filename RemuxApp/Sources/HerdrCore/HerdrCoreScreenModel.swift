@@ -8,7 +8,7 @@ final class HerdrCorePaneSurface: TerminalPaneInputSink {
     let address: String
     let terminal: HerdrRetainedTerminal
     let renderer: TerminalPaneRenderer
-    /// Its first frame is in, for the trace.
+    /// Its first frame is in.
     var hasShownFrame = false
     /// Logs each frame the renderer publishes, while latency is traced.
     private var frameTrace: NSKeyValueObservation?
@@ -39,14 +39,23 @@ final class HerdrCorePaneSurface: TerminalPaneInputSink {
     }
 }
 
-/// The screen model for one Herdr core session, as `HerdrScreenModel` is for a Herdr TUI one: one of the session's
-/// terminals at a time, attached as a typing viewer on the computer's shared core link (`HerdrCoreLinks`), with a
-/// renderer over the phone's terminal for it. It reports the domain `TerminalRuntimeState` the root reduces.
+/// The screen model for one Herdr core session, as `HerdrScreenModel` is for a Herdr TUI one: the session's tabs and
+/// terminals as core's layout and records list them, followed live, and one terminal at a time on screen, attached as
+/// a typing viewer on the computer's shared core link (`HerdrCoreLinks`), with a renderer over the phone's terminal for
+/// it. It reports the domain `TerminalRuntimeState` the root reduces.
 ///
-/// The terminal shown is the one last shown in this space, else the first of its first tab that has one, or the
-/// session's own terminal when it is one in no space. One attach per connection: a new connection of the link
-/// attaches again, and a session whose attach ended (its program exited, the connection dropped, core refused it)
-/// keeps its last picture and says why until the person taps Reconnect.
+/// Which terminal is on screen is the phone's own (`HerdrCoreSpaceView`): at first the one last shown in this space,
+/// else the first, or the session's own terminal when it is one in no space; then the one picked from the Tabs sheet,
+/// the pane map or a swipe; and when the shown one goes, its neighbour. Going to another terminal leaves the one before
+/// at once, closing its stream as the desktop closes a pane that goes, and its picture stays until the next terminal
+/// has drawn. Only the session on screen has a terminal attached: going Home or to another session leaves it the same
+/// way, and coming back attaches again.
+///
+/// A program that exits or is killed on screen moves the screen to its neighbour, as the desktop removes its pane; a
+/// session with no terminal left says why. A stream that ended otherwise waits for core's listing, as the desktop's
+/// does: a kept terminal keeps its last picture, without input, until core lists its new program, and attaches again
+/// then. Anything else that ends an attach (the connection dropped, core refused it) keeps the last picture and says
+/// why until the person taps Reconnect.
 @MainActor
 final class HerdrCoreScreenModel {
     let target: SessionTarget
@@ -57,17 +66,31 @@ final class HerdrCoreScreenModel {
     private final class Attempt {
         let generation: UInt64
         let address: String
+        /// The program core listed in the terminal as the attach began; a kept terminal's next one is another.
+        let pid: UInt32?
+        /// Made for a kept terminal's next program, after an attach that waited for it.
+        let resumes: Bool
         let pane: HerdrCorePane
         /// The terminal it shows, once core's first chunk is in it.
         var terminal: HerdrRetainedTerminal?
         var ending: HerdrCorePane.Ending?
 
-        init(generation: UInt64, address: String, pane: HerdrCorePane) {
+        init(generation: UInt64, address: String, pid: UInt32?, resumes: Bool, pane: HerdrCorePane) {
             self.generation = generation
             self.address = address
+            self.pid = pid
+            self.resumes = resumes
             self.pane = pane
         }
     }
+
+    /// What picked a terminal, for the trace.
+    enum Pick: String {
+        case sheet, map, swipe
+    }
+
+    /// A switch that takes longer than this says where it goes, as a Herdr TUI session's does.
+    static let switchingCueDelay = Duration.milliseconds(500)
 
     private let session: HerdrCoreSessionID
     private let links: HerdrCoreLinks
@@ -76,6 +99,14 @@ final class HerdrCoreScreenModel {
     private let onShown: (String) -> Void
     /// The terminal this space showed last.
     private var remembered: String?
+    /// The terminal on screen or going there, and the order terminals were shown in.
+    private(set) var view = HerdrCoreSpaceView()
+    /// Terminals whose program ended on screen, until core lists them finished.
+    private var ended: Set<String> = []
+    /// Why the last attach ended with its terminal, for the session's screen once none is left.
+    private var lastEnd: TerminalDisconnectReason?
+    private var switchingCueTimer: Task<Void, Never>?
+    private var isSwitchingCueDue = false
     private var runtime: GhosttyKitRuntime?
     private var settings: TerminalSettings
     /// The theme's colours, which core answers the program's colour queries with.
@@ -91,8 +122,14 @@ final class HerdrCoreScreenModel {
     /// The rows the keyboard gives a full-screen program, nil for the screen's own.
     private var keyboardRows: UInt16?
     private var attempt: Attempt?
-    /// The renderer of the newest terminal shown; it stays after its attach ends.
+    /// The renderer of the terminal on screen; it stays after its attach ends, until the next one has drawn.
     private(set) var surface: HerdrCorePaneSurface?
+    /// The renderer of the terminal the screen goes to, drawing its first picture off screen while the one before
+    /// stays on screen, as a Herdr TUI tab coming on screen draws its panes (`HerdrScreenModel.showPreparedFrameIfReady`).
+    private var incoming: HerdrCorePaneSurface?
+    /// Renderers the screen moved on from, each keeping its picture until the screen lets go of its view
+    /// (`closeReleasedSurfaces`).
+    private var retired: [HerdrCorePaneSurface] = []
     /// The terminal whose renderer is being made.
     private var creating: ObjectIdentifier?
     /// Why the session isn't live, until Reconnect.
@@ -133,52 +170,108 @@ final class HerdrCoreScreenModel {
         links.link(target.server.id)
     }
 
-    /// True when no attach is live, so the root may replace this model.
+    /// True when the session has ended or its link isn't connected, so the root may replace this model.
     var isDisconnected: Bool {
-        guard let attempt else { return true }
-        return attempt.ending != nil
+        failure != nil || !isConnected
+    }
+
+    /// The link is connected, so the session's terminals can be attached.
+    var isConnected: Bool {
+        if case .connected? = link?.state { true } else { false }
     }
 
     // MARK: - The link
 
-    /// The server's link changed: a new connection that has listed attaches, and one that failed says why.
+    /// The server's link changed: its listing moves the screen where the session's terminals now are, a connection
+    /// attaches, and one that failed says why.
     func linkChanged() {
         guard !stopped else { return }
         switch link?.state {
-        case .connected(let connected)?:
-            attachIfDue(on: connected)
+        case .connected?:
+            follow()
         case .failed(let error)?:
             if failure == nil { failure = Self.reason(linkFailedWith: error, on: target.server) }
         case .idle?, .connecting?, nil:
             break
         }
-        reconcileActivity()
-        didChange()
+        reconcile()
     }
 
-    private func attachIfDue(on connected: HerdrCoreLink.Connected) {
-        guard failure == nil, runtime != nil,
-              attempt.map({ $0.generation != connected.generation }) ?? true,
-              let listed = link?.listed
-        else { return }
+    /// Takes the session's tabs as core lists them now, less the terminals whose program ended on screen.
+    private func follow() {
+        guard let listed = link?.listed else { return }
         let listing = HerdrCoreListing(core: listed.core, live: listed.live)
-        guard listed.core == session.core, let address = listing.terminal(at: session.place, lastShown: remembered) else {
-            failure = TerminalDisconnectReason(kind: .sessionEnded, message: "Herdr core lists no terminal of this session")
+        ended.formIntersection(listed.live.terminals.live.map(\.address))
+        let tabs = listed.core == session.core ? sessionTabs(in: listing) : []
+        view.follow(
+            tabs.map { HerdrCoreSpaceView.Tab(id: $0.id, name: $0.name, terminals: $0.terminals.filter { !ended.contains($0) }) },
+            lastShown: remembered
+        )
+    }
+
+    /// A space's tabs, called as the desktop calls them; a terminal in no space is one tab of its own.
+    private func sessionTabs(in listing: HerdrCoreListing) -> [HerdrCoreSpaceView.Tab] {
+        switch session.place {
+        case .space(let id):
+            guard let space = listing.spaces.first(where: { $0.id == id }) else { return [] }
+            return space.tabs.enumerated().map { index, tab in
+                HerdrCoreSpaceView.Tab(id: tab.id, name: tab.name.isEmpty ? String(index + 1) : tab.name, terminals: tab.terminals)
+            }
+        case .terminal(let address):
+            guard listing.terminal(at: session.place, lastShown: nil) != nil else { return [] }
+            return [HerdrCoreSpaceView.Tab(id: nil, name: record(address).map(Self.name) ?? address, terminals: [address])]
+        }
+    }
+
+    /// Attaches the terminal the screen wants, after leaving any other: on a new connection, when another is picked,
+    /// when the session comes on screen, or when a kept terminal it waits on has its new program. A session with no
+    /// terminal left has ended.
+    private func reconcileAttach(on connected: HerdrCoreLink.Connected) {
+        guard failure == nil, runtime != nil, let listed = link?.listed else { return }
+        guard let wanted = view.shown else {
+            failure = lastEnd ?? TerminalDisconnectReason(kind: .sessionEnded, message: "Herdr core lists no terminal of this session")
+            if let attempt { leave(attempt) }
             return
         }
+        guard isSelected else { return }
+        if let attempt, attempt.address != wanted { leave(attempt) }
         // The screen's size comes with its first layout, which attaches then.
         guard let measurement else { return }
-        start(address, on: connected, measurement: measurement)
+        var restarted = false
+        if let attempt {
+            // As the desktop reattaches a pane whose terminal has a program again (app `window.rs` `tend_terminals`).
+            let record = listed.live.terminals[wanted]
+            restarted = attempt.ending != nil && record?.isLive == true && record?.pid != nil && record?.pid != attempt.pid
+            guard attempt.generation != connected.generation || restarted else { return }
+        }
+        start(wanted, pid: listed.live.terminals[wanted]?.pid, resumes: restarted, on: connected, measurement: measurement)
     }
 
-    private func start(_ address: String, on connected: HerdrCoreLink.Connected, measurement: GhosttyTerminalViewportMeasurement) {
+    /// Leaves an attach: its stream closes now, and its picture stays until the next terminal has drawn; one not on
+    /// screen yet goes.
+    private func leave(_ attempt: Attempt) {
+        if self.attempt === attempt { self.attempt = nil }
+        if let incoming, incoming.terminal === attempt.terminal {
+            self.incoming = nil
+            close(incoming.renderer)
+        }
+        Task { await attempt.pane.detach() }
+    }
+
+    private func start(
+        _ address: String,
+        pid: UInt32?,
+        resumes: Bool,
+        on connected: HerdrCoreLink.Connected,
+        measurement: GhosttyTerminalViewportMeasurement
+    ) {
         let pane = HerdrCorePane(
             connection: connected.connection,
             address: address,
             geometry: paneGeometry(measurement),
             display: display(measurement)
         )
-        let attempt = Attempt(generation: connected.generation, address: address, pane: pane)
+        let attempt = Attempt(generation: connected.generation, address: address, pid: pid, resumes: resumes, pane: pane)
         self.attempt = attempt
         Task { [weak self] in
             async let run: Void = pane.run()
@@ -195,6 +288,7 @@ final class HerdrCoreScreenModel {
         switch event {
         case .terminal(let terminal, let columns, let rows):
             attempt.terminal = terminal
+            lastEnd = nil
             remembered = attempt.address
             onShown(attempt.address)
             createRenderer(over: terminal, columns: columns, rows: rows, for: attempt)
@@ -209,7 +303,17 @@ final class HerdrCoreScreenModel {
                 // The link says what happened to the connection.
                 break
             case .closed(let end):
-                failure = Self.reason(programEnded: end)
+                lastEnd = Self.reason(programEnded: end)
+                // A program that exited or was killed is gone now; a stream that ended otherwise, as a kept
+                // program's loss ends it, waits for core's listing (app `window.rs` `terminal_ended`).
+                if let end, Self.finalEnds.contains(end.reason) { ended.insert(attempt.address) }
+            case .refused(let refusal) where refusal.kind == "finished" || refusal.kind == "not_found":
+                // Gone between being listed and being attached, as the desktop's pane goes (`terminal.rs` `attached`).
+                lastEnd = Self.reason(attachRefused: refusal)
+                ended.insert(attempt.address)
+            case .refused(let refusal) where refusal.kind == "unavailable" && isBetweenPrograms(attempt.address):
+                // A kept terminal waiting for its next program: core lists it when it has one.
+                break
             case .refused(let refusal):
                 failure = Self.reason(attachRefused: refusal)
             case .unanswered:
@@ -221,20 +325,105 @@ final class HerdrCoreScreenModel {
             case .undrawable:
                 failure = TerminalDisconnectReason(kind: .runtime, message: "The terminal couldn't be drawn.")
             }
+            follow()
         }
+        reconcile()
+    }
+
+    /// A live terminal with no program: a kept one between programs.
+    private func isBetweenPrograms(_ address: String) -> Bool {
+        link?.live?.terminals[address].map { $0.isLive && $0.pid == nil } ?? false
+    }
+
+    /// Before any terminal has drawn, the kept terminal the screen opened on while core waits to start its next
+    /// program, which core attaches only once it has one; until that one draws, the screen shows the session's tabs
+    /// and panes as it does while a terminal that has drawn waits, so a person can go elsewhere meanwhile.
+    var awaitedTerminal: String? {
+        guard isConnected, failure == nil, surface?.hasShownFrame != true, let wanted = view.shown else { return nil }
+        let resuming = attempt.map { $0.address == wanted && $0.resumes } ?? false
+        return isBetweenPrograms(wanted) || resuming ? wanted : nil
+    }
+
+    /// Attaches what the screen wants, and tells the screen. Only the session on screen has a terminal attached: one
+    /// off screen leaves its attach, as a tab switch leaves the tab before, and keeps its last picture.
+    private func reconcile() {
+        if !isSelected, let attempt { leave(attempt) }
+        if case .connected(let connected)? = link?.state { reconcileAttach(on: connected) }
+        reconcileSwitchingCue()
         reconcileActivity()
         didChange()
     }
 
+    // MARK: - Moving around
+
+    /// Goes to a terminal of the session at once, as a tmux or Herdr TUI session does for each swipe. A terminal passed
+    /// on the way is left as soon as the next one is picked, like any other the screen no longer wants.
+    func show(_ address: String, by pick: Pick) {
+        guard !stopped, view.index(of: address) != nil else { return }
+        view.show(address)
+        GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "pick", fields: ["terminal": address, "by": pick.rawValue])
+        reconcile()
+    }
+
+    /// The screen goes to another terminal than the one it shows.
+    var isSwitching: Bool {
+        guard let drawn = surface?.address, let wanted = view.shown else { return false }
+        return drawn != wanted
+    }
+
+    /// The tab a switch goes to, said once it has taken longer than `switchingCueDelay`, so a quick one, whose pick
+    /// is its own feedback, shows nothing in between. A move to another terminal of the tab on screen says nothing, as
+    /// a Herdr TUI session's move between panes doesn't.
+    var switchingCue: String? {
+        guard isSwitchingCueDue, let wanted = view.shown, let index = view.index(of: wanted),
+              surface.flatMap({ view.index(of: $0.address) }) != index
+        else { return nil }
+        return view.tabs[index].name
+    }
+
+    /// Times the switching cue from the moment a switch starts until it ends; a switch to another terminal on the way
+    /// keeps the time of the first.
+    private func reconcileSwitchingCue() {
+        guard isSwitching else {
+            switchingCueTimer?.cancel()
+            switchingCueTimer = nil
+            isSwitchingCueDue = false
+            return
+        }
+        guard switchingCueTimer == nil, !isSwitchingCueDue else { return }
+        switchingCueTimer = Task { [weak self] in
+            try? await Task.sleep(for: Self.switchingCueDelay)
+            guard !Task.isCancelled, let self, !self.stopped else { return }
+            self.switchingCueTimer = nil
+            self.isSwitchingCueDue = true
+            self.didChange()
+        }
+    }
+
+    /// The record core keeps of a terminal.
+    func record(_ address: String) -> HerdrCoreTerminal? {
+        link?.live?.terminals[address]
+    }
+
+    /// The layout's tree of one of the session's tabs.
+    func layoutRoot(ofTab id: String?) -> HerdrCoreLayoutDocument.Node? {
+        guard let id, case .space(let spaceID) = session.place else { return nil }
+        return link?.live?.document?.spaces.first { $0.id == spaceID }?.tabs.first { $0.id == id }?.root
+    }
+
+    /// A terminal as the session names it: its name, else its title as the desktop shows it, else what runs in it.
+    static func name(_ terminal: HerdrCoreTerminal) -> String {
+        [terminal.name ?? "", HerdrCoreListing.shownTitle(terminal.title), terminal.foreground?.name ?? ""]
+            .first { !$0.isEmpty } ?? terminal.address
+    }
+
     // MARK: - What the root wants
 
-    /// Whether the root shows this session; only a shown session draws and has the keys.
+    /// Whether the root shows this session; only a shown session has a terminal attached, draws and has the keys.
     func setSelected(_ selected: Bool) {
         guard !stopped, selected != isSelected else { return }
         isSelected = selected
-        reconcileActivity()
-        updatePane()
-        didChange()
+        reconcile()
     }
 
     /// The links close in the background and open again on return (`HerdrCoreLinks.setActive`), and the session
@@ -277,8 +466,7 @@ final class HerdrCoreScreenModel {
         }
         measurement = measured
         updatePane()
-        if case .connected(let connected)? = link?.state { attachIfDue(on: connected) }
-        didChange()
+        reconcile()
     }
 
     /// The area above the software keyboard, or nil when it is down. A full-screen program gets the rows above it,
@@ -300,7 +488,7 @@ final class HerdrCoreScreenModel {
     /// (`TmuxTerminalSession.reconcileKeyboardSize`). Acts only on a difference.
     private func reconcileKeyboardRows() {
         guard keyboardTargetRows != nil || keyboardRows != nil else { return }
-        let renderer = surface.flatMap { $0.terminal === attempt?.terminal ? $0.renderer : nil }
+        let renderer = attachedSurface?.renderer
         let alternate = renderer?.interactionState?.alternateScreen
         // A terminal not read yet is judged once it can be, unless the keyboard is down.
         guard alternate != nil || keyboardTargetRows == nil else { return }
@@ -319,6 +507,7 @@ final class HerdrCoreScreenModel {
     func reconnect() -> Bool {
         guard !stopped, runtime != nil else { return false }
         failure = nil
+        lastEnd = nil
         if attempt?.ending != nil { attempt = nil }
         links.retry(target.server.id)
         linkChanged()
@@ -329,12 +518,15 @@ final class HerdrCoreScreenModel {
     func stop(_ reason: TerminalRuntimeStopReason = .sessionEnded) async {
         guard !stopped else { return }
         stopped = true
+        switchingCueTimer?.cancel()
         let attempt = attempt
         self.attempt = nil
-        if let surface {
-            self.surface = nil
+        for surface in [surface, incoming].compactMap({ $0 }) + retired {
             close(surface.renderer)
         }
+        surface = nil
+        incoming = nil
+        retired.removeAll()
         terminalScreenAdapter.invalidate()
         await attempt?.pane.detach()
         links.release(target.server.id)
@@ -343,13 +535,14 @@ final class HerdrCoreScreenModel {
 
     // MARK: - What the screen reads
 
+    /// Running from the first picture on: a switch, or a kept terminal's wait for its next program, keeps the picture
+    /// before on screen without input.
     var runtimePhase: GhosttyTerminalRuntimePhase {
         if let failure { return .failed(message: failure.message, reason: failure) }
-        guard isAttached, surface != nil else { return .starting }
-        return .running
+        return surface == nil ? .starting : .running
     }
 
-    /// The attach is live, so typing reaches the program.
+    /// The attach of the terminal on screen is live, so typing reaches its program.
     var isAttached: Bool {
         guard let attempt, attempt.ending == nil, let terminal = attempt.terminal else { return false }
         return surface?.terminal === terminal
@@ -371,6 +564,7 @@ final class HerdrCoreScreenModel {
     var stateTraceLabel: String {
         if stopped { return "released" }
         if failure != nil { return "ended" }
+        if isSwitching { return "switching" }
         guard let attempt else { return "waiting" }
         if attempt.ending != nil { return "lost" }
         return surface == nil ? "attaching" : "attached"
@@ -378,8 +572,7 @@ final class HerdrCoreScreenModel {
 
     /// The record core keeps of the terminal on screen.
     var shownTerminal: HerdrCoreTerminal? {
-        guard let address = surface?.address else { return nil }
-        return link?.live?.terminals.all.first { $0.address == address }
+        surface.flatMap { record($0.address) }
     }
 
     /// Where the terminal's program is now, as core last said, for a preview's relative path.
@@ -416,11 +609,17 @@ final class HerdrCoreScreenModel {
             display: display(measurement),
             focused: isSelected && appPhase == .active && failure == nil
         )
-        if let renderer = surface?.renderer, let terminal = attempt.terminal, surface?.terminal === terminal,
+        if let renderer = attachedSurface?.renderer,
            let metrics = measurement.displayMetrics(columns: UInt32(geometry.columns), rows: UInt32(geometry.rows)),
            !renderer.updateDisplay(metrics: metrics) {
             renderer.failPresentation(message: Self.configurationFailureMessage)
         }
+    }
+
+    /// The renderer over the live attach's terminal: on screen, or drawing off screen to come on.
+    private var attachedSurface: HerdrCorePaneSurface? {
+        guard let terminal = attempt?.terminal else { return nil }
+        return [incoming, surface].lazy.compactMap { $0 }.first { $0.terminal === terminal }
     }
 
     // MARK: - Input
@@ -472,24 +671,56 @@ final class HerdrCoreScreenModel {
             GhosttyRuntimeTrace.diagnostics("herdrCore.createFailed terminal=\(attempt.address) error=\(error)")
             failure = TerminalDisconnectReason(kind: .runtime, message: "Terminal renderer could not be created. Reconnect to try again.")
         case .success(let renderer):
-            let previous = surface
-            let surface = HerdrCorePaneSurface(address: attempt.address, terminal: terminal, renderer: renderer)
-            self.surface = surface
-            terminalScreenAdapter.makeScreenSurface(for: surface)
+            let made = HerdrCorePaneSurface(address: attempt.address, terminal: terminal, renderer: renderer)
+            terminalScreenAdapter.makeScreenSurface(for: made)
             renderer.onPresentationChange = { [weak self] in self?.rendererChanged() }
             if !renderer.applyTerminalConfiguration(theme: settings.theme) {
                 renderer.failPresentation(message: Self.configurationFailureMessage)
             }
+            if surface == nil {
+                surface = made
+            } else {
+                if let incoming { close(incoming.renderer) }
+                incoming = made
+            }
             // The grid may have changed while the renderer was made, and the program may be full screen already.
             updatePane()
             reconcileKeyboardRows()
-            if let previous { close(previous.renderer) }
+            if incoming === made { renderer.prepare() }
+            showIncomingIfReady()
         }
-        reconcileActivity()
-        didChange()
+        reconcile()
+    }
+
+    /// Puts the next terminal on screen once its first picture is drawn, or once it can't be, so the screen says why;
+    /// the renderer before closes then.
+    private func showIncomingIfReady() {
+        guard let incoming, incoming.terminal === attempt?.terminal else { return }
+        switch incoming.renderer.presentation {
+        case .pending, .awaitingFrame: return
+        case .ready, .failed: break
+        }
+        if let surface { retired.append(surface) }
+        surface = incoming
+        self.incoming = nil
+        reconcile()
+    }
+
+    /// Closes the renderers the screen moved on from once their views can go: the session isn't shown, the view
+    /// left the window, or the one on screen now is in it, as a Herdr TUI pane's retired surfaces close
+    /// (`HerdrScreenModel.closeReleasedSurfaces`).
+    private func closeReleasedSurfaces() {
+        let released = retired.filter { old in
+            !isSelected || old.renderer.view.window == nil || surface?.renderer.view.window != nil
+        }
+        guard !released.isEmpty else { return }
+        retired.removeAll { old in released.contains { $0 === old } }
+        for old in released { close(old.renderer) }
     }
 
     private func rendererChanged() {
+        closeReleasedSurfaces()
+        showIncomingIfReady()
         if presentation == .ready, let surface, !surface.hasShownFrame {
             surface.hasShownFrame = true
             GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "firstFrame", fields: ["terminal": surface.address])
@@ -498,14 +729,17 @@ final class HerdrCoreScreenModel {
     }
 
     private func rendererFailed(_ terminal: HerdrRetainedTerminal) {
-        guard let surface, surface.terminal === terminal else { return }
-        surface.renderer.failPresentation(message: Self.rendererFailureMessage)
+        guard let failed = [surface, incoming].lazy.compactMap({ $0 }).first(where: { $0.terminal === terminal }) else { return }
+        failed.renderer.failPresentation(message: Self.rendererFailureMessage)
         didChange()
     }
 
     /// Only a shown session's renderer is presented. A renderer whose attach ended shows its last picture without a
     /// cursor's focus, as a Herdr TUI pane does while its session isn't online.
     private func reconcileActivity() {
+        closeReleasedSurfaces()
+        // The next terminal draws its first picture off screen while the app is in front.
+        incoming?.renderer.setSceneActive(appPhase == .active)
         guard let renderer = surface?.renderer else { return }
         renderer.setSceneActive(appPhase == .active)
         renderer.setPresented(isSelected)
@@ -546,6 +780,10 @@ final class HerdrCoreScreenModel {
     static func reason(programEnded end: HerdrCoreStreamEnd?) -> TerminalDisconnectReason {
         TerminalDisconnectReason(kind: .sessionEnded, message: "The terminal's program ended", detail: end.map(exitDetail))
     }
+
+    /// Ends a stream gives when its program is gone for good, which the desktop removes the pane for at once
+    /// (app `window.rs` `terminal_ended`).
+    static let finalEnds: Set<String> = ["exited", "killed", "finished"]
 
     static func exitDetail(_ end: HerdrCoreStreamEnd) -> String {
         if let code = end.exitCode { return "\(end.reason), code \(code)" }

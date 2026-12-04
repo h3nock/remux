@@ -2672,7 +2672,8 @@ final class RemuxAppUITests: XCTestCase {
     private struct LiveHerdrCorePaneConfiguration: Decodable {
         struct Step: Decodable {
             /// capture, server, open, show-all, switcher, disconnect, resume-latest, swipe-resume, keyboard, type, paste, rotate,
-            /// harness, expect, gone, tap, home, background, activate, wait, ready.
+            /// harness, expect, gone, tap, home, background, activate, wait, ready, tabs, panes, pick-tab, pick-pane,
+            /// close-sheet, flick, drag-hold.
             let action: String
             let text: String?
             /// The row's identifier for `open`; the server page's available rows by default.
@@ -2695,6 +2696,10 @@ final class RemuxAppUITests: XCTestCase {
         let steps: [Step]
         /// More of the app's trace: its terminal input diagnostics.
         let diagnostics: Bool?
+        /// A Herdr and a tmux for the app to find on the server, for a case that compares a Herdr TUI session;
+        /// missing otherwise, so the server page lists core's spaces alone.
+        let herdrExecutablePath: String?
+        let tmuxExecutablePath: String?
     }
 
     /// A Herdr core space opened from the server page, driven by the case's steps: open a space, type, paste,
@@ -2714,8 +2719,8 @@ final class RemuxAppUITests: XCTestCase {
         app.launchEnvironment["REMUX_DEBUG_SERVER_PORT"] = configuration.port
         app.launchEnvironment["REMUX_DEBUG_SERVER_USERNAME"] = configuration.username
         app.launchEnvironment["REMUX_DEBUG_CREDENTIALS_FILE"] = path
-        app.launchEnvironment["REMUX_DEBUG_TMUX_EXECUTABLE_PATH"] = configuration.missingPath
-        app.launchEnvironment["REMUX_DEBUG_HERDR_EXECUTABLE_PATH"] = configuration.missingPath
+        app.launchEnvironment["REMUX_DEBUG_TMUX_EXECUTABLE_PATH"] = configuration.tmuxExecutablePath ?? configuration.missingPath
+        app.launchEnvironment["REMUX_DEBUG_HERDR_EXECUTABLE_PATH"] = configuration.herdrExecutablePath ?? configuration.missingPath
         app.launchEnvironment["REMUX_DEBUG_HERDR_CORE_PROGRAM"] = configuration.program
         app.launchEnvironment["REMUX_DEBUG_EPHEMERAL_STORAGE"] = "1"
         app.launchEnvironment["REMUX_TRACE_FLOWS"] = "1"
@@ -2740,6 +2745,10 @@ final class RemuxAppUITests: XCTestCase {
             let url = URL(fileURLWithPath: configuration.captureDirectory)
                 .appendingPathComponent("\(configuration.name)-\(frame).png")
             XCTAssertNoThrow(try screenshot.pngRepresentation.write(to: url))
+            // The screen's elements with their words, for the catalog's index.
+            XCTAssertNoThrow(try app.debugDescription.write(
+                to: url.deletingPathExtension().appendingPathExtension("txt"), atomically: true, encoding: .utf8
+            ))
         }
         func row(_ identifier: String, _ step: LiveHerdrCorePaneConfiguration.Step) -> XCUIElement {
             app.descendants(matching: .any).matching(identifier: identifier)
@@ -2824,6 +2833,8 @@ final class RemuxAppUITests: XCTestCase {
                 XCTAssertTrue(app.buttons["Delete"].waitForExistence(timeout: 5), "The row didn't open on its actions.")
             case "no-button":
                 XCTAssertFalse(app.buttons[step.text ?? ""].exists, "Shows a button \(step.text ?? "")")
+            case "has-button":
+                XCTAssertTrue(app.buttons[step.text ?? ""].waitForExistence(timeout: 5), "No button \(step.text ?? "")")
             case "swipe-resume":
                 server.swipeLeft()
                 let resume = app.buttons["Resume"]
@@ -2892,6 +2903,10 @@ final class RemuxAppUITests: XCTestCase {
                 if !app.descendants(matching: .any)["library.list"].waitForExistence(timeout: 1) {
                     openHomeFromTerminal()
                 }
+            case "pull":
+                // The server page's list pulled down from near its top: its refresh retries a failed core link.
+                let top = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+                top.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)))
             case "background":
                 XCUIDevice.shared.press(.home)
                 RunLoop.current.run(until: Date().addingTimeInterval(step.seconds ?? 3))
@@ -2900,6 +2915,73 @@ final class RemuxAppUITests: XCTestCase {
                 app.activate()
             case "wait":
                 RunLoop.current.run(until: Date().addingTimeInterval(step.seconds ?? 1))
+            case "tabs", "panes":
+                // The Tabs sheet or the pane map, from the dock.
+                let button = app.buttons.matching(identifier: step.action == "tabs" ? "terminal.windows" : "terminal.panes")
+                XCTAssertTrue(button.firstMatch.waitForExistence(timeout: 10))
+                guard let hittable = uniqueHittableElement(in: button, description: step.action) else {
+                    return XCTFail("No \(step.action) button on screen.")
+                }
+                hittable.tap()
+                let sheet = step.action == "tabs" ? "terminal.windows.sheet" : "terminal.panes.sheet"
+                XCTAssertTrue(app.descendants(matching: .any)[sheet].waitForExistence(timeout: 5), "No \(sheet)")
+            case "pick-tab", "pick-pane", "drag-tab", "hold-tab", "hold-pane":
+                // A tab's row or a terminal's tile whose label or description holds `text` (the `index`th): picked, slid
+                // left and held there for `seconds` as a person opens a row's actions, or held as a person opens its
+                // menu.
+                let prefix = step.action.hasSuffix("tab") ? "terminal.window.tile." : "terminal.pane.tile."
+                let target = app.buttons.matching(NSPredicate(
+                    format: "identifier BEGINSWITH %@ AND (label CONTAINS %@ OR value CONTAINS %@)",
+                    prefix, step.text ?? "", step.text ?? ""
+                )).element(boundBy: step.index ?? 0)
+                XCTAssertTrue(target.waitForExistence(timeout: 10), "No \(prefix) for \(step.text ?? "")")
+                switch step.action {
+                case "drag-tab":
+                    mark("drag")
+                    target.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5)).press(
+                        forDuration: 0.05,
+                        thenDragTo: target.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)),
+                        withVelocity: .slow,
+                        thenHoldForDuration: step.seconds ?? 2
+                    )
+                case "hold-tab", "hold-pane":
+                    mark("hold")
+                    target.press(forDuration: step.seconds ?? 1.2)
+                default:
+                    mark("tap")
+                    target.tap()
+                }
+            case "close-sheet":
+                for close in ["terminal.windows.close", "terminal.panes.close"] where app.buttons[close].exists {
+                    app.buttons[close].tap()
+                }
+            case "flick":
+                // `index` quick swipes across the terminal, toward `text` (left by default), `seconds` apart.
+                let screen = app.otherElements["terminal.screen"].firstMatch
+                XCTAssertTrue(screen.waitForExistence(timeout: 5))
+                let (from, to) = step.text == "right" ? (0.2, 0.8) : (0.8, 0.2)
+                for _ in 0..<(step.index ?? 1) {
+                    mark("flick")
+                    screen.coordinate(withNormalizedOffset: CGVector(dx: from, dy: 0.4)).press(
+                        forDuration: 0.01,
+                        thenDragTo: screen.coordinate(withNormalizedOffset: CGVector(dx: to, dy: 0.4)),
+                        withVelocity: .fast,
+                        thenHoldForDuration: 0
+                    )
+                    if let gap = step.seconds { RunLoop.current.run(until: Date().addingTimeInterval(gap)) }
+                }
+            case "drag-hold":
+                // A slow swipe toward `text` that holds still with the finger down for `seconds`, for a frame mid-way.
+                let screen = app.otherElements["terminal.screen"].firstMatch
+                XCTAssertTrue(screen.waitForExistence(timeout: 5))
+                let (from, to) = step.text == "right" ? (0.2, 0.6) : (0.8, 0.4)
+                mark("drag")
+                screen.coordinate(withNormalizedOffset: CGVector(dx: from, dy: 0.4)).press(
+                    forDuration: 0.05,
+                    thenDragTo: screen.coordinate(withNormalizedOffset: CGVector(dx: to, dy: 0.4)),
+                    withVelocity: .slow,
+                    thenHoldForDuration: step.seconds ?? 2
+                )
             default:
                 XCTFail("Unknown step \(step.action)")
             }

@@ -272,6 +272,24 @@ protocol GhosttyTerminalActionModeling: ObservableObject {
         _ id: UUID,
         inTopLevel topLevelID: UUID
     ) -> GhosttyTopologyActionInteractionEffect
+
+    // MARK: Topology action capabilities
+
+    /// Whether the backend makes, splits, zooms and closes; the selection sheets leave out what it doesn't, as they
+    /// leave out Find (`TerminalFindModeling.canFindInPane`).
+    var canCreateTopLevel: Bool { get }
+    var canSplitPane: Bool { get }
+    var canZoomPane: Bool { get }
+    var canCloseTopLevel: Bool { get }
+    var canClosePane: Bool { get }
+}
+
+extension GhosttyTerminalActionModeling {
+    var canCreateTopLevel: Bool { true }
+    var canSplitPane: Bool { true }
+    var canZoomPane: Bool { true }
+    var canCloseTopLevel: Bool { true }
+    var canClosePane: Bool { true }
 }
 
 /// What a backend calls its top-level groups of panes, as the screen shows it:
