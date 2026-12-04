@@ -192,6 +192,24 @@ final class HerdrCoreWireTests: XCTestCase {
         }, "it lacks doc.get")
     }
 
+    /// Core takes AUTOMATIC_INPUT where its hello lists the feature, as the desktop reads it (app `hc.rs` `attach`):
+    /// 0.1.22's does, 0.1.11's lists features without it.
+    func testTheHelloOffersAutomaticInputWhereItListsTheFeature() throws {
+        let recording = try CoreRecording.load()
+        let server = try CoreRecording.split(recording.server, inChunksOf: recording.server.count)
+        let line = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(server.lines[0])) as? [String: Any])
+        let recorded = try XCTUnwrap(line["result"] as? [String: Any])
+        func offers(_ edit: (inout [String: Any]) -> Void) throws -> Bool {
+            var result = recorded
+            edit(&result)
+            return try decoder.decode(HerdrCoreHello.self, from: JSONSerialization.data(withJSONObject: result)).offersAutomaticInput
+        }
+
+        XCTAssertTrue(try offers { _ in })
+        XCTAssertFalse(try offers { $0["features"] = ["attach", "events", "framed", "shell", "status"] })
+        XCTAssertFalse(try offers { $0["features"] = nil })
+    }
+
     // MARK: - Events
 
     /// As Herdr's desktop reads them (`hc.rs` `EventLines::push`): older events are dropped, any newer one applies,

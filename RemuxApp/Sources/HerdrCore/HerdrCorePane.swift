@@ -2,13 +2,19 @@ import Foundation
 import GhosttyKit
 import Synchronization
 
-/// `terminal.attach`'s result in framed mode: the stream's channel, and the terminal's record as core read it once the
-/// attach was in.
+/// `terminal.attach`'s result in framed mode: the stream's channel, the terminal's record as core read it once the
+/// attach was in, and whether the stream takes AUTOMATIC_INPUT frames, absent from a core that has none.
 struct HerdrCoreAttached: HerdrCoreAttachReply {
     let channel: UInt32
     let terminal: HerdrCoreTerminal
+    let automaticInput: Bool?
 
     var address: String { terminal.address }
+
+    private enum CodingKeys: String, CodingKey {
+        case channel, terminal
+        case automaticInput = "automatic_input"
+    }
 }
 
 /// What a viewer tells core of its display (core `viewers.rs` `Display`): its default colours, which core answers the
@@ -54,9 +60,13 @@ struct HerdrCoreDisplay: Encodable, Equatable, Sendable {
 /// hears the phone's grid when it changes and when a person touches the terminal, which makes it core's again, as a
 /// click on the desktop's pane does; typing does that by itself on core.
 ///
-/// Core answers the program's terminal queries itself, and the terminal here answers nothing (it has no write
-/// callback), so the only bytes sent on the stream are what the person types, through the input route. The route
-/// closes the moment the pane ends however it ends: its owner leaves it, its program ends, or its connection does.
+/// The terminal answers the program's questions that core leaves to viewers (core `relay.rs`): core's own screen answers
+/// what it can and passes the rest on, and in-band size reports (mode 2048) are always a viewer's, since only a viewer
+/// knows its pixels. What the terminal writes back goes once the call that fed or resized it has returned, as the
+/// terminal's own input and not typing where core takes that (AUTOMATIC_INPUT), so it doesn't make the phone's grid
+/// core's, as the desktop sends its own (app `hc.rs` `automatic_input`). It takes no pictures, so it answers no picture
+/// question. What the person types goes through the input route, which closes the moment the pane ends however it
+/// ends: its owner leaves it, its program ends, or its connection does.
 actor HerdrCorePane: HerdrRendererHost {
     enum Event: Sendable {
         /// The terminal, once core's first chunk is in it, at the grid core drew that for.
@@ -117,6 +127,10 @@ actor HerdrCorePane: HerdrRendererHost {
     private nonisolated let route = Mutex<UInt32?>(nil)
     private nonisolated let wanted: Mutex<Wanted>
     private let makeProducer: ProducerFactory
+    /// The connection's hello offers AUTOMATIC_INPUT frames.
+    private let offersAutomaticInput: Bool
+    /// The terminal's answers go as AUTOMATIC_INPUT, as both the hello and the attach offer it; as DATA otherwise.
+    private var answersAutomatically = false
     private var channel: UInt32?
     private var producer: (any HerdrPaneProducing)?
     private var terminal: HerdrRetainedTerminal?
@@ -136,14 +150,17 @@ actor HerdrCorePane: HerdrRendererHost {
     private var fed = 0
     private var ending: Ending?
 
+    /// `offersAutomaticInput`: the connection's hello offers AUTOMATIC_INPUT frames.
     init(
         connection: HerdrCoreConnection,
+        offersAutomaticInput: Bool,
         address: String,
         geometry: Geometry,
         display: HerdrCoreDisplay,
-        makeProducer: @escaping ProducerFactory = { try HerdrPaneProducer(columns: $0, rows: $1) }
+        makeProducer: @escaping ProducerFactory = { try HerdrPaneProducer(columns: $0, rows: $1, images: false, answers: true) }
     ) {
         self.connection = connection
+        self.offersAutomaticInput = offersAutomaticInput
         self.address = address
         wanted = Mutex(Wanted(geometry: geometry, display: display))
         self.display = display
@@ -170,6 +187,8 @@ actor HerdrCorePane: HerdrRendererHost {
             return end(.undrawable)
         }
         channel = reply.channel
+        // As the desktop decides it for each attach (app `hc.rs` `attach`).
+        answersAutomatically = offersAutomaticInput && reply.automaticInput == true
         grid = painted
         told = painted
         toldTouches = asked.touches
@@ -284,6 +303,7 @@ actor HerdrCorePane: HerdrRendererHost {
             let celled = Geometry(columns: grid.columns, rows: grid.rows, cell: wanted.geometry.cell)
             guard resize(producer, to: celled) else { return end(.undrawable) }
             self.grid = celled
+            report(at: celled)
             wake()
         }
         let touched = wanted.touches != toldTouches
@@ -310,8 +330,19 @@ actor HerdrCorePane: HerdrRendererHost {
         guard resize(producer, to: sized) else { return end(.undrawable) }
         self.grid = sized
         GhosttyRuntimeTrace.flowEvent(Self.flow, event: "sized", fields: ["terminal": address, "grid": Self.label(sized)])
+        report(at: sized)
         wake()
         if announced { continuation.yield(.resized(columns: columns, rows: rows)) }
+    }
+
+    /// The terminal took `geometry`, and wrote a size report if its program asked for them (mode 2048). The report goes
+    /// for the grid the phone gave core alone: a grid another viewer gave is that viewer's to report, as the desktop
+    /// reports only the size its own pane took (app `terminal.rs` `fit`), and with its own pixels.
+    private func report(at geometry: Geometry) {
+        guard let producer else { return }
+        let report = producer.takeReplies()
+        guard let told, geometry.hasGrid(of: told) else { return }
+        answer(report)
     }
 
     private func resize(_ producer: any HerdrPaneProducing, to geometry: Geometry) -> Bool {
@@ -362,6 +393,7 @@ actor HerdrCorePane: HerdrRendererHost {
         guard producer.feed(bytes) == GHOSTTY_TERMINAL_PRODUCER_RESULT_OK else { return end(.undrawable) }
         // Credit once the bytes are in the terminal, not as they arrive.
         connection.credit(channel, bytes: bytes.count)
+        answer(producer.takeReplies())
         fed += bytes.count
         if GhosttyRuntimeTrace.latencyEnabled {
             GhosttyRuntimeTrace.observeInboundData(Data(bytes), source: "herdrCore")
@@ -373,6 +405,17 @@ actor HerdrCorePane: HerdrRendererHost {
         }
         wake()
         continuation.yield(.changed)
+    }
+
+    /// What the terminal wrote back goes to its program, behind everything queued before it: as AUTOMATIC_INPUT where
+    /// core takes that, so it isn't typing, and as DATA otherwise, as the desktop sends it (app `hc.rs`
+    /// `automatic_input`).
+    private func answer(_ replies: [UInt8]) {
+        guard ending == nil, !replies.isEmpty, let channel else { return }
+        connection.send(answersAutomatically ? .automaticInput(channel, replies) : .data(channel, replies))
+        GhosttyRuntimeTrace.flowEvent(Self.flow, event: "answer", fields: [
+            "terminal": address, "bytes": "\(replies.count)", "as": answersAutomatically ? "automatic" : "data",
+        ])
     }
 
     private func wake() {

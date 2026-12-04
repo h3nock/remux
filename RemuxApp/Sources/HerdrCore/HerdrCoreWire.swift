@@ -295,6 +295,8 @@ struct HerdrCoreHello: Decodable, Equatable, Sendable {
     let version: String
     let core: Core
     let methods: Set<String>
+    /// What this core's protocol offers beyond generation 1's base, as `automatic_input`; nil where it lists none.
+    let features: Set<String>?
     /// False when the core's programs stop at the account's last logout, true when systemd keeps them; nil where
     /// that doesn't apply or core can't tell.
     let keepsRunningAfterLogout: Bool?
@@ -307,10 +309,13 @@ struct HerdrCoreHello: Decodable, Equatable, Sendable {
     static let requiredMethods: Set<String> = ["terminal.list", "terminal.attach", "events.subscribe", "doc.get"]
 
     private enum CodingKeys: String, CodingKey {
-        case version, core, methods
+        case version, core, methods, features
         case keepsRunningAfterLogout = "keeps_running_after_logout"
         case logoutLingerUser = "logout_linger_user"
     }
+
+    /// Core takes AUTOMATIC_INPUT frames, on an attach whose answer offers them too (`HerdrCoreFrame.automaticInput`).
+    var offersAutomaticInput: Bool { features?.contains("automatic_input") == true }
 
     /// Why this core can't serve Remux, or nil when it can.
     var incompatibility: String? {

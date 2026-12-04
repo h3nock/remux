@@ -28,6 +28,9 @@ struct HerdrRendererSurface: Equatable, @unchecked Sendable {
 /// serializes every call as GhosttyKit requires.
 protocol HerdrPaneProducing: AnyObject {
     func retainTerminal() throws -> HerdrRetainedTerminal
+    /// What the terminal wrote back to the program since the last take; always empty for a terminal that doesn't
+    /// answer.
+    func takeReplies() -> [UInt8]
     func feed(_ bytes: [UInt8]) -> ghostty_terminal_producer_result_e
     func resizeAndFeed(
         columns: UInt16,
@@ -51,25 +54,62 @@ final class HerdrPaneProducer: HerdrPaneProducing {
         case retain(ghostty_terminal_producer_result_e)
     }
 
+    /// What the terminal wrote back during the producer's calls, until taken.
+    private final class Replies {
+        var bytes: [UInt8] = []
+    }
+
     private let producer: ghostty_terminal_producer_t
+    /// Nil for a terminal that answers nothing.
+    private let replies: Replies?
 
     /// A terminal of `columns` × `rows` that keeps up to `scrollbackBytes` bytes of history. The Herdr TUI's
     /// panes keep none: Herdr holds a pane's history on the server and sends only what is on screen.
-    init(columns: UInt16, rows: UInt16, scrollbackBytes: Int = 0) throws(Failure) {
+    ///
+    /// `images`: whether it takes kitty graphics; without them it keeps no images and answers no image query, as a
+    /// terminal without the protocol does. `answers`: whether it answers the program's queries; its replies are kept
+    /// for `takeReplies()`, since GhosttyKit writes them inside the call that fed or resized the terminal, under its
+    /// lock (`ghostty_terminal_producer_write_cb`).
+    init(
+        columns: UInt16,
+        rows: UInt16,
+        scrollbackBytes: Int = 0,
+        images: Bool = true,
+        answers: Bool = false
+    ) throws(Failure) {
         var config = ghostty_terminal_producer_config_new()
         config.columns = columns
         config.rows = rows
         config.max_scrollback = scrollbackBytes
+        config.kitty_graphics = images
+        let replies = answers ? Replies() : nil
+        if let replies {
+            // The producer keeps `replies`, and GhosttyKit calls back only during the producer's own calls.
+            config.userdata = Unmanaged.passUnretained(replies).toOpaque()
+            config.write = { userdata, bytes, count in
+                guard let userdata, let bytes else { return }
+                Unmanaged<Replies>.fromOpaque(userdata).takeUnretainedValue().bytes
+                    .append(contentsOf: UnsafeBufferPointer(start: bytes, count: count))
+            }
+        }
         var created: ghostty_terminal_producer_t?
         let result = ghostty_terminal_producer_new(&config, &created)
         guard result == GHOSTTY_TERMINAL_PRODUCER_RESULT_OK, let created else {
             throw .create(result)
         }
         producer = created
+        self.replies = replies
     }
 
     deinit {
         ghostty_terminal_producer_free(producer)
+    }
+
+    func takeReplies() -> [UInt8] {
+        guard let replies else { return [] }
+        let taken = replies.bytes
+        replies.bytes = []
+        return taken
     }
 
     func retainTerminal() throws(Failure) -> HerdrRetainedTerminal {
