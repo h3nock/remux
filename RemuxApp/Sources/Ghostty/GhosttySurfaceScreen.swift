@@ -2339,6 +2339,25 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
         return { id in beginFind(id) }
     }
 
+    private var createTopLevelAction: (() -> Void)? {
+        guard model.canCreateTopLevel else { return nil }
+        return { createTopLevelFromSelectionSheet() }
+    }
+
+    private func splitPaneAction(
+        topLevelID: UUID,
+        direction: ghostty_action_split_direction_e,
+        event: String
+    ) -> (() -> Void)? {
+        guard model.canSplitPane else { return nil }
+        return { splitFocusedPaneFromSelectionSheet(topLevelID: topLevelID, direction: direction, event: event) }
+    }
+
+    private var zoomPaneAction: ((Bool) -> Void)? {
+        guard model.canZoomPane else { return nil }
+        return { zoomed in setFocusedPaneZoomedFromSelectionSheet(zoomed) }
+    }
+
     private func beginFind(_ surfaceID: UUID) {
         guard !composer.isSubmitting, model.beginFind(in: surfaceID) else { return }
         isReadingAfterFind = true
@@ -2472,7 +2491,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                     contentHeight: contentHeight,
                     commandFailureMessage: selectionSheetCommandFailureMessage,
                     askedCloseQuestion: askedCloseQuestion,
-                    onCreateWindow: createTopLevelFromSelectionSheet,
+                    onCreateWindow: createTopLevelAction,
                     onSelect: selectTopLevelFromSelectionSheet,
                     onRemoveWindow: closeTopLevelFromSelectionSheet,
                     onRenameWindow: { id, name in model.renameTopLevel(id, to: name) },
@@ -2487,21 +2506,17 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                 topologySize: paneTopologySize,
                 commandFailureMessage: selectionSheetCommandFailureMessage,
                 askedCloseQuestion: askedCloseQuestion,
-                onSplitPane: {
-                    splitFocusedPaneFromSelectionSheet(
-                        topLevelID: topLevelID,
-                        direction: GHOSTTY_SPLIT_DIRECTION_RIGHT,
-                        event: "ui.tap.splitPane"
-                    )
-                },
-                onStackPane: {
-                    splitFocusedPaneFromSelectionSheet(
-                        topLevelID: topLevelID,
-                        direction: GHOSTTY_SPLIT_DIRECTION_DOWN,
-                        event: "ui.tap.stackPane"
-                    )
-                },
-                onSetZoomed: setFocusedPaneZoomedFromSelectionSheet,
+                onSplitPane: splitPaneAction(
+                    topLevelID: topLevelID,
+                    direction: GHOSTTY_SPLIT_DIRECTION_RIGHT,
+                    event: "ui.tap.splitPane"
+                ),
+                onStackPane: splitPaneAction(
+                    topLevelID: topLevelID,
+                    direction: GHOSTTY_SPLIT_DIRECTION_DOWN,
+                    event: "ui.tap.stackPane"
+                ),
+                onSetZoomed: zoomPaneAction,
                 onSelect: selectPaneFromSelectionSheet,
                 onRemovePane: { id in
                     closePaneFromSelectionSheet(id, topLevelID: topLevelID)

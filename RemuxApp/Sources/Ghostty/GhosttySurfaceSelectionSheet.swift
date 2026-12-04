@@ -44,6 +44,7 @@ struct GhosttyWindowSelectionSheet: View {
     let commandFailureMessage: String?
     /// The close the backend's server asked about, which the sheet asks while it is open.
     let askedCloseQuestion: GhosttyCloseQuestion?
+    /// Nil when the session can't make one, and left out.
     let onCreateWindow: (() -> Void)?
     let onSelect: (UUID) -> Void
     let onRemoveWindow: (UUID) -> Void
@@ -113,12 +114,14 @@ struct GhosttyWindowSelectionSheet: View {
                 }
                 .accessibilityIdentifier("terminal.windows.scroll")
             } actions: {
-                TerminalSelectionSheetActionButton(
-                    title: "New \(topLevelNoun.singular)",
-                    systemName: "plus",
-                    accessibilityIdentifier: "terminal.window.new",
-                    action: onCreateWindow
-                )
+                if let onCreateWindow {
+                    TerminalSelectionSheetActionButton(
+                        title: "New \(topLevelNoun.singular)",
+                        systemName: "plus",
+                        accessibilityIdentifier: "terminal.window.new",
+                        action: onCreateWindow
+                    )
+                }
             }
             .navigationTitle(topLevelNoun.plural)
             .navigationBarTitleDisplayMode(.inline)
@@ -200,13 +203,19 @@ struct GhosttyPaneSelectionSheet: View {
     let commandFailureMessage: String?
     /// The close the backend's server asked about, which the sheet asks while it is open.
     let askedCloseQuestion: GhosttyCloseQuestion?
+    /// An action the session can't do is nil, and left out.
     let onSplitPane: (() -> Void)?
     let onStackPane: (() -> Void)?
-    let onSetZoomed: (Bool) -> Void
+    let onSetZoomed: ((Bool) -> Void)?
     let onSelect: (UUID) -> Void
     let onRemovePane: (UUID) -> Void
     let onRenamePane: (UUID, String) -> Void
     var onFindPane: ((UUID) -> Void)? = nil
+
+    /// Zoom, offered once there is another pane to zoom past.
+    private var onZoom: ((Bool) -> Void)? {
+        projection.paneCount > 1 ? onSetZoomed : nil
+    }
 
     var body: some View {
         NavigationStack {
@@ -219,38 +228,44 @@ struct GhosttyPaneSelectionSheet: View {
                         TerminalSelectionSheetLayout.horizontalContentPadding
                     )
             } actions: {
-                HStack(spacing: 0) {
-                    GhosttyPaneSheetActionButton(
-                        title: "Split",
-                        systemName: "arrow.right",
-                        accessibilityLabel: "Split right",
-                        accessibilityIdentifier: "terminal.pane.split.right",
-                        action: onSplitPane
-                    )
-
-                    GhosttyPaneSheetControlDivider()
-
-                    GhosttyPaneSheetActionButton(
-                        title: "Split",
-                        systemName: "arrow.down",
-                        accessibilityLabel: "Split down",
-                        accessibilityIdentifier: "terminal.pane.split.down",
-                        action: onStackPane
-                    )
-
-                    if projection.paneCount > 1 {
-                        GhosttyPaneSheetControlDivider()
-
-                        GhosttyPaneSheetZoomControl(
-                            isOn: Binding(
-                                get: { projection.isServerZoomed },
-                                set: { zoomed in onSetZoomed(zoomed) }
+                if onSplitPane != nil || onStackPane != nil || onZoom != nil {
+                    HStack(spacing: 0) {
+                        if let onSplitPane {
+                            GhosttyPaneSheetActionButton(
+                                title: "Split",
+                                systemName: "arrow.right",
+                                accessibilityLabel: "Split right",
+                                accessibilityIdentifier: "terminal.pane.split.right",
+                                action: onSplitPane
                             )
-                        )
+                        }
+
+                        if let onStackPane {
+                            if onSplitPane != nil { GhosttyPaneSheetControlDivider() }
+
+                            GhosttyPaneSheetActionButton(
+                                title: "Split",
+                                systemName: "arrow.down",
+                                accessibilityLabel: "Split down",
+                                accessibilityIdentifier: "terminal.pane.split.down",
+                                action: onStackPane
+                            )
+                        }
+
+                        if let onZoom {
+                            if onSplitPane != nil || onStackPane != nil { GhosttyPaneSheetControlDivider() }
+
+                            GhosttyPaneSheetZoomControl(
+                                isOn: Binding(
+                                    get: { projection.isServerZoomed },
+                                    set: { zoomed in onZoom(zoomed) }
+                                )
+                            )
+                        }
                     }
+                    .frame(height: TerminalSelectionSheetLayout.actionBarHeight)
+                    .terminalSelectionSheetControlGroupSurface()
                 }
-                .frame(height: TerminalSelectionSheetLayout.actionBarHeight)
-                .terminalSelectionSheetControlGroupSurface()
             }
             .navigationTitle("Panes")
             .navigationBarTitleDisplayMode(.inline)
