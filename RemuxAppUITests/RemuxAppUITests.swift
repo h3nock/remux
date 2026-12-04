@@ -2819,6 +2819,26 @@ final class RemuxAppUITests: XCTestCase {
                 let disconnect = app.buttons["terminal.sessions.disconnect"]
                 XCTAssertTrue(disconnect.waitForExistence(timeout: 5))
                 disconnect.tap()
+            case "swipe-session":
+                // In the switcher: the active row named `text` (the `index`th) slides open on its actions.
+                let active = row("terminal.sessions.active-session", step)
+                XCTAssertTrue(active.waitForExistence(timeout: 5), "No active row \(step.text ?? "")")
+                active.swipeLeft()
+                XCTAssertTrue(app.buttons["terminal.sessions.disconnect"].waitForExistence(timeout: 5))
+            case "name":
+                // The open rename alert's field, its name replaced by `text`, which may be empty.
+                let field = app.alerts.firstMatch.textFields.firstMatch
+                XCTAssertTrue(field.waitForExistence(timeout: 5), "No rename field.")
+                field.tap()
+                let count = (field.value as? String)?.count ?? 0
+                if count > 0 { field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: count)) }
+                if let name = step.text, !name.isEmpty { field.typeText(name) }
+            case "save":
+                let save = app.alerts.firstMatch.buttons["Save"].firstMatch
+                XCTAssertTrue(save.waitForExistence(timeout: 5) && save.isEnabled, "Save isn't offered.")
+                mark("tap")
+                save.tap()
+                XCTAssertTrue(app.alerts.firstMatch.waitForNonExistence(timeout: 5))
             case "resume-latest":
                 server.press(forDuration: 1.0)
                 let resume = app.buttons["Resume Latest"]
