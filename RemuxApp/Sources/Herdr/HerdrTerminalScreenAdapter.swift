@@ -574,10 +574,10 @@ extension HerdrTerminalScreenAdapter: GhosttyTerminalScreenModeling {
 
     func claimActiveTmuxViewportIfNeeded() {}
 
-    /// The pane sheet is opening over the tab: a zoomed tab's map may lack places Herdr can report.
+    /// The pane sheet is opening over the tab: only Herdr knows a zoomed tab's layout as it is now.
     func refreshPaneMetadata(inTopLevel id: UUID) {
         guard let model, let layout = model.layout, topLevelID(for: layout) == id else { return }
-        model.fillTabMapIfNeeded()
+        model.askTabMap()
     }
 
     func focusPane(_ id: UUID) -> GhosttyTerminalActionOutcome {
