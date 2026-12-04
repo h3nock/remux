@@ -163,6 +163,27 @@ final class ConnectionProfileRepositoryTests: XCTestCase {
         XCTAssertEqual(snapshot.workspaces, [workspaceB])
     }
 
+    /// A session's name saved alone keeps what else was saved since, and brings back no workspace deleted meanwhile.
+    func testSavingASessionsNameChangesItAlone() async throws {
+        let root = temporaryRoot()
+        let repository = FileBackedConnectionProfileRepository(rootURL: root)
+        let server = SavedServer(displayName: "Alpha", host: "alpha.example.test", username: "alice")
+        var kept = SavedWorkspace(serverID: server.id, backend: .herdrCore, sessionName: "work", lastOpenedAt: Date(timeIntervalSince1970: 1))
+        let deleted = SavedWorkspace(serverID: server.id, backend: .herdrCore, sessionName: "old")
+        try await repository.saveProfile(server: server, workspace: kept)
+        try await repository.saveWorkspace(deleted)
+        kept.lastOpenedAt = Date(timeIntervalSince1970: 2)
+        try await repository.saveWorkspace(kept)
+        try await repository.deleteWorkspace(id: deleted.id)
+
+        try await repository.saveSessionName("home", ofWorkspace: kept.id)
+        try await repository.saveSessionName("gone", ofWorkspace: deleted.id)
+
+        kept.sessionName = "home"
+        let snapshot = try await FileBackedConnectionProfileRepository(rootURL: root).loadSnapshot()
+        XCTAssertEqual(snapshot.workspaces, [kept])
+    }
+
     func testSaveServerDoesNotCreateOrModifyWorkspaces() async throws {
         let root = temporaryRoot()
         let repository = FileBackedConnectionProfileRepository(rootURL: root)

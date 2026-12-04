@@ -91,6 +91,9 @@ protocol ConnectionProfileRepository: Sendable {
     func saveServer(_ server: SavedServer) async throws
     func saveServerOrder(_ ids: [SavedServer.ID]) async throws
     func saveWorkspace(_ workspace: SavedWorkspace) async throws
+    /// Gives a saved workspace its session's name as listed now, and changes nothing else: one no longer saved stays
+    /// unsaved, and one saved since keeps what it was saved with.
+    func saveSessionName(_ name: String, ofWorkspace id: SavedWorkspace.ID) async throws
     func saveIdentity(_ identity: SSHIdentity) async throws
     func saveIdentityProfile(
         identity: SSHIdentity,
@@ -171,6 +174,13 @@ actor FileBackedConnectionProfileRepository: ConnectionProfileRepository {
 
         var workspaces = try await workspaceStore.load()
         upsert(workspace, into: &workspaces)
+        try await workspaceStore.save(workspaces)
+    }
+
+    func saveSessionName(_ name: String, ofWorkspace id: SavedWorkspace.ID) async throws {
+        var workspaces = try await workspaceStore.load()
+        guard let index = workspaces.firstIndex(where: { $0.id == id }), workspaces[index].sessionName != name else { return }
+        workspaces[index].sessionName = name
         try await workspaceStore.save(workspaces)
     }
 

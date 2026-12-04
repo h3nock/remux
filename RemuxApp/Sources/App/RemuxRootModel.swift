@@ -2711,16 +2711,36 @@ final class RemuxRootModel: ObservableObject {
         }
     }
 
-    /// The server's open Herdr core sessions take their names as its core lists them now, so a space renamed here or
-    /// on the desktop shows its new name on its row and its screen.
+    /// The server's Herdr core spaces take their names as its core lists them now, open and saved, so a space renamed
+    /// here or on the desktop shows its new name on its row and its screen, and on Recent and Home once closed. A
+    /// session that is one terminal keeps the name it was opened with: the list names it by the terminal's title, which
+    /// changes as programs run.
     private func followHerdrCoreNames(on serverID: SavedServer.ID) {
         let discovery = sessionDiscovery(for: serverID)
-        for session in activeSessions where session.target.server.id == serverID && session.target.workspace.core != nil {
-            guard let listed = discovery.session(session.target.locator), listed.name != session.target.workspace.sessionName
-            else { continue }
+        func listedName(_ workspace: SavedWorkspace) -> String? {
+            guard case .space? = workspace.core?.place, let listed = discovery.session(workspace.locator),
+                  listed.name != workspace.sessionName
+            else { return nil }
+            return listed.name
+        }
+        for session in activeSessions where session.target.server.id == serverID {
+            guard let name = listedName(session.target.workspace) else { continue }
             var workspace = session.target.workspace
-            workspace.sessionName = listed.name
+            workspace.sessionName = name
             RemuxActiveSessionCollection.refreshWorkspace(workspace, in: &activeSessions)
+        }
+        let renamed = library.workspaces(for: serverID).compactMap { workspace in listedName(workspace).map { (workspace.id, $0) } }
+        guard !renamed.isEmpty else { return }
+        Task {
+            // A name that isn't saved is saved again by the next listing that names it, or the next open.
+            do {
+                for (id, name) in renamed {
+                    try await dependencies.profileRepository.saveSessionName(name, ofWorkspace: id)
+                }
+                updateLibrary(try await dependencies.profileRepository.loadSnapshot())
+            } catch {
+                GhosttyRuntimeTrace.flowEvent(HerdrCoreLinks.flow(serverID), event: "namesSaveFailed", fields: ["error": String(describing: error)])
+            }
         }
     }
 
