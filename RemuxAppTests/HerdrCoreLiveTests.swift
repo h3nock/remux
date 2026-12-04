@@ -76,15 +76,25 @@ final class HerdrCoreLiveTests: XCTestCase {
         XCTAssertNil(read.documentFailure)
     }
 
-    /// Every document event, whichever document or machine it names, and every `missed`, mean reading again.
-    func testTheDocumentIsReadAgainAfterEveryDocumentEventAndMissed() async throws {
+    /// A change to this core's layout and every `missed` mean reading again. Another document, or another machine's
+    /// layout, is none of what Remux holds: no read.
+    func testTheLayoutIsReadAgainAfterItsOwnEventAndMissed() async throws {
         let (transport, watcher) = try await following(version: 1, Self.first)
-        await transport.serve(CoreTest.frame(3, #"{"jsonrpc":"2.0","method":"event","params":{"data":{"name":"notes","version":9},"machine":"rohan","seq":6,"type":"doc"}}"# + "\n"))
+        await transport.serve(CoreTest.frame(3, #"{"jsonrpc":"2.0","method":"event","params":{"data":{"name":"notes","version":9},"seq":6,"type":"doc"}}"# + "\n"))
+        await transport.serve(CoreTest.frame(3, #"{"jsonrpc":"2.0","method":"event","params":{"data":{"name":"herdr-app","version":9},"machine":"rohan","seq":7,"type":"doc"}}"# + "\n"))
+        // The events come in order: once the title is in, the two before it have been taken.
+        await transport.serve(CoreTest.frame(3, #"{"jsonrpc":"2.0","method":"event","params":{"data":{"title":"vim"},"seq":8,"terminal":"t1","type":"title"}}"# + "\n"))
+        _ = try await watcher.state { $0.terminals["t1"]?.title == "vim" }
+        try await Task.sleep(for: .milliseconds(100))
+        let before = try await Self.calls(transport)
+        XCTAssertEqual(before.map(\.method), Self.reads(2))
+
+        await transport.serve(CoreTest.frame(3, Self.docEvent(9)))
         try await Self.waitForCalls(transport, Self.reads(3))
         await transport.serve(CoreTest.reply(4, Self.result(version: 2, Self.second)))
         _ = try await watcher.state { $0.document?.version == 2 }
 
-        await transport.serve(CoreTest.frame(3, CoreTest.missed(9, terminals: ["t7"])))
+        await transport.serve(CoreTest.frame(3, CoreTest.missed(10, terminals: ["t7"])))
         let missed = try await watcher.state { $0.terminals.all.map(\.address) == ["t7"] }
         XCTAssertEqual(missed.document?.version, 2)
         try await Self.waitForCalls(transport, Self.reads(4))
