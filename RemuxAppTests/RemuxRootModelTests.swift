@@ -308,6 +308,104 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertEqual(harness.model.discoveryNotices(for: pair.server.id), .none)
     }
 
+    /// A refresh lists the core's spaces through its link, each by core's id and the space's, names repeating, and
+    /// lets the link go once listed; the list stays, so the server isn't refreshed again for an unlisted backend.
+    func testARefreshListsHerdrCoreSpacesAndLetsTheLinkGo() async throws {
+        let pair = makePasswordBackedServer()
+        let transports = HerdrCoreTransports()
+        let layout = #"{"spaces":[{"id":"s1","name":"work","tabs":[]},{"id":"s2","name":"work","tabs":[]}]}"#
+        let harness = makeHarness(
+            servers: [pair.server],
+            identities: [pair.identity],
+            herdrCoreBridgeOpener: { _, _, _ in
+                let transport = try await Self.herdrCore(layout: layout)
+                await transports.append(transport)
+                return transport
+            }
+        )
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        await harness.model.load()
+        await harness.model.refreshSessionsAndWait(for: pair.server.id)
+
+        let discovery = harness.model.sessionDiscovery(for: pair.server.id)
+        XCTAssertEqual(discovery.herdrCore.phase, .loaded)
+        XCTAssertEqual(discovery.herdrCore.sessions.map(\.name), ["work", "work"])
+        XCTAssertEqual(discovery.herdrCore.sessions.compactMap(\.core?.place), [.space("s1"), .space("s2")])
+        XCTAssertFalse(discovery.hasIdleBackend)
+        var closed = false
+        for _ in 0..<200 where !closed {
+            closed = await transports.allClosed()
+            if !closed { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        XCTAssertTrue(closed, "no link is left open")
+
+        let projection = SessionSwitcherProjection(
+            snapshot: harness.model.library,
+            activeSessions: [],
+            discoveries: harness.model.sessionDiscoveries,
+            selectedSessionID: nil
+        )
+        let spaces = projection.availableSessions(on: pair.server.id)
+        XCTAssertEqual(spaces.map(\.name), ["work", "work"])
+        XCTAssertEqual(spaces.map(\.opens), [false, false])
+    }
+
+    /// Opening a Herdr core session is refused with one plain error, before anything of it starts.
+    func testAHerdrCoreSessionIsntOpened() async throws {
+        let pair = makePasswordBackedServer()
+        let harness = makeHarness(servers: [pair.server], identities: [pair.identity])
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        await harness.model.load()
+        let locator = SessionLocator(core: HerdrCoreSessionID(core: "c0re", place: .space("s1")))
+        await harness.model.connectToDiscoveredSession(locator, on: pair.server.id)
+        XCTAssertEqual(harness.model.state, .library)
+        XCTAssertTrue(harness.model.activeSessions.isEmpty)
+        XCTAssertEqual(
+            SessionOpeningRefusal(backend: .herdrCore).localizedDescription,
+            "Remux can't open Herdr core sessions yet."
+        )
+    }
+
+    /// A server without herdr-core reads as not installed, as tmux and the Herdr TUI do: nothing of core's own on
+    /// the server page, and one line once nothing is installed.
+    func testAMissingHerdrCoreReadsAsNotInstalled() async throws {
+        let pair = makePasswordBackedServer()
+        let harness = makeHarness(
+            servers: [pair.server],
+            identities: [pair.identity],
+            tmuxSessionDiscoverer: { _, _, _ in throw RemoteProgramFailure.notFound },
+            herdrSessionDiscoverer: { _, _, _ in throw RemoteProgramFailure.notFound },
+            herdrCoreBridgeOpener: { _, _, _ in await Self.failingHerdrCore(.program(.notFound)) }
+        )
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        await harness.model.load()
+        await harness.model.refreshSessionsAndWait(for: pair.server.id)
+
+        let notices = harness.model.discoveryNotices(for: pair.server.id)
+        XCTAssertEqual(notices.backendProblems[.herdrCore], .notFound)
+        XCTAssertNil(notices.herdrCoreFailure)
+        XCTAssertTrue(notices.isNoBackendInstalled)
+    }
+
+    /// A link that fails another way says why on the server, in core's words, while the server itself was checked.
+    func testAFailedHerdrCoreLinkSaysWhy() async throws {
+        let pair = makePasswordBackedServer()
+        let printed = #"{"error":{"hint":"stop it first","kind":"unavailable","message":"the core is stopping"}}"#
+        let harness = makeHarness(
+            servers: [pair.server],
+            identities: [pair.identity],
+            tmuxSessionDiscoverer: { _, _, _ in ["main"] },
+            herdrCoreBridgeOpener: { _, _, _ in await Self.failingHerdrCore(.program(.failed(printed))) }
+        )
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        await harness.model.load()
+        await harness.model.refreshSessionsAndWait(for: pair.server.id)
+
+        let notices = harness.model.discoveryNotices(for: pair.server.id)
+        XCTAssertEqual(notices.herdrCoreFailure, .failed("the core is stopping\n\nstop it first"))
+        XCTAssertFalse(notices.isNoBackendInstalled)
+    }
+
     /// A missing Herdr is Herdr's own problem: the server is still checked, and its saved Herdr sessions stay.
     func testAMissingHerdrIsHerdrsProblemAlone() async throws {
         let pair = makePasswordBackedServer()
@@ -424,35 +522,67 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertFalse(herdrMissing.showsBackendProblem(savedBackends: [.tmux]))
         XCTAssertTrue(herdrMissing.showsBackendProblem(savedBackends: [.tmux, .herdr]))
 
-        let neither = ServerSessionDiscovery(
+        let none = ServerSessionDiscovery(
             tmux: SessionDiscoveryState.idle.failingRefresh(problem: .notFound),
-            herdr: SessionDiscoveryState.idle.failingRefresh(problem: .notFound)
+            herdr: SessionDiscoveryState.idle.failingRefresh(problem: .notFound),
+            herdrCore: SessionDiscoveryState.idle.failingRefresh(problem: .notFound)
         ).notices
-        XCTAssertTrue(neither.showsBackendProblem(savedBackends: []))
+        XCTAssertTrue(none.showsBackendProblem(savedBackends: []))
     }
 
-    func testNeitherBackendInstalledIsBothNotFound() {
-        let neither = ServerSessionDiscovery(
+    func testNoBackendInstalledIsEveryOneNotFound() {
+        let none = ServerSessionDiscovery(
             tmux: SessionDiscoveryState.idle.failingRefresh(problem: .notFound),
-            herdr: SessionDiscoveryState.idle.failingRefresh(problem: .notFound)
+            herdr: SessionDiscoveryState.idle.failingRefresh(problem: .notFound),
+            herdrCore: SessionDiscoveryState.idle.failingRefresh(problem: .notFound)
         )
-        XCTAssertTrue(neither.notices.isNeitherBackendInstalled)
-        XCTAssertFalse(neither.notices.isServerUnchecked)
+        XCTAssertTrue(none.notices.isNoBackendInstalled)
+        XCTAssertFalse(none.notices.isServerUnchecked)
+
+        // Herdr core alone is a computer the server page lists.
+        var coreOnly = none
+        coreOnly.herdrCore = SessionDiscoveryState.idle.finishingRefresh(with: SessionListing(executablePath: "herdr-core", sessions: []))
+        XCTAssertFalse(coreOnly.notices.isNoBackendInstalled)
 
         let broken = BackendProblem.couldNotStart(path: nil, message: "sh: 1: exec: /usr/bin/tmux: Exec format error")
         let tmuxBroken = ServerSessionDiscovery(
             tmux: SessionDiscoveryState.idle.failingRefresh(problem: broken),
-            herdr: SessionDiscoveryState.idle.failingRefresh(problem: .notFound)
+            herdr: SessionDiscoveryState.idle.failingRefresh(problem: .notFound),
+            herdrCore: SessionDiscoveryState.idle.failingRefresh(problem: .notFound)
         )
-        XCTAssertFalse(tmuxBroken.notices.isNeitherBackendInstalled)
-        XCTAssertEqual(tmuxBroken.notices.backendProblems, [.tmux: broken, .herdr: .notFound])
+        XCTAssertFalse(tmuxBroken.notices.isNoBackendInstalled)
+        XCTAssertEqual(tmuxBroken.notices.backendProblems, [.tmux: broken, .herdr: .notFound, .herdrCore: .notFound])
 
-        // Nothing at the path set counts as not found: the server page still says neither was found.
+        // Nothing at the path set counts as not found: the server page still says none was found.
         let pathSet = ServerSessionDiscovery(
             tmux: SessionDiscoveryState.idle.failingRefresh(problem: .notAtPath("/opt/tmux")),
-            herdr: SessionDiscoveryState.idle.failingRefresh(problem: .notFound)
+            herdr: SessionDiscoveryState.idle.failingRefresh(problem: .notFound),
+            herdrCore: SessionDiscoveryState.idle.failingRefresh(problem: .notFound)
         )
-        XCTAssertTrue(pathSet.notices.isNeitherBackendInstalled)
+        XCTAssertTrue(pathSet.notices.isNoBackendInstalled)
+    }
+
+    /// Herdr core's own failure is said on the server page only while the server could be checked, and not for a
+    /// missing herdr-core, which reads as for every backend.
+    func testHerdrCoresFailureIsSaidOnlyWhereTheServerWasChecked() {
+        let stopping = BackendProblem.failed("the core is stopping")
+        var discovery = ServerSessionDiscovery(
+            tmux: SessionDiscoveryState.idle.finishingRefresh(with: tmuxListing(["main"])),
+            herdr: SessionDiscoveryState.idle.failingRefresh(problem: .notFound),
+            herdrCore: SessionDiscoveryState.idle.failingRefresh(problem: stopping)
+        )
+        XCTAssertEqual(discovery.notices.herdrCoreFailure, stopping)
+
+        discovery.herdrCore = SessionDiscoveryState.idle.failingRefresh(problem: .notFound)
+        XCTAssertNil(discovery.notices.herdrCoreFailure)
+
+        let unreachable = ServerSessionDiscovery(
+            tmux: SessionDiscoveryState.idle.failingRefresh(),
+            herdr: SessionDiscoveryState.idle.failingRefresh(),
+            herdrCore: SessionDiscoveryState.idle.failingRefresh(problem: .failed("No route to host"))
+        )
+        XCTAssertTrue(unreachable.notices.checkFailed)
+        XCTAssertNil(unreachable.notices.herdrCoreFailure)
     }
 
     /// Herdr's discovery hides a saved Herdr session it no longer lists, as tmux's does for tmux; neither
@@ -4777,6 +4907,11 @@ final class RemuxRootModelTests: XCTestCase {
             TrustedHostStore,
             RemuxSSHRootService
         ) async throws -> [DiscoveredSession])? = nil,
+        herdrCoreBridgeOpener: (@Sendable (
+            SessionTarget,
+            TrustedHostStore,
+            RemuxSSHRootService
+        ) async throws -> any HerdrBridgeTransport)? = nil,
         terminalScreenModelFactory: RemuxRootModel.TerminalScreenModelFactory? = nil
     ) -> RemuxRootModelHarness {
         let profileRepository = TestConnectionProfileRepository(
@@ -4834,6 +4969,10 @@ final class RemuxRootModelTests: XCTestCase {
             herdrBridgeOpener: herdrBridgeOpener ?? { _, _, _, _ in
                 throw HerdrBridgeError.channel("this test opens no Herdr bridge")
             },
+            // Unless a test says otherwise, the server runs a core with nothing in it.
+            herdrCoreBridgeOpener: herdrCoreBridgeOpener ?? { _, _, _ in
+                try await Self.herdrCore(layout: #"{"spaces":[]}"#)
+            },
             debugConnectionSeeder: { _, _ in false }
         )
 
@@ -4852,6 +4991,25 @@ final class RemuxRootModelTests: XCTestCase {
             credentialStore: credentialStore,
             trustedHostRoot: trustedHostRoot
         )
+    }
+
+    /// A core that answers the link's hello, subscription and first read of the layout with `layout`.
+    private nonisolated static func herdrCore(layout: String, terminals: [String] = []) async throws -> FakeBridgeTransport {
+        let transport = FakeBridgeTransport()
+        let records = terminals.joined(separator: ",")
+        await transport.serve(
+            try CoreTest.hello()
+                + CoreTest.reply(1, #"{"channel":3,"seq":5,"terminals":[\#(records)]}"#)
+                + CoreTest.reply(2, #"{"value":\#(layout),"version":1}"#)
+        )
+        return transport
+    }
+
+    /// A core link whose bridge ends with `failure`, as `connect` failing on the server ends it.
+    private nonisolated static func failingHerdrCore(_ failure: HerdrBridgeError) async -> FakeBridgeTransport {
+        let transport = FakeBridgeTransport()
+        await transport.finishServing(throwing: failure)
+        return transport
     }
 
     private func running(_ names: [String]) -> [DiscoveredSession] {
@@ -6652,5 +6810,22 @@ final class TestNetworkPath: RemuxNetworkPathObserving, @unchecked Sendable {
             return self.onUsablePathChange
         }
         onUsablePathChange?()
+    }
+}
+
+/// The bridges a test's cores were reached on.
+private actor HerdrCoreTransports {
+    private var transports: [FakeBridgeTransport] = []
+
+    func append(_ transport: FakeBridgeTransport) {
+        transports.append(transport)
+    }
+
+    /// Whether one was opened, and every one opened has closed.
+    func allClosed() async -> Bool {
+        for transport in transports where await !transport.isClosed {
+            return false
+        }
+        return !transports.isEmpty
     }
 }

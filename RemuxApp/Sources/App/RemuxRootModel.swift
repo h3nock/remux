@@ -302,67 +302,76 @@ struct SessionDiscoveryState: Equatable {
     }
 }
 
-/// Discovery on one server: one state per backend. Both run over the server's SSH connection, so a host
-/// key to review stops both.
+/// Discovery on one server: one state per backend. All run over the server's SSH connection, so a host
+/// key to review stops all of them. A refresh lists tmux's and the Herdr TUI's sessions once; Herdr core's follow
+/// its link, which lists them again whenever they change while something uses it.
 struct ServerSessionDiscovery: Equatable {
-    static let idle = ServerSessionDiscovery(tmux: .idle, herdr: .idle)
+    static let idle = ServerSessionDiscovery(tmux: .idle, herdr: .idle, herdrCore: .idle)
 
     var tmux: SessionDiscoveryState
     var herdr: SessionDiscoveryState
+    var herdrCore: SessionDiscoveryState = .idle
+
+    static let backends: [SessionBackend] = [.tmux, .herdr, .herdrCore]
 
     subscript(backend: SessionBackend) -> SessionDiscoveryState {
         get {
             switch backend {
             case .tmux: tmux
             case .herdr: herdr
+            case .herdrCore: herdrCore
             }
         }
         set {
             switch backend {
             case .tmux: tmux = newValue
             case .herdr: herdr = newValue
+            case .herdrCore: herdrCore = newValue
             }
         }
     }
 
     var hostKeyChallenge: SSHHostKeyTrustChallenge? {
-        tmux.hostKeyChallenge ?? herdr.hostKeyChallenge
+        tmux.hostKeyChallenge ?? herdr.hostKeyChallenge ?? herdrCore.hostKeyChallenge
     }
 
     /// Why the server's backend can't reach the session, as its newest list says: Herdr marks a session it
     /// can't connect to (`connection_error`). Every row that offers a session, discovered or saved, reads
     /// it here, so none offers one that can't open.
     func unavailableReason(of locator: SessionLocator) -> String? {
-        self[locator.backend].sessions.first { $0.name == locator.name }?.unavailableReason
+        self[locator.backend].sessions.first { $0.locator(on: locator.backend) == locator }?.unavailableReason
     }
 
     var isLoading: Bool {
-        tmux.isLoading || herdr.isLoading
+        Self.backends.contains { self[$0].isLoading }
     }
 
     var isIdle: Bool {
-        tmux.phase == .idle && herdr.phase == .idle
+        Self.backends.allSatisfy { self[$0].phase == .idle }
     }
 
     /// A backend whose sessions haven't been listed: discovery hasn't run for it, or a cancelled refresh ended
-    /// before its first result. A refresh cancelled between the two results leaves one backend listed and the
-    /// other idle.
+    /// before its first result. A refresh cancelled between the results leaves some backends listed and the
+    /// others idle.
     var hasIdleBackend: Bool {
-        tmux.phase == .idle || herdr.phase == .idle
+        Self.backends.contains { self[$0].phase == .idle }
     }
 
-    func mapping(_ transform: (SessionDiscoveryState) -> SessionDiscoveryState) -> Self {
-        Self(tmux: transform(tmux), herdr: transform(herdr))
+    /// Changes tmux's and the Herdr TUI's states, the ones a refresh lists; Herdr core's follows its link.
+    func mappingRefreshed(_ transform: (SessionDiscoveryState) -> SessionDiscoveryState) -> Self {
+        Self(tmux: transform(tmux), herdr: transform(herdr), herdrCore: herdrCore)
     }
 
     var notices: ServerDiscoveryNotices {
         if let hostKeyChallenge {
             return ServerDiscoveryNotices(hostKey: hostKeyChallenge, checkFailed: false, backendProblems: [:])
         }
+        // tmux's and the Herdr TUI's checks find out whether the server answers; Herdr core's link counts anything
+        // that stops it as core's problem, shown only while the server could be checked.
         let checkFailed = tmux.phase == .failed && herdr.phase == .failed
             && tmux.problem == nil && herdr.problem == nil
         var backendProblems: [SessionBackend: BackendProblem] = [:]
-        for backend in [SessionBackend.tmux, .herdr] where self[backend].phase == .failed {
+        for backend in Self.backends where self[backend].phase == .failed {
             backendProblems[backend] = self[backend].problem
         }
         return ServerDiscoveryNotices(
@@ -382,14 +391,21 @@ struct ServerDiscoveryNotices: Equatable {
 
     /// Nothing on the server can be checked until it's reviewed.
     let hostKey: SSHHostKeyTrustChallenge?
-    /// Neither backend could be checked, for a reason that isn't either backend's: the server didn't answer,
+    /// Neither tmux nor the Herdr TUI could be checked, for a reason that isn't either's: the server didn't answer,
     /// signing in failed, or the connection dropped.
     let checkFailed: Bool
     let backendProblems: [SessionBackend: BackendProblem]
 
-    /// Nothing that can run was found for either backend, on Automatic or at the path set.
-    var isNeitherBackendInstalled: Bool {
-        backendProblems[.tmux]?.isNotFound == true && backendProblems[.herdr]?.isNotFound == true
+    /// Nothing that can run was found for any backend, on Automatic or at the path set.
+    var isNoBackendInstalled: Bool {
+        ServerSessionDiscovery.backends.allSatisfy { backendProblems[$0]?.isNotFound == true }
+    }
+
+    /// Why Herdr core's link failed, when the server page says it on its own: the server itself could be checked,
+    /// and herdr-core isn't simply missing, which reads as for every backend.
+    var herdrCoreFailure: BackendProblem? {
+        guard !isServerUnchecked, let problem = backendProblems[.herdrCore], !problem.isNotFound else { return nil }
+        return problem
     }
 
     /// No session on the server could be listed.
@@ -400,7 +416,7 @@ struct ServerDiscoveryNotices: Equatable {
     /// Whether the server page shows a backend's problem: on that backend's saved sessions, or as one line when
     /// neither backend is installed.
     func showsBackendProblem(savedBackends: Set<SessionBackend>) -> Bool {
-        isNeitherBackendInstalled || backendProblems.keys.contains(where: savedBackends.contains)
+        isNoBackendInstalled || backendProblems.keys.contains(where: savedBackends.contains)
     }
 }
 
@@ -414,7 +430,7 @@ enum SessionReconciliation {
         guard let sessions = discoveries[workspace.serverID]?[workspace.backend].lastSuccessfulSessions else {
             return true
         }
-        return sessions.contains { $0.name == workspace.sessionName }
+        return sessions.contains { $0.locator(on: workspace.backend) == workspace.locator }
     }
 }
 
@@ -560,6 +576,16 @@ final class RemuxRootModel: ObservableObject {
     private var activeSetupAction: SetupAction?
     private var editServerTrustSnapshot: EditServerTrustSnapshot?
     private var sessionRefreshes: [SavedServer.ID: SessionRefresh] = [:]
+    /// Each saved server's Herdr core link, whose changes are shown in its discovery.
+    private lazy var herdrCoreLinks = HerdrCoreLinks(
+        open: { @MainActor [weak self] serverID in
+            guard let self else { throw CancellationError() }
+            return try await self.openHerdrCoreBridge(on: serverID)
+        },
+        onChange: { [weak self] serverID, link in
+            self?.showHerdrCore(of: serverID, from: link)
+        }
+    )
     // Keep the user's order across library reloads, including reads started before a move.
     private var preferredServerOrder: [SavedServer.ID]?
     private var pendingServerOrder: [SavedServer.ID]?
@@ -1176,6 +1202,7 @@ final class RemuxRootModel: ObservableObject {
                 }
 
                 invalidateSessionRefresh(for: serverID)
+                herdrCoreLinks.reset(serverID)
                 // However this save ends, check the server's sessions again
                 // against the profile it leaves saved. A check started during
                 // the save would carry the old profile and be dropped as stale.
@@ -1186,6 +1213,7 @@ final class RemuxRootModel: ObservableObject {
                 var libraryMatchesSavedServer = true
                 defer {
                     invalidateSessionRefresh(for: serverID)
+                    herdrCoreLinks.reset(serverID)
                     if libraryMatchesSavedServer {
                         refreshSessions(for: serverID)
                     }
@@ -1265,7 +1293,7 @@ final class RemuxRootModel: ObservableObject {
                 guard isCurrentSetupAction(action) else { return }
                 updateLibrary(reloadedLibrary)
                 finishSetupSession(action.setupID)
-                activate(
+                try activate(
                     server: server,
                     workspace: workspace,
                     sshAuth: updatedSSHAuth
@@ -1381,7 +1409,7 @@ final class RemuxRootModel: ObservableObject {
                 let sshAuth = try await resolveSSHAuth(for: server)
 
                 finishSetupSession(action.setupID)
-                activate(
+                try activate(
                     server: server,
                     workspace: submission.workspace,
                     sshAuth: sshAuth,
@@ -1471,13 +1499,13 @@ final class RemuxRootModel: ObservableObject {
         _ locator: SessionLocator,
         on serverID: SavedServer.ID
     ) async {
-        guard !locator.name.isEmpty,
+        guard locator.core != nil || !locator.name.isEmpty,
               let server = library.server(id: serverID) else {
             return
         }
         let workspace = library.workspaces(for: serverID).first {
             $0.locator == locator
-        } ?? SavedWorkspace(serverID: serverID, backend: locator.backend, sessionName: locator.name)
+        } ?? SavedWorkspace(serverID: serverID, backend: locator.backend, sessionName: locator.name, core: locator.core)
         await connect(server: server, workspace: workspace)
     }
 
@@ -1495,7 +1523,7 @@ final class RemuxRootModel: ObservableObject {
         switch workspace.backend {
         case .tmux:
             cancelSessionRefreshForInteractiveConnection(serverID: server.id)
-        case .herdr:
+        case .herdr, .herdrCore:
             // The bridge shares the server's pooled SSH connection with a running discovery, so the
             // discovery keeps running.
             break
@@ -1530,7 +1558,12 @@ final class RemuxRootModel: ObservableObject {
         // lastOpenedAt is saved and the library reloads. The awaits stay
         // sequential in this call so a later delete or edit cannot interleave
         // with a dangling save and resurrect a removed profile.
-        activate(server: server, workspace: openedWorkspace, sshAuth: sshAuth)
+        do {
+            try activate(server: server, workspace: openedWorkspace, sshAuth: sshAuth)
+        } catch {
+            GhosttyRuntimeTrace.flowEnd(flow, event: "model.connect.refused", fields: ["error": error.localizedDescription])
+            return
+        }
 
         do {
             try await dependencies.profileRepository.saveProfile(server: server, workspace: openedWorkspace)
@@ -1584,7 +1617,7 @@ final class RemuxRootModel: ObservableObject {
 
         let refreshID = UUID()
         sessionDiscoveries[serverID] = sessionDiscovery(for: serverID)
-            .mapping { $0.startingRefresh() }
+            .mappingRefreshed { $0.startingRefresh() }
         let task = Task(priority: .utility) { [weak self] in
             guard let self else { return }
             await self.performSessionRefresh(
@@ -1616,7 +1649,7 @@ final class RemuxRootModel: ObservableObject {
         } catch {
             sessionDiscoveries[challenge.serverID] = sessionDiscovery(
                 for: challenge.serverID
-            ).mapping { $0.failingRefresh() }
+            ).mappingRefreshed { $0.failingRefresh() }
         }
     }
 
@@ -1952,6 +1985,7 @@ final class RemuxRootModel: ObservableObject {
         if phase == .background {
             hasBeenInBackground = true
             cancelAllSessionRefreshes()
+            herdrCoreLinks.setActive(false)
         }
         // A connection can die silently while the app is suspended (the network changed, a router dropped it), and
         // a tmux session would otherwise find out only when TCP gives up, minutes later. Offline, the check waits
@@ -1963,6 +1997,7 @@ final class RemuxRootModel: ObservableObject {
         }
         // Going to the background cancels discovery, leaving a server's first check undone; it resumes on return.
         if phase == .active {
+            herdrCoreLinks.setActive(true)
             for server in library.servers where sessionDiscovery(for: server.id).hasIdleBackend {
                 refreshSessions(for: server.id)
             }
@@ -2022,6 +2057,7 @@ final class RemuxRootModel: ObservableObject {
         do {
             let deletedServer = library.server(id: id)
             invalidateSessionRefresh(for: id)
+            herdrCoreLinks.remove(id)
             try await dependencies.profileRepository.deleteServer(id: id)
             try dependencies.trustedHostStore.deleteIdentity(for: id)
             var snapshot = try await dependencies.profileRepository.loadSnapshot()
@@ -2147,12 +2183,15 @@ final class RemuxRootModel: ObservableObject {
         )
     }
 
+    /// Every way into a session meets here, so a kind Remux doesn't open is refused here, before anything of it
+    /// starts.
     private func activate(
         server: SavedServer,
         workspace: SavedWorkspace,
         sshAuth: ResolvedSSHAuth,
         opening: SessionOpening = .attach
-    ) {
+    ) throws {
+        guard workspace.backend.opens else { throw SessionOpeningRefusal(backend: workspace.backend) }
         let flow = sessionOpenFlowID(workspace.id)
         GhosttyRuntimeTrace.flowEvent(
             flow,
@@ -2446,20 +2485,31 @@ final class RemuxRootModel: ObservableObject {
         )
     }
 
-    /// Lists both backends' sessions over the server's SSH connection, each applied as it arrives, so a
-    /// slow or missing backend doesn't hold back the other.
+    /// Lists every backend's sessions over the server's SSH connection, each applied as it arrives, so a slow or
+    /// missing backend doesn't hold back the others. Herdr core's come through its link, which a refresh uses until it
+    /// lists or fails, and which shows them itself.
     private func performSessionRefresh(
         for server: SavedServer,
         refreshID: UUID
     ) async {
         defer { finishSessionRefresh(for: server.id, refreshID: refreshID) }
+        let herdrCoreLinks = herdrCoreLinks
+        async let herdrCoreListed: Void = herdrCoreLinks.list(server.id)
+        await refreshListedOnce(for: server, refreshID: refreshID)
+        await herdrCoreListed
+    }
 
+    /// tmux's and the Herdr TUI's sessions, listed once.
+    private func refreshListedOnce(
+        for server: SavedServer,
+        refreshID: UUID
+    ) async {
         let sshAuth: ResolvedSSHAuth
         do {
             sshAuth = try await resolveSSHAuth(for: server)
         } catch {
             guard isCurrentSessionRefresh(server, refreshID: refreshID) else { return }
-            sessionDiscoveries[server.id] = sessionDiscovery(for: server.id).mapping {
+            sessionDiscoveries[server.id] = sessionDiscovery(for: server.id).mappingRefreshed {
                 Self.applying(.failure(error), to: $0, backend: nil, configuredPath: nil)
             }
             return
@@ -2565,7 +2615,7 @@ final class RemuxRootModel: ObservableObject {
         guard let refresh = sessionRefreshes.removeValue(forKey: serverID) else { return }
         refresh.task.cancel()
         sessionDiscoveries[serverID] = sessionDiscovery(for: serverID)
-            .mapping { $0.cancellingRefresh() }
+            .mappingRefreshed { $0.cancellingRefresh() }
     }
 
     private func cancelAllSessionRefreshes() {
@@ -2574,8 +2624,80 @@ final class RemuxRootModel: ObservableObject {
         for (serverID, refresh) in refreshes {
             refresh.task.cancel()
             sessionDiscoveries[serverID] = sessionDiscovery(for: serverID)
-                .mapping { $0.cancellingRefresh() }
+                .mappingRefreshed { $0.cancellingRefresh() }
         }
+    }
+
+    /// Uses the server's Herdr core link while a screen shows its sessions: until the calling task is cancelled.
+    func holdHerdrCore(on serverID: SavedServer.ID) async {
+        guard library.server(id: serverID) != nil else { return }
+        await herdrCoreLinks.hold(serverID)
+    }
+
+    /// `herdr-core connect` on the server, signed in as it's saved when the link opens.
+    private func openHerdrCoreBridge(on serverID: SavedServer.ID) async throws -> any HerdrBridgeTransport {
+        guard let server = library.server(id: serverID) else { throw CancellationError() }
+        let sshAuth = try await resolveSSHAuth(for: server)
+        let workspace = SavedWorkspace(serverID: server.id, backend: .herdrCore, sessionName: "")
+        return try await dependencies.openHerdrCoreBridge(for: target(server: server, workspace: workspace, sshAuth: sshAuth))
+    }
+
+    /// Shows the server's Herdr core link in its discovery: loading while it connects, its spaces once it has
+    /// listed them and whenever they change, and why it failed. A link that closes keeps what it listed, so a
+    /// server whose core was listed once isn't listed again by every refresh that finds a backend unlisted.
+    private func showHerdrCore(of serverID: SavedServer.ID, from link: HerdrCoreLink) {
+        guard library.server(id: serverID) != nil else { return }
+        var discovery = sessionDiscovery(for: serverID)
+        let shown = discovery.herdrCore
+        let flow = HerdrCoreLinks.flow(serverID)
+        switch link.state {
+        case .idle:
+            guard shown.isLoading else { return }
+            discovery.herdrCore = shown.cancellingRefresh()
+            GhosttyRuntimeTrace.flowEvent(flow, event: "closed")
+        case .connecting:
+            guard !shown.isLoading else { return }
+            discovery.herdrCore = shown.startingRefresh()
+            GhosttyRuntimeTrace.flowBegin(flow, event: "connecting")
+        case .connected:
+            guard let listed = link.listed else { return }
+            let listing = HerdrCoreListing(core: listed.core, live: listed.live)
+            discovery.herdrCore = shown.finishingRefresh(with: SessionListing(
+                executablePath: HerdrCoreLink.defaultProgram,
+                sessions: listing.sessions
+            ))
+            guard discovery.herdrCore != shown else { return }
+            GhosttyRuntimeTrace.flowEvent(flow, event: shown.isLoading ? "listed" : "changed", fields: Self.traceFields(listing, listed.live))
+        case .failed(let error):
+            discovery.herdrCore = switch error {
+            case TrustedHostStoreError.hostKeyTrustRequired(let challenge):
+                shown.failingRefresh(hostKeyChallenge: challenge)
+            case is CancellationError, SecureEnclaveSSHError.unavailableWhileLocked:
+                // Nothing ran, as a cancelled refresh's discovery didn't.
+                shown.cancellingRefresh()
+            default:
+                shown.failingRefresh(problem: BackendProblem(herdrCoreError: error))
+            }
+            GhosttyRuntimeTrace.flowEvent(flow, event: "failed", fields: ["error": String(describing: error)])
+        }
+        guard discovery.herdrCore != shown else { return }
+        sessionDiscoveries[serverID] = discovery
+    }
+
+    /// The list as the trace shows it: each space by id with its tabs' terminals, then the terminals in none.
+    private static func traceFields(_ listing: HerdrCoreListing, _ live: HerdrCoreLive.State) -> [String: String] {
+        let all = live.terminals.all
+        return [
+            "core": listing.core,
+            "terminals": "\(all.count)",
+            "finished": "\(all.filter { !$0.isLive }.count)",
+            "layout": live.document.map { "v\($0.version)" } ?? "none",
+            "layoutFailure": live.documentFailure.map { String(describing: $0) } ?? "",
+            "spaces": listing.spaces.map { space in
+                "\(space.id)=\(space.name)[\(space.tabs.map { $0.terminals.joined(separator: "+") }.joined(separator: "|"))]"
+            }.joined(separator: ","),
+            "loose": listing.terminals.map { "\($0.address)=\($0.name)" }.joined(separator: ","),
+        ]
     }
 
     private static func makeDefaultTerminalScreenModel(
@@ -2654,6 +2776,8 @@ final class RemuxRootModel: ObservableObject {
                 model.prepareViewport(size: viewport.size, scale: viewport.scale)
             }
             runtime = .herdr(model)
+        case .herdrCore:
+            preconditionFailure("activate refuses Herdr core sessions, and nothing else makes a runtime")
         }
         terminalRuntimes[key] = runtime
         runtime.setSelected(state == .terminal(session.id))
@@ -2808,7 +2932,7 @@ final class RemuxRootModel: ObservableObject {
         switch target.workspace.backend {
         case .tmux:
             preparedTransportCoordinator.prepareTransport(for: target, reason: reason)
-        case .herdr:
+        case .herdr, .herdrCore:
             break
         }
     }

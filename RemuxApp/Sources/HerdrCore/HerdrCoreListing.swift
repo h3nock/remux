@@ -1,0 +1,149 @@
+import Foundation
+
+/// One core's spaces as Herdr's desktop arranges them, each with its tabs and its live terminals, and the live
+/// terminals in no space.
+///
+/// The desktop's layout document gives the spaces and tabs, with the terminals in each tab's tree and in its floating
+/// blocks. A live terminal the layout doesn't place goes where its labels say, as the desktop adopts it (app
+/// `window.rs` `reconcile`, `adopt`): into its tab, a new tab, or a new space. With no layout, or one that doesn't
+/// read, the labels alone group the terminals, where the desktop shows nothing until it reads one. A terminal with no
+/// space label, which the desktop doesn't show, and every terminal of a machine core added, whose layout is that
+/// machine's own, are listed under the computer.
+struct HerdrCoreListing: Equatable, Sendable {
+    struct Space: Equatable, Sendable {
+        let id: String
+        /// As the desktop calls it (`model.rs` `space_name`).
+        let name: String
+        let tabs: [Tab]
+    }
+
+    struct Tab: Equatable, Sendable {
+        /// Nil for one made for a terminal labelled with a space and no tab, which the desktop gives a fresh id.
+        let id: String?
+        /// Live terminals, in the tree's order, then its floating blocks', then the ones placed by their labels.
+        var terminals: [String]
+    }
+
+    /// A live terminal in no space.
+    struct Terminal: Equatable, Sendable {
+        let address: String
+        let name: String
+    }
+
+    /// The core's id, from its hello.
+    let core: String
+    let spaces: [Space]
+    let terminals: [Terminal]
+
+    init(core: String, live state: HerdrCoreLive.State) {
+        self.core = core
+        let live = state.terminals.live
+        let records = Dictionary(live.map { ($0.address, $0) }, uniquingKeysWith: { first, _ in first })
+        // Addresses on a machine core added have its name before a slash (core `remote.rs`).
+        func isElsewhere(_ address: String) -> Bool { address.contains("/") }
+        func isLiveHere(_ address: String) -> Bool { records[address] != nil && !isElsewhere(address) }
+
+        var spaces = (state.document?.spaces ?? []).map { space in
+            Building(
+                id: space.id,
+                name: space.name,
+                folder: space.folder,
+                tabs: space.tabs.map { Tab(id: $0.id, terminals: ($0.root.terminals + $0.root.floatingTerminals).filter(isLiveHere)) },
+                // The desktop names an unnamed space after the first terminal of its trees (`space_name`).
+                first: space.tabs.lazy.flatMap(\.root.terminals).first
+            )
+        }
+        let placed = Set((state.document?.spaces ?? []).flatMap(\.tabs).flatMap { $0.root.terminals + $0.root.floatingTerminals })
+
+        // In the desktop's order of adoption: by address (`reconcile`, `orphans.sort()`).
+        for terminal in live.filter({ !isElsewhere($0.address) && !placed.contains($0.address) }).sorted(by: { $0.address < $1.address }) {
+            guard let space = terminal.label("herdr.space") else { continue }
+            let tab = terminal.label("herdr.tab")
+            guard let index = spaces.firstIndex(where: { $0.id == space }) else {
+                // Made unnamed, for the folder its terminal is in.
+                spaces.append(Building(
+                    id: space,
+                    name: "",
+                    folder: terminal.folder,
+                    tabs: [Tab(id: tab, terminals: [terminal.address])],
+                    first: terminal.address
+                ))
+                continue
+            }
+            if let tab, let tabIndex = spaces[index].tabs.firstIndex(where: { $0.id == tab }) {
+                spaces[index].tabs[tabIndex].terminals.append(terminal.address)
+            } else {
+                spaces[index].tabs.append(Tab(id: tab, terminals: [terminal.address]))
+            }
+            if spaces[index].first == nil { spaces[index].first = terminal.address }
+        }
+        self.spaces = spaces.map { space in
+            let folder = space.first.flatMap { records[$0]?.folder } ?? space.folder
+            return Space(id: space.id, name: space.name.isEmpty ? Self.folderName(folder) : space.name, tabs: space.tabs)
+        }
+        terminals = live
+            .filter { isElsewhere($0.address) || (!placed.contains($0.address) && $0.label("herdr.space") == nil) }
+            .map { Terminal(address: $0.address, name: $0.shownName) }
+    }
+
+    /// A space while its terminals are placed.
+    private struct Building {
+        let id: String
+        let name: String
+        let folder: String
+        var tabs: [Tab]
+        /// The terminal its name comes from when it has none.
+        var first: String?
+    }
+
+    /// A folder as a name: its last part, `~` for none (app `model.rs` `folder_name`). Remux doesn't know the
+    /// server's home folder, which the desktop also calls `~`.
+    static func folderName(_ path: String) -> String {
+        guard !path.isEmpty else { return "~" }
+        let parts = path.split(whereSeparator: { $0 == "/" || $0 == "\\" })
+        return parts.last.map(String.init) ?? String(path.prefix(1))
+    }
+
+    /// A title as the desktop shows it, without the spinner an agent animates in front of it, so it doesn't change
+    /// with every frame (app `terminal.rs` `shown_title`).
+    static func shownTitle(_ title: String) -> String {
+        func isSpinner(_ scalar: Unicode.Scalar) -> Bool {
+            switch scalar.value {
+            case 0x2800...0x28FF, 0x00B7, 0x2722, 0x2733, 0x2736, 0x273B, 0x273D, 0x25D0...0x25D3: true
+            default: false
+            }
+        }
+        func isBraille(_ word: Substring) -> Bool {
+            !word.isEmpty && word.unicodeScalars.allSatisfy { (0x2800...0x28FF).contains($0.value) }
+        }
+        let scalars = title.unicodeScalars
+        let restStart = scalars.firstIndex { !isSpinner($0) && !$0.properties.isWhitespace } ?? scalars.endIndex
+        let lead = scalars[..<restStart]
+        if restStart != scalars.endIndex, lead.contains(where: isSpinner), lead.last?.properties.isWhitespace == true {
+            return String(scalars[restStart...])
+        }
+        let words = title.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: false)
+        if words.count >= 2, !words[0].isEmpty, words[0].unicodeScalars.count <= 3, !isBraille(words[0]), isBraille(words[1]) {
+            let rest = words.count > 2 ? words[2].drop(while: \.isWhitespace) : ""
+            return rest.isEmpty ? String(words[0]) : "\(words[0]) \(rest)"
+        }
+        return title
+    }
+}
+
+private extension HerdrCoreTerminal {
+    /// A label's value; an empty one is no label, as the desktop reads them (app `window.rs` `reconcile`).
+    func label(_ key: String) -> String? {
+        labels[key].flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// Where it is now: what runs there, else where it started (app `window.rs` `adopt`, `track_folders`).
+    var folder: String {
+        foreground.flatMap { $0.cwd.isEmpty ? nil : $0.cwd } ?? cwd
+    }
+
+    /// Its name, else its title as shown, else what runs in it, else its address.
+    var shownName: String {
+        [name ?? "", HerdrCoreListing.shownTitle(title), foreground?.name ?? ""].first { !$0.isEmpty } ?? address
+    }
+}

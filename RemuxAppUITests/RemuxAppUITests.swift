@@ -2091,8 +2091,8 @@ final class RemuxAppUITests: XCTestCase {
         XCTAssertTrue(app.otherElements["terminal.input.ready"].waitForExistence(timeout: 2))
     }
 
-    /// The SSH server is simulated: it signs in and reports that neither tmux nor Herdr is installed, as
-    /// the discovery scripts do on a host without either.
+    /// The SSH server is simulated: it signs in and reports that none of tmux, Herdr and Herdr core is installed,
+    /// as the discovery scripts and `herdr-core connect` do on a host without them.
     func testAddServerWithNeitherBackendInstalled() {
         app.launchEnvironment["REMUX_UI_TEST_TMUX_MISSING"] = "1"
         launchSimulatorApp()
@@ -2110,7 +2110,7 @@ final class RemuxAppUITests: XCTestCase {
             noBackendRow().waitForExistence(timeout: 5),
             "The server page should say neither tmux nor Herdr is installed."
         )
-        XCTAssertEqual(noBackendRow().label, "Remux couldn't find tmux or Herdr on this server.")
+        XCTAssertEqual(noBackendRow().label, "Remux couldn't find tmux, Herdr or Herdr core on this server.")
         XCTAssertFalse(app.buttons["library.server.new-session.empty"].exists)
 
         app.buttons["library.server.set-paths"].tap()
@@ -2532,6 +2532,141 @@ final class RemuxAppUITests: XCTestCase {
         XCTAssertFalse(primaryRecentRow.exists)
         attachScreenshot(named: "live-session-switcher-discovered-and-recent-resumed")
         app.buttons["terminal.sessions.close"].tap()
+    }
+
+    /// The live Herdr core Home test's configuration, a JSON file named by REMUX_LIVE_HERDR_CORE_HOME_UI_CONFIG (pass
+    /// it to `xcodebuild test` as TEST_RUNNER_REMUX_LIVE_HERDR_CORE_HOME_UI_CONFIG). The app reads the credential from
+    /// the same file. One run is one case: the harness sets the core up for it first.
+    private struct LiveHerdrCoreHomeConfiguration: Decodable {
+        let host: String
+        let port: String
+        let username: String
+        /// herdr-core as the app runs it.
+        let program: String
+        /// Given as the server's tmux and Herdr, so they read as not installed and only core lists.
+        let missingPath: String
+        /// The host key's fingerprint as Remux shows it; no other key is trusted.
+        let expectedFingerprint: String
+        /// Where the frames are written, each named after the case.
+        let captureDirectory: String
+        let name: String
+        /// What the server page shows once the case is listed: an element's identifier, or a text.
+        let expectIdentifier: String?
+        let expectText: String?
+        /// Frames the loading row first, as soon as it shows.
+        let capturesLoading: Bool?
+        let opensShowAll: Bool?
+        /// A change the harness makes on the server once the case is listed: the test writes `<step>.request` in
+        /// `stepDirectory`, and the page then shows `stepExpectText`, pulled to refresh first when `stepRefreshes`.
+        let step: String?
+        let stepDirectory: String?
+        let stepExpectText: String?
+        let stepRefreshes: Bool?
+        /// Seconds to stay on the server page at the end.
+        let holdSeconds: Double?
+    }
+
+    /// Home lists the case's core on the server page, frame by frame: Home, the server page once listed, and as the
+    /// case asks, the loading row, Show All, and the page after a change on the server. Skipped without
+    /// REMUX_LIVE_HERDR_CORE_HOME_UI_CONFIG.
+    func testLiveHerdrCoreHomeWhenConfigured() throws {
+        guard let path = ProcessInfo.processInfo.environment["REMUX_LIVE_HERDR_CORE_HOME_UI_CONFIG"], !path.isEmpty else {
+            throw XCTSkip("Set REMUX_LIVE_HERDR_CORE_HOME_UI_CONFIG to run the live Herdr core Home test.")
+        }
+        let configuration = try JSONDecoder().decode(
+            LiveHerdrCoreHomeConfiguration.self,
+            from: Data(contentsOf: URL(fileURLWithPath: path))
+        )
+        app.launchEnvironment["REMUX_DEBUG_SEED_CONNECTION"] = "1"
+        app.launchEnvironment["REMUX_DEBUG_SERVER_NAME"] = "Lab"
+        app.launchEnvironment["REMUX_DEBUG_SERVER_HOST"] = configuration.host
+        app.launchEnvironment["REMUX_DEBUG_SERVER_PORT"] = configuration.port
+        app.launchEnvironment["REMUX_DEBUG_SERVER_USERNAME"] = configuration.username
+        app.launchEnvironment["REMUX_DEBUG_CREDENTIALS_FILE"] = path
+        app.launchEnvironment["REMUX_DEBUG_TMUX_EXECUTABLE_PATH"] = configuration.missingPath
+        app.launchEnvironment["REMUX_DEBUG_HERDR_EXECUTABLE_PATH"] = configuration.missingPath
+        app.launchEnvironment["REMUX_DEBUG_HERDR_CORE_PROGRAM"] = configuration.program
+        app.launchEnvironment["REMUX_DEBUG_EPHEMERAL_STORAGE"] = "1"
+        app.launchEnvironment["REMUX_TRACE_FLOWS"] = "1"
+        launchedLiveSSHApp = true
+        app.launch()
+
+        func capture(_ frame: String) {
+            let screenshot = XCUIScreen.main.screenshot()
+            let attachment = XCTAttachment(screenshot: screenshot)
+            attachment.name = "\(configuration.name)-\(frame)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            let url = URL(fileURLWithPath: configuration.captureDirectory)
+                .appendingPathComponent("\(configuration.name)-\(frame).png")
+            XCTAssertNoThrow(try screenshot.pngRepresentation.write(to: url))
+        }
+        func shown(identifier: String?, text: String?) -> XCUIElement {
+            if let identifier { return app.descendants(matching: .any)[identifier].firstMatch }
+            return app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", text ?? "")).firstMatch
+        }
+
+        let server = app.descendants(matching: .any).matching(identifier: "library.server.row").firstMatch
+        XCTAssertTrue(server.waitForExistence(timeout: 10))
+        capture("home")
+        openFirstServerDetail()
+        let hostKey = app.buttons["library.server.host-key"]
+        XCTAssertTrue(hostKey.waitForExistence(timeout: 30), "The server page didn't ask to verify the server.")
+        hostKey.tap()
+        let trust = app.alerts.firstMatch
+        XCTAssertTrue(trust.waitForExistence(timeout: 5))
+        guard trust.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", configuration.expectedFingerprint))
+            .firstMatch.exists else {
+            XCTFail("Refusing to trust a host key other than the lab's.")
+            return
+        }
+        trust.buttons["Trust Server"].tap()
+
+        if configuration.capturesLoading == true {
+            XCTAssertTrue(app.descendants(matching: .any)["library.server.available.loading"].waitForExistence(timeout: 5))
+            capture("loading")
+        }
+        let listed = shown(identifier: configuration.expectIdentifier, text: configuration.expectText)
+        XCTAssertTrue(listed.waitForExistence(timeout: 40), "The server page didn't show the case's list.")
+        // Every saved server's check has finished, so the frame shows the page at rest.
+        let loading = app.descendants(matching: .any)["library.server.available.loading"]
+        _ = loading.waitForNonExistence(timeout: 20)
+        capture("server")
+
+        if configuration.opensShowAll == true {
+            let showAll = app.buttons["library.server.available.view-all"]
+            XCTAssertTrue(showAll.waitForExistence(timeout: 5))
+            showAll.tap()
+            XCTAssertTrue(app.descendants(matching: .any)["library.server.available.result"].firstMatch.waitForExistence(timeout: 5))
+            capture("show-all")
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+            XCTAssertTrue(listed.waitForExistence(timeout: 5))
+        }
+
+        if let step = configuration.step {
+            let directory = try XCTUnwrap(configuration.stepDirectory)
+            let done = URL(fileURLWithPath: directory).appendingPathComponent("\(step).done")
+            try? FileManager.default.removeItem(at: done)
+            try Data().write(to: URL(fileURLWithPath: directory).appendingPathComponent("\(step).request"))
+            let deadline = Date().addingTimeInterval(30)
+            while !FileManager.default.fileExists(atPath: done.path), Date() < deadline {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            }
+            XCTAssertTrue(FileManager.default.fileExists(atPath: done.path), "The harness didn't take the step.")
+            if configuration.stepRefreshes == true {
+                // A slow drag, which a list takes as a pull to refresh where a quick swipe may only scroll.
+                let window = app.windows.firstMatch
+                window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+                    .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)))
+            }
+            let changed = shown(identifier: nil, text: configuration.stepExpectText)
+            XCTAssertTrue(changed.waitForExistence(timeout: 30), "The server page didn't show the change.")
+            capture("after-\(step)")
+        }
+
+        if let holdSeconds = configuration.holdSeconds {
+            RunLoop.current.run(until: Date().addingTimeInterval(holdSeconds))
+        }
     }
 
     /// A Herdr session opened from the library on a live server. On a phone the multi-pane tab opens zoomed

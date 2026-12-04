@@ -21,7 +21,8 @@ private extension SessionBackend {
     var logoAssetName: String {
         switch self {
         case .tmux: "SessionBackendTmux"
-        case .herdr: "SessionBackendHerdr"
+        // Herdr core's spaces are Herdr's: the kind is named where a word is needed.
+        case .herdr, .herdrCore: "SessionBackendHerdr"
         }
     }
 }

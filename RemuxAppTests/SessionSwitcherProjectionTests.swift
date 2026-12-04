@@ -43,6 +43,35 @@ final class SessionSwitcherProjectionTests: XCTestCase {
         XCTAssertEqual(projection.availableSessions.map(\.isRunning), [false, true, true, true])
     }
 
+    /// Herdr core's spaces join the list by name, each its own row even where names repeat, after a tmux and a
+    /// Herdr session of the same name; they're listed, and not offered.
+    func testHerdrCoreSpacesAreListedByNameAndNotOffered() {
+        let server = makeServer(name: "Mini")
+        func space(_ id: String, _ name: String) -> DiscoveredSession {
+            DiscoveredSession(name: name, isRunning: true, core: HerdrCoreSessionID(core: "c0re", place: .space(id)))
+        }
+        var discovery = loadedDiscovery(["work"], herdr: [DiscoveredSession(name: "work", isRunning: true)])
+        discovery.herdrCore = SessionDiscoveryState.idle.finishingRefresh(with: SessionListing(
+            executablePath: "herdr-core",
+            sessions: [space("s2", "work"), space("s1", "api"), space("s3", "work")]
+        ))
+        let projection = SessionSwitcherProjection(
+            snapshot: snapshot(servers: [server], workspaces: []),
+            activeSessions: [],
+            discoveries: [server.id: discovery],
+            selectedSessionID: nil
+        )
+        XCTAssertEqual(projection.availableSessions.map(\.name), ["api", "work", "work", "work", "work"])
+        XCTAssertEqual(projection.availableSessions.map(\.id.locator), [
+            SessionLocator(core: HerdrCoreSessionID(core: "c0re", place: .space("s1"))),
+            SessionLocator(backend: .tmux, name: "work"),
+            SessionLocator(backend: .herdr, name: "work"),
+            SessionLocator(core: HerdrCoreSessionID(core: "c0re", place: .space("s2"))),
+            SessionLocator(core: HerdrCoreSessionID(core: "c0re", place: .space("s3"))),
+        ])
+        XCTAssertEqual(projection.availableSessions.map(\.opens), [false, true, true, false, false])
+    }
+
     /// A Herdr session Herdr can't reach is listed with its reason, so the sheet shows it unavailable.
     func testAnUnreachableHerdrSessionIsListedWithItsReason() {
         let server = makeServer(name: "Mini")
@@ -100,7 +129,7 @@ final class SessionSwitcherProjectionTests: XCTestCase {
             activeSessions: [],
             discoveries: [
                 herdrMissing.id: missing,
-                unreachable.id: ServerSessionDiscovery.idle.mapping { $0.failingRefresh() },
+                unreachable.id: ServerSessionDiscovery.idle.mappingRefreshed { $0.failingRefresh() },
             ],
             selectedSessionID: nil
         )

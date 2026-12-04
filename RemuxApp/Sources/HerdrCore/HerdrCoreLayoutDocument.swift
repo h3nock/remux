@@ -84,22 +84,75 @@ struct HerdrCoreLayoutDocument: Decodable, Equatable, Sendable {
             }
         }
 
+        /// A block floating over a node, snapped to one of its edges (`layout.rs` `Float`). Remux reads what it shows,
+        /// not where it sits.
+        struct Float: Decodable, Equatable, Sendable {
+            let id: String
+            /// A terminal's block, or another's: `.terminal` or `.other`.
+            let kind: Kind
+            /// The desktop doesn't draw it.
+            let isHidden: Bool
+
+            init(id: String, kind: Kind, isHidden: Bool = false) {
+                self.id = id
+                self.kind = kind
+                self.isHidden = isHidden
+            }
+
+            private enum CodingKeys: String, CodingKey {
+                case id, content, hidden
+            }
+
+            /// As the desktop's: an id and content are required.
+            init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                id = try container.decode(String.self, forKey: .id)
+                kind = try container.decode(Content.self, forKey: .content).kind
+                isHidden = try container.decode(Bool.self, forKey: .hidden, absent: false)
+            }
+        }
+
         let id: String
         let kind: Kind
         /// Nil for a node without one.
         let size: Size?
         /// The desktop doesn't draw it.
         let isHidden: Bool
+        /// Blocks floating over it (`layout.rs` `Node::floating`).
+        let floating: [Float]
 
-        init(id: String, kind: Kind, size: Size? = nil, isHidden: Bool = false) {
+        init(id: String, kind: Kind, size: Size? = nil, isHidden: Bool = false, floating: [Float] = []) {
             self.id = id
             self.kind = kind
             self.size = size
             self.isHidden = isHidden
+            self.floating = floating
+        }
+
+        /// The terminals of its blocks in tree order, hidden ones included and floating ones not, as the desktop
+        /// lists a tree's terminals (`layout.rs` `Node::terminals`, whose `walk` follows children only).
+        var terminals: [String] {
+            switch kind {
+            case .terminal(let address): [address]
+            case .other: []
+            case .row(let children), .column(let children), .stack(let children, _): children.flatMap(\.terminals)
+            }
+        }
+
+        /// The terminals of the blocks floating over it and over every node under it, in tree order.
+        var floatingTerminals: [String] {
+            let own = floating.compactMap { float -> String? in
+                if case .terminal(let address) = float.kind { address } else { nil }
+            }
+            switch kind {
+            case .terminal, .other: return own
+            case .row(let children), .column(let children), .stack(let children, _):
+                return own + children.flatMap(\.floatingTerminals)
+            }
         }
 
         private enum CodingKeys: String, CodingKey {
-            case id, type, content, children, active, size, hidden
+            case id, type, content, children, active, size, hidden, floating
         }
 
         /// A node of a type the desktop doesn't know, a container without children, or a block whose content is none
@@ -109,6 +162,7 @@ struct HerdrCoreLayoutDocument: Decodable, Equatable, Sendable {
             id = try container.decode(String.self, forKey: .id, absent: "")
             size = try container.decodeIfPresent(Size.self, forKey: .size)
             isHidden = try container.decode(Bool.self, forKey: .hidden, absent: false)
+            floating = try container.decode([Float].self, forKey: .floating, absent: [])
             switch try container.decode(String.self, forKey: .type) {
             case "block": kind = try container.decode(Content.self, forKey: .content).kind
             case "row": kind = .row(try container.decode([Node].self, forKey: .children))

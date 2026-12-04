@@ -3,6 +3,9 @@ import Foundation
 /// A core's terminals and its layout document, kept current over one connection as Herdr's desktop keeps its own (app
 /// `window.rs`, its events loop; `mirror_sync.rs`).
 enum HerdrCoreLive {
+    /// The trace flow that logs each document event a subscription hears.
+    static let documentsFlow = "herdrCore.documents"
+
     struct State: Equatable, Sendable {
         var terminals: HerdrCoreTerminals
         /// The layout document as last read; nil until a read succeeds. A read that fails later leaves it, as the
@@ -101,7 +104,14 @@ private actor Keeper {
         case .missed:
             readAgain.yield()
         case .event(let event):
-            if case .document = event.change { readAgain.yield() }
+            guard case .document(let name, let machine) = event.change else { break }
+            // Each one costs a read of the layout; the trace counts the ones that aren't the layout's own.
+            GhosttyRuntimeTrace.flowEvent(HerdrCoreLive.documentsFlow, event: "document", fields: [
+                "name": name,
+                "machine": machine ?? "",
+                "layout": name == HerdrCoreLayoutDocument.name && machine == nil ? "1" : "0",
+            ])
+            readAgain.yield()
         }
     }
 
