@@ -366,7 +366,7 @@ struct CoreTestEvent: HerdrCoreSequenced, Equatable {
     let terminal: String?
 }
 
-struct CoreTestAttachReply: HerdrCoreChannelReply, Equatable {
+struct CoreTestAttachReply: HerdrCoreAttachReply, Equatable {
     struct Terminal: Decodable, Equatable, Sendable {
         let address: String
         let cols: Int
@@ -383,6 +383,8 @@ struct CoreTestAttachReply: HerdrCoreChannelReply, Equatable {
         case automaticInput = "automatic_input"
         case resizeNotifications = "resize_notifications"
     }
+
+    var address: String { terminal.address }
 }
 
 struct CoreTestAttachParams: Encodable, Sendable {
@@ -446,8 +448,8 @@ enum CoreTest {
 
     // Lines of an events channel (`events.rs` `notification`).
 
-    static func event(_ seq: UInt64, type: String = "status", terminal: String = "t1") -> String {
-        #"{"jsonrpc":"2.0","method":"event","params":{"data":{},"seq":\#(seq),"terminal":"\#(terminal)","type":"\#(type)"}}"# + "\n"
+    static func event(_ seq: UInt64, type: String = "status", terminal: String = "t1", data: String = "{}") -> String {
+        #"{"jsonrpc":"2.0","method":"event","params":{"data":\#(data),"seq":\#(seq),"terminal":"\#(terminal)","type":"\#(type)"}}"# + "\n"
     }
 
     static func heartbeat(_ seq: UInt64) -> String {

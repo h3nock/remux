@@ -328,6 +328,11 @@ protocol HerdrCoreChannelReply: Decodable, Sendable {
     var channel: UInt32 { get }
 }
 
+/// `terminal.attach`'s result: its channel, and the address of the terminal it streams, as core's events name it.
+protocol HerdrCoreAttachReply: HerdrCoreChannelReply {
+    var address: String { get }
+}
+
 /// `events.subscribe`'s result in framed mode: the channel, and the snapshot the events follow.
 struct HerdrCoreSubscribed<Snapshot: HerdrCoreSequenced>: HerdrCoreChannelReply {
     let channel: UInt32
@@ -349,6 +354,20 @@ struct HerdrCoreSubscribed<Snapshot: HerdrCoreSequenced>: HerdrCoreChannelReply 
 /// `missed` replaces (`events.rs`).
 protocol HerdrCoreSequenced: Decodable, Sendable {
     var seq: UInt64 { get }
+    /// The grids it gives terminals, which the connection passes to their attach streams (`HerdrCoreStreamEvent`).
+    var sizes: [HerdrCoreTerminalSize] { get }
+}
+
+extension HerdrCoreSequenced {
+    var sizes: [HerdrCoreTerminalSize] { [] }
+}
+
+/// A terminal's grid as core holds it: the grid its most recently active typing viewer gave it (`viewers.rs`
+/// `apply_size`).
+struct HerdrCoreTerminalSize: Equatable, Sendable {
+    let terminal: String
+    let columns: UInt16
+    let rows: UInt16
 }
 
 /// What a subscriber hears, in order.
@@ -357,6 +376,13 @@ enum HerdrCoreNotification<Snapshot: HerdrCoreSequenced, Event: HerdrCoreSequenc
     /// The subscription fell behind and core dropped its events: this replaces the snapshot, and the events
     /// after it follow on from its `seq`.
     case missed(Snapshot)
+
+    var sizes: [HerdrCoreTerminalSize] {
+        switch self {
+        case .event(let event): event.sizes
+        case .missed(let snapshot): snapshot.sizes
+        }
+    }
 }
 
 extension HerdrCoreNotification: Equatable where Snapshot: Equatable, Event: Equatable {}

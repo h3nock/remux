@@ -193,9 +193,54 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertFalse(Self.navigation(adapter).isPanesEnabled, "the Panes came before the first frame")
     }
 
+    // MARK: - One terminal, two clients
+
+    /// Another client took the size: the terminal on screen takes core's grid, which the screen shows at the phone's
+    /// cell, and core hears nothing back. A tap on it sends the phone's grid once, unchanged as it is, and the
+    /// terminal takes that when core gives it.
+    func testTheShownTerminalFollowsCoresGridAndATapTakesItBack() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        let adapter = harness.model.terminalScreenAdapter
+        let phone = try XCTUnwrap(harness.model.grid)
+        let tapped = try XCTUnwrap(adapter.surfaceID)
+
+        await harness.transport.serve(CoreTest.frame(3, Self.sized(6, columns: 132, rows: 40)))
+        try await Self.waitUntil("the terminal didn't follow") { harness.model.grid?.columns == 132 }
+        XCTAssertEqual(harness.model.grid?.rows, 40)
+        let shown = try XCTUnwrap(adapter.terminalScreenPresentationProjection.viewport.windowGrid)
+        XCTAssertEqual([shown.columns, shown.rows], [132, 40])
+        try await Task.sleep(for: .milliseconds(100))
+        let answered = try await Self.sizes(harness.transport)
+        XCTAssertEqual(answered, [], "the phone answered core's size")
+
+        XCTAssertEqual(adapter.focusPane(tapped), .queued)
+        try await Self.waitUntil("the tap sent no size") { (try? await Self.sizes(harness.transport))?.isEmpty == false }
+        try await Task.sleep(for: .milliseconds(100))
+        let sent = try await Self.sizes(harness.transport)
+        XCTAssertEqual(sent, [.resize(4, columns: phone.columns, rows: phone.rows)])
+        XCTAssertEqual(harness.model.grid?.columns, 132, "the terminal took the size before core gave it")
+
+        await harness.transport.serve(CoreTest.frame(3, Self.sized(7, columns: phone.columns, rows: phone.rows)))
+        try await Self.waitUntil("the terminal didn't take the size back") { harness.model.grid?.columns == phone.columns }
+        try await Task.sleep(for: .milliseconds(100))
+        let after = try await Self.sizes(harness.transport)
+        XCTAssertEqual(after.count, 1, "the phone answered core's size")
+    }
+
     // MARK: - Harness
 
     private static let screen = CGSize(width: 390, height: 600)
+
+    /// Core's event that t1 is at another grid.
+    private static func sized(_ seq: UInt64, columns: UInt16, rows: UInt16) -> String {
+        CoreTest.event(seq, type: "size", terminal: "t1", data: #"{"cols":\#(columns),"rows":\#(rows)}"#)
+    }
+
+    /// The sizes written on the terminals' channels.
+    private static func sizes(_ transport: FakeBridgeTransport) async throws -> [HerdrCoreFrame] {
+        try await CoreTest.writtenFrames(transport).filter { $0.channel > 3 && $0.kind == .resize }
+    }
 
     private struct Harness {
         let model: HerdrCoreScreenModel

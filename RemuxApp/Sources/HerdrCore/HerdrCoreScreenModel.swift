@@ -8,15 +8,18 @@ final class HerdrCorePaneSurface: TerminalPaneInputSink {
     let address: String
     let terminal: HerdrRetainedTerminal
     let renderer: TerminalPaneRenderer
+    /// The terminal's grid, core's, which the renderer draws at the phone's cell.
+    var grid: (columns: UInt16, rows: UInt16)
     /// Its first frame is in.
     var hasShownFrame = false
     /// Logs each frame the renderer publishes, while latency is traced.
     private var frameTrace: NSKeyValueObservation?
 
-    init(address: String, terminal: HerdrRetainedTerminal, renderer: TerminalPaneRenderer) {
+    init(address: String, terminal: HerdrRetainedTerminal, renderer: TerminalPaneRenderer, grid: (columns: UInt16, rows: UInt16)) {
         self.address = address
         self.terminal = terminal
         self.renderer = renderer
+        self.grid = grid
         if GhosttyRuntimeTrace.latencyEnabled, let layer = GhosttyIOSurfaceFrame.rendererLayer(in: renderer.view.layer) {
             frameTrace = layer.observe(\.contents, options: [.new]) { _, _ in
                 GhosttyRuntimeTrace.latency("herdrCore.frame terminal=\(address)")
@@ -73,14 +76,24 @@ final class HerdrCoreScreenModel {
         let pane: HerdrCorePane
         /// The terminal it shows, once core's first chunk is in it.
         var terminal: HerdrRetainedTerminal?
+        /// That terminal's grid, core's: the grid asked, until the pane says another.
+        var grid: (columns: UInt16, rows: UInt16)
         var ending: HerdrCorePane.Ending?
 
-        init(generation: UInt64, address: String, pid: UInt32?, resumes: Bool, pane: HerdrCorePane) {
+        init(
+            generation: UInt64,
+            address: String,
+            pid: UInt32?,
+            resumes: Bool,
+            pane: HerdrCorePane,
+            grid: (columns: UInt16, rows: UInt16)
+        ) {
             self.generation = generation
             self.address = address
             self.pid = pid
             self.resumes = resumes
             self.pane = pane
+            self.grid = grid
         }
     }
 
@@ -265,13 +278,21 @@ final class HerdrCoreScreenModel {
         on connected: HerdrCoreLink.Connected,
         measurement: GhosttyTerminalViewportMeasurement
     ) {
+        let geometry = paneGeometry(measurement)
         let pane = HerdrCorePane(
             connection: connected.connection,
             address: address,
-            geometry: paneGeometry(measurement),
+            geometry: geometry,
             display: display(measurement)
         )
-        let attempt = Attempt(generation: connected.generation, address: address, pid: pid, resumes: resumes, pane: pane)
+        let attempt = Attempt(
+            generation: connected.generation,
+            address: address,
+            pid: pid,
+            resumes: resumes,
+            pane: pane,
+            grid: (geometry.columns, geometry.rows)
+        )
         self.attempt = attempt
         Task { [weak self] in
             async let run: Void = pane.run()
@@ -288,13 +309,21 @@ final class HerdrCoreScreenModel {
         switch event {
         case .terminal(let terminal, let columns, let rows):
             attempt.terminal = terminal
+            attempt.grid = (columns, rows)
             lastEnd = nil
             remembered = attempt.address
             onShown(attempt.address)
-            createRenderer(over: terminal, columns: columns, rows: rows, for: attempt)
+            createRenderer(over: terminal, for: attempt)
+        case .resized(let columns, let rows):
+            attempt.grid = (columns, rows)
+            attachedSurface?.grid = (columns, rows)
+            updatePane()
+            reconcileProgramKeyboardRows()
+            didChange()
+            return
         case .changed:
             // A program entering or leaving the alternate screen changes nothing else the screen shows.
-            reconcileKeyboardRows()
+            reconcileProgramKeyboardRows()
             return
         case .ended(let ending):
             attempt.ending = ending
@@ -357,12 +386,22 @@ final class HerdrCoreScreenModel {
     // MARK: - Moving around
 
     /// Goes to a terminal of the session at once, as a tmux or Herdr TUI session does for each swipe. A terminal passed
-    /// on the way is left as soon as the next one is picked, like any other the screen no longer wants.
+    /// on the way is left as soon as the next one is picked, like any other the screen no longer wants. The terminal
+    /// on screen, tapped or picked again, takes the size back, as a click in the desktop's pane does (`HerdrCorePane`).
     func show(_ address: String, by pick: Pick) {
         guard !stopped, view.index(of: address) != nil else { return }
+        if address == view.shown, address == surface?.address, let attempt, attempt.address == address, attempt.ending == nil {
+            return touch(attempt)
+        }
         view.show(address)
         GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "pick", fields: ["terminal": address, "by": pick.rawValue])
         reconcile()
+    }
+
+    /// Core hears the phone's grid again, with the keyboard's rows as they are now.
+    private func touch(_ attempt: Attempt) {
+        reconcileKeyboardRows()
+        attempt.pane.touched()
     }
 
     /// The screen goes to another terminal than the one it shows.
@@ -501,6 +540,15 @@ final class HerdrCoreScreenModel {
         didChange()
     }
 
+    /// A program's change of screen judges the keyboard's rows only while the terminal is at the phone's grid: while
+    /// another client's grid holds it, a RESIZE for the keyboard would take the size with nobody touching the phone.
+    private func reconcileProgramKeyboardRows() {
+        guard let grid = attempt?.grid, let measurement else { return }
+        let phone = paneGeometry(measurement)
+        guard grid.columns == phone.columns, grid.rows == phone.rows else { return }
+        reconcileKeyboardRows()
+    }
+
     /// Clears what ended the session and attaches again: now on a link that is connected, else once the link,
     /// opened again, connects.
     @discardableResult
@@ -556,9 +604,11 @@ final class HerdrCoreScreenModel {
         surface?.renderer.presentation ?? .pending
     }
 
-    /// The grid the terminal is shown at.
+    /// The grid the terminal on screen is at, core's, which the screen shows at the phone's cell; the phone's own
+    /// until a terminal is on screen.
     var grid: (columns: UInt16, rows: UInt16)? {
-        measurement.map { paneGeometry($0) }.map { ($0.columns, $0.rows) }
+        if let surface { return surface.grid }
+        return measurement.map { paneGeometry($0) }.map { ($0.columns, $0.rows) }
     }
 
     var stateTraceLabel: String {
@@ -600,19 +650,18 @@ final class HerdrCoreScreenModel {
     }
 
     /// The pane hears the phone's grid, display, and whether it has the keys: the session shown, in front, and live.
-    /// The renderer takes the grid at once; the pane's terminal does too.
+    /// The renderer draws the terminal's grid, which takes the phone's once core gives it, at the phone's cell.
     private func updatePane() {
         guard let measurement, let attempt, attempt.ending == nil else { return }
-        let geometry = paneGeometry(measurement)
         attempt.pane.update(
-            geometry: geometry,
+            geometry: paneGeometry(measurement),
             display: display(measurement),
             focused: isSelected && appPhase == .active && failure == nil
         )
-        if let renderer = attachedSurface?.renderer,
-           let metrics = measurement.displayMetrics(columns: UInt32(geometry.columns), rows: UInt32(geometry.rows)),
-           !renderer.updateDisplay(metrics: metrics) {
-            renderer.failPresentation(message: Self.configurationFailureMessage)
+        if let surface = attachedSurface,
+           let metrics = measurement.displayMetrics(columns: UInt32(surface.grid.columns), rows: UInt32(surface.grid.rows)),
+           !surface.renderer.updateDisplay(metrics: metrics) {
+            surface.renderer.failPresentation(message: Self.configurationFailureMessage)
         }
     }
 
@@ -632,9 +681,9 @@ final class HerdrCoreScreenModel {
 
     // MARK: - Renderers
 
-    private func createRenderer(over terminal: HerdrRetainedTerminal, columns: UInt16, rows: UInt16, for attempt: Attempt) {
+    private func createRenderer(over terminal: HerdrRetainedTerminal, for attempt: Attempt) {
         guard let runtime, let measurement,
-              let metrics = measurement.displayMetrics(columns: UInt32(columns), rows: UInt32(rows))
+              let metrics = measurement.displayMetrics(columns: UInt32(attempt.grid.columns), rows: UInt32(attempt.grid.rows))
         else { return }
         let pane = attempt.pane
         creating = ObjectIdentifier(terminal)
@@ -671,7 +720,7 @@ final class HerdrCoreScreenModel {
             GhosttyRuntimeTrace.diagnostics("herdrCore.createFailed terminal=\(attempt.address) error=\(error)")
             failure = TerminalDisconnectReason(kind: .runtime, message: "Terminal renderer could not be created. Reconnect to try again.")
         case .success(let renderer):
-            let made = HerdrCorePaneSurface(address: attempt.address, terminal: terminal, renderer: renderer)
+            let made = HerdrCorePaneSurface(address: attempt.address, terminal: terminal, renderer: renderer, grid: attempt.grid)
             terminalScreenAdapter.makeScreenSurface(for: made)
             renderer.onPresentationChange = { [weak self] in self?.rendererChanged() }
             if !renderer.applyTerminalConfiguration(theme: settings.theme) {
@@ -683,7 +732,7 @@ final class HerdrCoreScreenModel {
                 if let incoming { close(incoming.renderer) }
                 incoming = made
             }
-            // The grid may have changed while the renderer was made, and the program may be full screen already.
+            // The grids may have changed while the renderer was made, and the program may be full screen already.
             updatePane()
             reconcileKeyboardRows()
             if incoming === made { renderer.prepare() }
