@@ -92,7 +92,7 @@ final class SessionAgentsCoreProjectionTests: XCTestCase {
         )
     }
 
-    /// Pinned agents come first, in a group of their own in priority order, each saying its own state; the rest are
+    /// Pinned agents come first, in a group of their own in priority order, each row saying its state; the rest are
     /// in the group of their urgency, a parent whose helper is blocked among the blocked; within a group the newest
     /// change comes first, whichever kind of session the agent is in.
     func testCoreAgentsArePinnedFirstThenByUrgencyAmongTheSessionsAgents() throws {
@@ -122,6 +122,18 @@ final class SessionAgentsCoreProjectionTests: XCTestCase {
         XCTAssertEqual(projection.entries[2].placeLines(namesSession: true).first, "mac · api")
         XCTAssertEqual(projection.entries[3].placeLines(namesSession: true).first, "mac · web › 1")
         XCTAssertEqual(projection.entries[3].heading, "Claude Code")
+    }
+
+    /// A pinned parent whose helper, which has no row, is blocked says blocked on its row, as it does unpinned.
+    func testAPinnedParentSaysItsHelpersUrgency() throws {
+        let mac = try computer([
+            Record.record("t1", word: "working", space: "s1", pinned: true),
+            Record.record("t2", word: "blocked", parent: "t1"),
+        ], now: .now)
+        let entry = try XCTUnwrap(SessionAgentsProjection(activeSessions: [], agents: { _ in nil }, computers: [self.mac: mac]).entries.first)
+        XCTAssertEqual(entry.group, .pinned)
+        XCTAssertEqual(entry.agent.state.status, .blocked)
+        XCTAssertEqual(mac.agents["t1"]?.state.status, .working, "its own state, which its space's dot shows")
     }
 
     /// A row of a computer's agents is the agent in its group: pinning it moves it to a new row in the pinned group.

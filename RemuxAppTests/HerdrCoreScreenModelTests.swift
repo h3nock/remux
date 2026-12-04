@@ -469,6 +469,29 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(harness.log.looks, ["t1", nil])
     }
 
+    // MARK: - Opening an agent
+
+    /// An agent opened from a list or a banner, in a space open on another of its terminals, is the terminal the
+    /// session shows and attaches next.
+    func testAnAgentOpenedInItsOpenSpaceIsAttached() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        harness.model.show("t2", by: .agent)
+        XCTAssertEqual(harness.model.view.shown, "t2")
+        let attach = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        XCTAssertEqual(attach.params["terminal"] as? String, "t2")
+    }
+
+    /// An agent opened in a space that isn't open opens the space on the agent's terminal, not the one core's layout
+    /// shows first.
+    func testAnAgentOpenedInASpaceNotOpenOpensOnItsTerminal() async throws {
+        let harness = try await makeHarness(remembered: "t2")
+        harness.model.prepareViewport(size: Self.screen, scale: 3)
+        harness.model.setSelected(true)
+        let attach = try await Self.call(harness.transport, "terminal.attach")
+        XCTAssertEqual(attach.params["terminal"] as? String, "t2")
+    }
+
     // MARK: - One terminal, two clients
 
     /// Another client took the size: the terminal on screen takes core's grid, which the screen shows at the phone's
@@ -745,7 +768,10 @@ final class HerdrCoreScreenModelTests: XCTestCase {
 
     /// A session of space `s` on a connected core that lists t1 (`t1`, by default with a program) and t2 in tabs a
     /// and b.
-    private func makeHarness(t1: String = HerdrCoreTerminalsTests.record("t1", pid: 11)) async throws -> Harness {
+    private func makeHarness(
+        t1: String = HerdrCoreTerminalsTests.record("t1", pid: 11),
+        remembered: String? = nil
+    ) async throws -> Harness {
         let opener = FakeOpener()
         let transport = await opener.bridge()
         let box = ModelBox()
@@ -753,7 +779,9 @@ final class HerdrCoreScreenModelTests: XCTestCase {
             for model in box.models { model.linkChanged() }
         }
         let server = SavedServer(displayName: "Lab", host: "lab.example.test", username: "builder")
-        let harness = makeSession(on: server, links: links, opener: opener, transport: transport, box: box)
+        let harness = makeSession(
+            on: server, links: links, opener: opener, transport: transport, box: box, remembered: remembered
+        )
         try await Self.serveCore(transport, t1: t1)
         try await Self.waitUntil("the session didn't list its tabs") { harness.model.view.tabs.count == 2 }
         return harness
@@ -772,7 +800,8 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         links: HerdrCoreLinks,
         opener: FakeOpener,
         transport: FakeBridgeTransport,
-        box: ModelBox
+        box: ModelBox,
+        remembered: String? = nil
     ) -> Harness {
         let target = SessionTarget(
             server: server,
@@ -786,7 +815,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
             sessionInstanceID: UUID(),
             session: HerdrCoreSessionID(core: Self.core, place: .space("s")),
             links: links,
-            remembered: nil,
+            remembered: remembered,
             onShown: { _ in },
             onLooking: { log.looks.append($0) },
             onRuntimeStateChange: { log.states.append($0.state) }

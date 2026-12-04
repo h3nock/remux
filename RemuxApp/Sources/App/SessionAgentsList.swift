@@ -8,8 +8,10 @@ import SwiftUI
 /// row is dimmed.
 ///
 /// A core agent is in its place in Herdr's desktop's list (`defaults/mods/agents/main.js`): pinned ones first, in a
-/// group of their own, and each by its own state or its sub-agents' when one of those needs the person more, since the
-/// sub-agents, which have no pane of their own, have no rows.
+/// group of their own, and each by its own state or its sub-agents' when one of those needs the person more. Its row
+/// says that state wherever a row says one, on Home and in the pinned group: the desktop shows a parent's own state
+/// with its sub-agents' rows under it, and here a sub-agent without a pane of its own has no row to say it needs the
+/// person.
 struct SessionAgentsProjection: Equatable {
     struct Session: Equatable {
         let id: HerdrAgentSource
@@ -54,7 +56,7 @@ struct SessionAgentsProjection: Equatable {
             }
         }
 
-        /// The state its agents are in; nil for the pinned ones, each of which says its own.
+        /// The state its agents are in; nil for the pinned ones, whose rows each say theirs.
         var status: TerminalAgentStatus? {
             switch self {
             case .pinned: nil
