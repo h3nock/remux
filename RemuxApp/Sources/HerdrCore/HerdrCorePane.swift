@@ -2,11 +2,13 @@ import Foundation
 import GhosttyKit
 import Synchronization
 
-/// `terminal.attach`'s result in framed mode: the stream's channel, and the terminal's record as the attach left it,
-/// at this viewer's size.
-struct HerdrCoreAttached: HerdrCoreChannelReply {
+/// `terminal.attach`'s result in framed mode: the stream's channel, and the terminal's record as core read it once the
+/// attach was in.
+struct HerdrCoreAttached: HerdrCoreAttachReply {
     let channel: UInt32
     let terminal: HerdrCoreTerminal
+
+    var address: String { terminal.address }
 }
 
 /// What a viewer tells core of its display (core `viewers.rs` `Display`): its default colours, which core answers the
@@ -46,6 +48,12 @@ struct HerdrCoreDisplay: Encodable, Equatable, Sendable {
 /// is woken after each chunk. The terminal is handed to its owner once core's first chunk is in it, so the renderer
 /// made for it starts from core's picture.
 ///
+/// The terminal has one size on core, the grid of the typing viewer that typed, resized or focused last (`viewers.rs`
+/// `apply_size`), and its program draws for that grid. The phone's terminal is always at core's grid: the attach's,
+/// then each grid core gives it, taken between the bytes around it on the stream (`HerdrCoreStreamEvent.resize`). Core
+/// hears the phone's grid when it changes and when a person touches the terminal, which makes it core's again, as a
+/// click on the desktop's pane does; typing does that by itself on core.
+///
 /// Core answers the program's terminal queries itself, and the terminal here answers nothing (it has no write
 /// callback), so the only bytes sent on the stream are what the person types, through the input route. The route
 /// closes the moment the pane ends however it ends: its owner leaves it, its program ends, or its connection does.
@@ -53,6 +61,8 @@ actor HerdrCorePane: HerdrRendererHost {
     enum Event: Sendable {
         /// The terminal, once core's first chunk is in it, at the grid core drew that for.
         case terminal(HerdrRetainedTerminal, columns: UInt16, rows: UInt16)
+        /// The terminal took another grid core gave it, after its first chunk.
+        case resized(columns: UInt16, rows: UInt16)
         /// A chunk is in the terminal, so what its program shows may have changed, as a full-screen program's start.
         case changed
         /// Nothing follows.
@@ -81,6 +91,11 @@ actor HerdrCorePane: HerdrRendererHost {
         let columns: UInt16
         let rows: UInt16
         let cell: GhosttyTerminalCellDisplayMetrics
+
+        /// The same columns and rows, whatever the cell.
+        func hasGrid(of other: Geometry) -> Bool {
+            columns == other.columns && rows == other.rows
+        }
     }
 
     /// What the phone has now, which core hears once the stream is open: set from any thread, and taken whole by each
@@ -89,6 +104,8 @@ actor HerdrCorePane: HerdrRendererHost {
         var geometry: Geometry
         var display: HerdrCoreDisplay
         var focused = false
+        /// Goes up each time a person touches the terminal.
+        var touches: UInt64 = 0
     }
 
     /// The trace flow each pane's milestones go to.
@@ -106,9 +123,12 @@ actor HerdrCorePane: HerdrRendererHost {
     private var producer: (any HerdrPaneProducing)?
     private var terminal: HerdrRetainedTerminal?
     private var renderer: HerdrRendererSurface?
-    /// The grid core holds the terminal at for this viewer, which the phone's terminal has too; nil until the stream
-    /// opens.
+    /// The phone's terminal's grid, core's, at the phone's cell; nil until the stream opens.
     private var grid: Geometry?
+    /// The phone's grid as core last heard it, from the attach or a RESIZE.
+    private var told: Geometry?
+    /// The touches core has heard of.
+    private var toldTouches: UInt64 = 0
     /// The display as core last heard it.
     private var display: HerdrCoreDisplay
     /// Whether core heard the pane has the keys; a stream opens without them.
@@ -135,51 +155,16 @@ actor HerdrCorePane: HerdrRendererHost {
 
     /// Attaches and feeds the stream until it ends; `updates` tells the rest.
     func run() async {
-        // Left before it began: nothing is asked of core.
-        guard ending == nil else { return }
-        let asked = wanted.withLock { $0 }
-        display = asked.display
-        GhosttyRuntimeTrace.flowEvent(Self.flow, event: "attach", fields: [
-            "terminal": address, "grid": "\(asked.geometry.columns)x\(asked.geometry.rows)",
-        ])
-        let attachment: HerdrCoreAttachment<HerdrCoreAttached>
-        do {
-            let call = try await connection.attach(
-                AttachParams(
-                    terminal: address,
-                    cols: asked.geometry.columns,
-                    rows: asked.geometry.rows,
-                    history: 0,
-                    display: asked.display
-                ),
-                returning: HerdrCoreAttached.self
-            )
-            attachment = try await call.value
-        } catch let refusal as HerdrCoreCallError {
-            return end(.refused(refusal))
-        } catch is HerdrCoreNoReply {
-            return end(.unanswered)
-        } catch {
-            return end(.lost)
-        }
+        guard let (attachment, asked) = await attach() else { return }
         let reply = attachment.reply
-        // Left while it was attaching: core opened the stream all the same.
-        guard ending == nil else { return await connection.closeChannel(reply.channel) }
-        GhosttyRuntimeTrace.flowEvent(Self.flow, event: "attached", fields: [
-            "terminal": address, "channel": "\(reply.channel)", "grid": "\(reply.terminal.columns)x\(reply.terminal.rows)",
-        ])
-        // Core sizes a typing viewer's terminal before it answers, so its record has the grid the paint is drawn at.
-        let painted = reply.terminal.columns > 0 && reply.terminal.rows > 0
-            ? Geometry(columns: reply.terminal.columns, rows: reply.terminal.rows, cell: asked.geometry.cell)
-            : asked.geometry
+        // An attach takes the size before core paints (`viewers.rs` `attach`), so the paint is drawn at the grid asked,
+        // as the desktop replays it (app `terminal.rs` `attached`).
+        let painted = asked.geometry
         do {
             let producer = try makeProducer(painted.columns, painted.rows)
-            guard producer.resize(
-                columns: painted.columns,
-                rows: painted.rows,
-                cellWidthPx: painted.cell.pixelWidth,
-                cellHeightPx: painted.cell.pixelHeight
-            ) == GHOSTTY_TERMINAL_PRODUCER_RESULT_OK else { throw HerdrPaneProducer.Failure.create(GHOSTTY_TERMINAL_PRODUCER_RESULT_INVALID_INPUT) }
+            guard resize(producer, to: painted) else {
+                throw HerdrPaneProducer.Failure.create(GHOSTTY_TERMINAL_PRODUCER_RESULT_INVALID_INPUT)
+            }
             terminal = try producer.retainTerminal()
             self.producer = producer
         } catch {
@@ -188,6 +173,8 @@ actor HerdrCorePane: HerdrRendererHost {
         }
         channel = reply.channel
         grid = painted
+        told = painted
+        toldTouches = asked.touches
         route.withLock { $0 = reply.channel }
         // What changed while the attach was on its way goes now.
         apply()
@@ -196,9 +183,8 @@ actor HerdrCorePane: HerdrRendererHost {
                 switch event {
                 case .data(let bytes):
                     take(bytes)
-                case .resize:
-                    // Only an observer that asked for them gets these.
-                    break
+                case .resize(let columns, let rows):
+                    follow(columns: columns, rows: rows)
                 case .closed(let end):
                     return self.end(.closed(end))
                 }
@@ -210,6 +196,57 @@ actor HerdrCorePane: HerdrRendererHost {
         }
     }
 
+    /// Attaches at the phone's grid, and returns the stream with what was asked; nil once the pane has ended. Core paints
+    /// for the grid asked, so when the phone's grid moved while core answered, the stream is dropped before any of it
+    /// is fed and the attach asked again at the new grid, as the desktop does (app `terminal.rs` `attached`).
+    private func attach() async -> (HerdrCoreAttachment<HerdrCoreAttached>, Wanted)? {
+        // Left before it began, or while it was attaching: nothing more is asked of core.
+        while ending == nil {
+            let asked = wanted.withLock { $0 }
+            display = asked.display
+            GhosttyRuntimeTrace.flowEvent(Self.flow, event: "attach", fields: [
+                "terminal": address, "grid": Self.label(asked.geometry),
+            ])
+            let attachment: HerdrCoreAttachment<HerdrCoreAttached>
+            do {
+                let call = try await connection.attach(
+                    AttachParams(
+                        terminal: address,
+                        cols: asked.geometry.columns,
+                        rows: asked.geometry.rows,
+                        history: 0,
+                        display: asked.display
+                    ),
+                    returning: HerdrCoreAttached.self
+                )
+                attachment = try await call.value
+            } catch let refusal as HerdrCoreCallError {
+                end(.refused(refusal))
+                return nil
+            } catch is HerdrCoreNoReply {
+                end(.unanswered)
+                return nil
+            } catch {
+                end(.lost)
+                return nil
+            }
+            let reply = attachment.reply
+            // Core opened the stream all the same.
+            guard ending == nil else {
+                await connection.closeChannel(reply.channel)
+                return nil
+            }
+            let now = wanted.withLock { $0.geometry }
+            GhosttyRuntimeTrace.flowEvent(Self.flow, event: "attached", fields: [
+                "terminal": address, "channel": "\(reply.channel)", "asked": Self.label(asked.geometry),
+                "record": "\(reply.terminal.columns)x\(reply.terminal.rows)", "now": Self.label(now),
+            ])
+            if now.hasGrid(of: asked.geometry) { return (attachment, asked) }
+            await connection.closeChannel(reply.channel)
+        }
+        return nil
+    }
+
     /// Queues typed bytes for the program behind everything queued before them, without waiting; false once the route
     /// has ended, or before it opens.
     nonisolated func send(_ bytes: Data) -> Bool {
@@ -219,36 +256,80 @@ actor HerdrCorePane: HerdrRendererHost {
 
     /// The phone's grid, display, or whether the pane has the keys changed. Core hears it once the stream is open.
     nonisolated func update(geometry: Geometry, display: HerdrCoreDisplay, focused: Bool) {
-        wanted.withLock { $0 = Wanted(geometry: geometry, display: display, focused: focused) }
+        wanted.withLock {
+            $0.geometry = geometry
+            $0.display = display
+            $0.focused = focused
+        }
+        Task { await apply() }
+    }
+
+    /// A person touched the terminal: core hears the phone's grid again, changed or not, once the stream is open.
+    nonisolated func touched() {
+        wanted.withLock { $0.touches &+= 1 }
         Task { await apply() }
     }
 
     /// Core hears what changed: the display's facts, then the size, as the desktop fits a pane (app `terminal.rs`
-    /// `Grid::fit`), and whether the pane has the keys, as the desktop tells it (`render`). The phone's terminal takes a
-    /// new size at once. An unchanged grid and cell send no size.
+    /// `Grid::fit`), and whether the pane has the keys, as the desktop tells it (`render`).
+    ///
+    /// The size goes when the phone's grid changed, and again after a person touched the terminal, as the desktop
+    /// sends its grid on each click in a pane (`terminal.rs`, its left `on_mouse_down`). Either makes the phone's
+    /// grid core's (`viewers.rs` `touch`), and the terminal takes it when core says so, as it takes any grid core
+    /// gives it. A new cell alone sends no size: the terminal takes it at once, and core hears it in the facts.
     private func apply() {
-        guard ending == nil, let channel, let producer, let grid else { return }
+        guard ending == nil, let channel, let producer, let grid, let told else { return }
         let wanted = wanted.withLock { $0 }
         if wanted.display != display, let json = try? JSONEncoder.sortedKeys.encode(wanted.display) {
             display = wanted.display
             connection.send(.facts(channel, [UInt8](json)))
+            GhosttyRuntimeTrace.flowEvent(Self.flow, event: "facts", fields: ["terminal": address])
         }
-        if wanted.geometry != grid {
-            self.grid = wanted.geometry
-            guard producer.resize(
-                columns: wanted.geometry.columns,
-                rows: wanted.geometry.rows,
-                cellWidthPx: wanted.geometry.cell.pixelWidth,
-                cellHeightPx: wanted.geometry.cell.pixelHeight
-            ) == GHOSTTY_TERMINAL_PRODUCER_RESULT_OK
-            else { return end(.undrawable) }
-            connection.send(.resize(channel, columns: wanted.geometry.columns, rows: wanted.geometry.rows))
+        if wanted.geometry.cell != grid.cell {
+            let celled = Geometry(columns: grid.columns, rows: grid.rows, cell: wanted.geometry.cell)
+            guard resize(producer, to: celled) else { return end(.undrawable) }
+            self.grid = celled
             wake()
+        }
+        let touched = wanted.touches != toldTouches
+        if touched || !wanted.geometry.hasGrid(of: told) {
+            self.told = wanted.geometry
+            toldTouches = wanted.touches
+            connection.send(.resize(channel, columns: wanted.geometry.columns, rows: wanted.geometry.rows))
+            GhosttyRuntimeTrace.flowEvent(Self.flow, event: "resize", fields: [
+                "terminal": address, "grid": Self.label(wanted.geometry), "by": touched ? "touch" : "grid",
+            ])
         }
         if wanted.focused != focused {
             focused = wanted.focused
             connection.send(.focus(channel, focused: focused))
+            GhosttyRuntimeTrace.flowEvent(Self.flow, event: "focus", fields: ["terminal": address, "focused": "\(focused)"])
         }
+    }
+
+    /// Core gave the terminal another grid: the phone's terminal takes it before the bytes core sent after it, whoever
+    /// gave it, the phone included.
+    private func follow(columns: UInt16, rows: UInt16) {
+        guard let producer, let grid, columns > 0, rows > 0, columns != grid.columns || rows != grid.rows else { return }
+        let sized = Geometry(columns: columns, rows: rows, cell: grid.cell)
+        guard resize(producer, to: sized) else { return end(.undrawable) }
+        self.grid = sized
+        GhosttyRuntimeTrace.flowEvent(Self.flow, event: "sized", fields: ["terminal": address, "grid": Self.label(sized)])
+        wake()
+        if announced { continuation.yield(.resized(columns: columns, rows: rows)) }
+    }
+
+    private func resize(_ producer: any HerdrPaneProducing, to geometry: Geometry) -> Bool {
+        producer.resize(
+            columns: geometry.columns,
+            rows: geometry.rows,
+            cellWidthPx: geometry.cell.pixelWidth,
+            cellHeightPx: geometry.cell.pixelHeight
+        ) == GHOSTTY_TERMINAL_PRODUCER_RESULT_OK
+    }
+
+    private static func label(_ geometry: Geometry) -> String {
+        "\(geometry.columns)x\(geometry.rows)"
     }
 
     /// Leaves the terminal: the route closes at once, and core detaches the stream (`server.rs` `read_frames`).
