@@ -311,6 +311,7 @@ final class HerdrCoreScreenModel {
         let geometry = paneGeometry(measurement)
         let pane = HerdrCorePane(
             connection: connected.connection,
+            offersAutomaticInput: connected.hello.offersAutomaticInput,
             address: address,
             geometry: geometry,
             display: display(measurement)

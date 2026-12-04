@@ -18,7 +18,9 @@ final class HerdrCorePaneTests: XCTestCase {
 
     func testAttachesAsATypingViewerAtTheScreensSizeWithItsDisplayAndNoHistory() async throws {
         let (transport, connection) = try await opened()
-        let pane = HerdrCorePane(connection: connection, address: "t1", geometry: Self.phone, display: Self.display)
+        let pane = HerdrCorePane(
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display
+        )
         let running = Task { await pane.run() }
         defer { running.cancel() }
 
@@ -44,7 +46,8 @@ final class HerdrCorePaneTests: XCTestCase {
         let (transport, connection) = try await opened()
         let producers = CorePaneProducers()
         let pane = HerdrCorePane(
-            connection: connection, address: "t1", geometry: Self.phone, display: Self.display, makeProducer: producers.factory
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display,
+            makeProducer: producers.factory
         )
         let running = Task { await pane.run() }
         defer { running.cancel() }
@@ -70,7 +73,8 @@ final class HerdrCorePaneTests: XCTestCase {
         let subscription = try await Self.subscribed(transport, connection)
         let producers = CorePaneProducers()
         let pane = HerdrCorePane(
-            connection: connection, address: "t1", geometry: Self.phone, display: Self.display, makeProducer: producers.factory
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display,
+            makeProducer: producers.factory
         )
         let running = Task { await pane.run() }
         defer { running.cancel() }
@@ -101,7 +105,8 @@ final class HerdrCorePaneTests: XCTestCase {
         let subscription = try await Self.subscribed(transport, connection)
         let producers = CorePaneProducers()
         let pane = HerdrCorePane(
-            connection: connection, address: "t1", geometry: Self.phone, display: Self.display, makeProducer: producers.factory
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display,
+            makeProducer: producers.factory
         )
         let running = Task { await pane.run() }
         defer { running.cancel() }
@@ -137,7 +142,8 @@ final class HerdrCorePaneTests: XCTestCase {
         let (transport, connection) = try await opened()
         let producers = CorePaneProducers()
         let pane = HerdrCorePane(
-            connection: connection, address: "t1", geometry: Self.phone, display: Self.display, makeProducer: producers.factory
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display,
+            makeProducer: producers.factory
         )
         let running = Task { await pane.run() }
         defer { running.cancel() }
@@ -164,7 +170,9 @@ final class HerdrCorePaneTests: XCTestCase {
     /// full-screen program's start.
     func testEachChunkInTheTerminalIsToldAsAChange() async throws {
         let (transport, connection) = try await opened()
-        let pane = HerdrCorePane(connection: connection, address: "t1", geometry: Self.phone, display: Self.display)
+        let pane = HerdrCorePane(
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display
+        )
         let running = Task { await pane.run() }
         defer { running.cancel() }
         try await Self.waitForTheAttach(transport)
@@ -186,7 +194,9 @@ final class HerdrCorePaneTests: XCTestCase {
     /// ended, which ends the pane with core's reason.
     func testTypingGoesOnlyWhileTheRouteIsOpenAndAnEndedProgramSaysWhy() async throws {
         let (transport, connection) = try await opened()
-        let pane = HerdrCorePane(connection: connection, address: "t1", geometry: Self.phone, display: Self.display)
+        let pane = HerdrCorePane(
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display
+        )
         let running = Task { await pane.run() }
         defer { running.cancel() }
         XCTAssertFalse(pane.send(Data("early".utf8)))
@@ -209,7 +219,8 @@ final class HerdrCorePaneTests: XCTestCase {
         let (transport, connection) = try await opened()
         let producers = CorePaneProducers()
         let pane = HerdrCorePane(
-            connection: connection, address: "t1", geometry: Self.phone, display: Self.display, makeProducer: producers.factory
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display,
+            makeProducer: producers.factory
         )
         let running = Task { await pane.run() }
         defer { running.cancel() }
@@ -238,9 +249,120 @@ final class HerdrCorePaneTests: XCTestCase {
         XCTAssertEqual(producers.sizes, [[50, 41]])
     }
 
+    /// The terminal answers what core leaves to viewers, from the first paint on: a size report for a program in mode
+    /// 2048 that the phone attached to, and a question core's screen doesn't answer (DECXCPR, the cursor with its page),
+    /// each once the feed that wrote it has returned, as AUTOMATIC_INPUT where the hello and the attach both offer it.
+    func testAnswersGoAsAutomaticInputFromTheFirstPaintOn() async throws {
+        let (transport, connection) = try await opened()
+        let pane = HerdrCorePane(
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display
+        )
+        let running = Task { await pane.run() }
+        defer { running.cancel() }
+        let attach = try await Self.waitForTheAttach(transport)
+        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 4, columns: 50, rows: 41))
+            + CoreTest.frame(4, "paint\u{1b}[?2048h"))
+        _ = await Self.next(pane.updates)
+        await transport.serve(CoreTest.frame(4, "\u{1b}[?6n"))
+
+        let written = try await CoreTest.waitForWritten(transport) { $0.filter { $0.kind == .automaticInput }.count == 2 }
+        XCTAssertEqual(written.filter { $0.channel == 4 && $0.kind != .credit }, [
+            .automaticInput(4, Array("\u{1b}[48;41;50;2173;1200t".utf8)),
+            .automaticInput(4, Array("\u{1b}[?1;6;1R".utf8)),
+        ])
+    }
+
+    /// Answers go as DATA where the hello or the attach doesn't offer AUTOMATIC_INPUT, as core 0.1.11's don't: core
+    /// ignores a kind it doesn't know (`schema/README.md`), and DATA is what it takes.
+    func testAnswersGoAsDataWhereTheHelloOrTheAttachDoesNotOfferAutomaticInput() async throws {
+        for (hello, attachOffers) in [(false, true), (true, false)] {
+            let (transport, connection) = try await opened()
+            let pane = HerdrCorePane(
+                connection: connection, offersAutomaticInput: hello, address: "t1", geometry: Self.phone, display: Self.display
+            )
+            let running = Task { await pane.run() }
+            let attach = try await Self.waitForTheAttach(transport)
+            await transport.serve(CoreTest.reply(attach, Self.attached(channel: 4, columns: 50, rows: 41, automaticInput: attachOffers))
+                + CoreTest.frame(4, "paint\u{1b}[?2048h"))
+
+            let written = try await CoreTest.waitForWritten(transport) { $0.contains { $0.channel == 4 && $0.kind == .data } }
+            XCTAssertEqual(
+                written.filter { $0.channel == 4 && $0.kind != .credit },
+                [.data(4, Array("\u{1b}[48;41;50;2173;1200t".utf8))],
+                "hello \(hello), attach \(attachOffers)"
+            )
+            running.cancel()
+        }
+    }
+
+    /// A program in mode 2048 hears the phone's grid each time the phone's terminal takes it, as the desktop's does
+    /// when its pane takes a size (app `terminal.rs` `fit`): after the phone's touch or rotation, and after a new cell at
+    /// the phone's grid. A grid another viewer gave core is that viewer's to report, so the phone sends none for it.
+    func testASizeReportGoesForEachGridThePhoneGaveCoreAlone() async throws {
+        let (transport, connection) = try await opened()
+        let subscription = try await Self.subscribed(transport, connection)
+        let pane = HerdrCorePane(
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display
+        )
+        let running = Task { await pane.run() }
+        defer { running.cancel() }
+        let attach = try await Self.waitForTheAttach(transport)
+        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 4, columns: 50, rows: 41))
+            + CoreTest.frame(4, "paint\u{1b}[?2048h"))
+        _ = await Self.next(pane.updates)
+
+        await transport.serve(CoreTest.frame(3, Self.sized(6, columns: 132, rows: 40)))
+        _ = await Self.next(pane.updates)
+        pane.touched()
+        _ = try await CoreTest.waitForWritten(transport) { $0.contains(.resize(4, columns: 50, rows: 41)) }
+        await transport.serve(CoreTest.frame(3, Self.sized(7, columns: 50, rows: 41)))
+        _ = await Self.next(pane.updates)
+        let landscape = HerdrCorePane.Geometry(columns: 93, rows: 18, cell: Self.cell)
+        pane.update(geometry: landscape, display: Self.display, focused: false)
+        _ = try await CoreTest.waitForWritten(transport) { $0.contains(.resize(4, columns: 93, rows: 18)) }
+        await transport.serve(CoreTest.frame(3, Self.sized(8, columns: 93, rows: 18)))
+        _ = await Self.next(pane.updates)
+        let larger = GhosttyTerminalCellDisplayMetrics(pixelWidth: 30, pixelHeight: 66, contentScale: 3)
+        pane.update(geometry: HerdrCorePane.Geometry(columns: 93, rows: 18, cell: larger), display: Self.display, focused: false)
+        _ = try await CoreTest.waitForWritten(transport) { $0.filter { $0.kind == .automaticInput }.count == 4 }
+        try await Task.sleep(for: .milliseconds(100))
+
+        withExtendedLifetime(subscription) {}
+        let reports = try await CoreTest.writtenFrames(transport).filter { $0.kind == .automaticInput }
+        XCTAssertEqual(reports.map { String(decoding: $0.payload, as: UTF8.self) }, [
+            "\u{1b}[48;41;50;2173;1200t",
+            "\u{1b}[48;41;50;2173;1200t",
+            "\u{1b}[48;18;93;954;2232t",
+            "\u{1b}[48;18;93;1188;2790t",
+        ])
+    }
+
+    /// The terminal takes no pictures: a program's question whether it can show them gets no answer from the phone,
+    /// while the question after it does.
+    func testThePanesTerminalAnswersNoPictureQuestion() async throws {
+        let (transport, connection) = try await opened()
+        let pane = HerdrCorePane(
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display
+        )
+        let running = Task { await pane.run() }
+        defer { running.cancel() }
+        let attach = try await Self.waitForTheAttach(transport)
+        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 4, columns: 50, rows: 41)) + CoreTest.frame(4, "paint"))
+        _ = await Self.next(pane.updates)
+
+        await transport.serve(CoreTest.frame(4, "\u{1b}_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\u{1b}\\\u{1b}[?2048h"))
+        _ = try await CoreTest.waitForWritten(transport) { $0.contains { $0.kind == .automaticInput } }
+        try await Task.sleep(for: .milliseconds(100))
+
+        let sent = try await CoreTest.writtenFrames(transport).filter { $0.channel == 4 && $0.kind != .credit }
+        XCTAssertEqual(sent, [.automaticInput(4, Array("\u{1b}[48;41;50;2173;1200t".utf8))])
+    }
+
     func testARefusedAttachEndsWithCoresError() async throws {
         let (transport, connection) = try await opened()
-        let pane = HerdrCorePane(connection: connection, address: "t1", geometry: Self.phone, display: Self.display)
+        let pane = HerdrCorePane(
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display
+        )
         let running = Task { await pane.run() }
         defer { running.cancel() }
         try await Self.waitForTheAttach(transport)
@@ -255,7 +377,9 @@ final class HerdrCorePaneTests: XCTestCase {
     /// Leaving closes the route at once and the channel with it, also when it leaves before core answered.
     func testLeavingClosesTheRouteAndTheChannelEvenMidAttach() async throws {
         let (transport, connection) = try await opened()
-        let pane = HerdrCorePane(connection: connection, address: "t1", geometry: Self.phone, display: Self.display)
+        let pane = HerdrCorePane(
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display
+        )
         let running = Task { await pane.run() }
         defer { running.cancel() }
         try await Self.waitForTheAttach(transport)
@@ -325,8 +449,10 @@ final class HerdrCorePaneTests: XCTestCase {
         throw Late()
     }
 
-    private static func attached(channel: UInt32, columns: Int, rows: Int) -> String {
-        #"{"automatic_input":true,"channel":\#(channel),"resize_notifications":false,"terminal":{"address":"t1","cols":\#(columns),"rows":\#(rows)}}"#
+    /// As core 0.1.22 answers an attach; `automaticInput` false answers as 0.1.11 does, without the key.
+    private static func attached(channel: UInt32, columns: Int, rows: Int, automaticInput: Bool = true) -> String {
+        let offer = automaticInput ? #""automatic_input":true,"# : ""
+        return #"{\#(offer)"channel":\#(channel),"resize_notifications":false,"terminal":{"address":"t1","cols":\#(columns),"rows":\#(rows)}}"#
     }
 
     private static func ending(_ event: HerdrCorePane.Event) -> HerdrCorePane.Ending? {
@@ -377,7 +503,7 @@ private final class CorePaneProducers: Sendable {
 
     var factory: HerdrCorePane.ProducerFactory {
         { [self] columns, rows in
-            Recording(producer: try HerdrPaneProducer(columns: columns, rows: rows), owner: self)
+            Recording(producer: try HerdrPaneProducer(columns: columns, rows: rows, images: false, answers: true), owner: self)
         }
     }
 
@@ -394,6 +520,8 @@ private final class CorePaneProducers: Sendable {
         }
 
         func retainTerminal() throws -> HerdrRetainedTerminal { try producer.retainTerminal() }
+
+        func takeReplies() -> [UInt8] { producer.takeReplies() }
 
         func feed(_ bytes: [UInt8]) -> ghostty_terminal_producer_result_e {
             owner.record(feed: bytes)

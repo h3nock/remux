@@ -448,6 +448,8 @@ final class RecordingProducers: @unchecked Sendable {
 
         func retainTerminal() throws -> HerdrRetainedTerminal { try producer.retainTerminal() }
 
+        func takeReplies() -> [UInt8] { producer.takeReplies() }
+
         func feed(_ bytes: [UInt8]) -> ghostty_terminal_producer_result_e {
             owner.record(bytes)
             return producer.feed(bytes)
