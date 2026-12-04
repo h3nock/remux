@@ -66,8 +66,7 @@ enum HerdrCoreLayoutWrite: Equatable, Sendable {
     case notFound
     /// Core refused it for another reason than a newer layout, and holds the one shown.
     case refused(HerdrCoreCallError)
-    /// The write wasn't answered, and the read after it found the layout as it was, or wasn't answered either: nothing
-    /// is known to have changed, and core's next change of the layout says whether it took the write late.
+    /// Neither the write nor the read after it was answered: core's next change of the layout says whether it holds it.
     case unanswered
     /// The connection ended first: the next connection's read says whether core holds it.
     case ended
@@ -260,14 +259,12 @@ private actor Keeper {
         } catch is HerdrCoreCallError, is HerdrCoreNoReply, is DecodingError {
             let read = try await HerdrCoreLayoutDocument.read(on: connection)
             let result = try await read.result
-            // Still at the version written at: the write hasn't changed it, and nothing else has. A conflict always
-            // finds another version.
-            guard case .success(let now) = result, now.version != stored.version else {
+            guard case .success(let now) = result else {
                 took(result)
                 return .unanswered
             }
-            // The desktop says the layout changed elsewhere only when what core holds isn't what it meant to write
-            // (app `window.rs` `documents_updated`).
+            // The desktop says the layout changed elsewhere whenever what core holds isn't what it meant to write, after
+            // a conflict and after a write core never answered alike (app `window.rs` `documents_updated`).
             guard now.value != value else {
                 wrote(now)
                 return .written

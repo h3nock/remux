@@ -318,9 +318,9 @@ final class HerdrCoreLiveTests: XCTestCase {
         XCTAssertEqual(state.document?.spaces.map(\.name), ["mine"])
     }
 
-    /// A write core doesn't answer, after which core holds the layout as it was, changed nothing anywhere: no notice,
-    /// and core's next change of the layout says whether it took the write late.
-    func testAnUnansweredWriteWithTheLayoutAsItWasIsUnanswered() async throws {
+    /// A write core doesn't answer, after which core holds the layout as it was, is dropped with the desktop's notice
+    /// (app `window.rs` `documents_updated`): the screen shows what core holds, and says the edit isn't in it.
+    func testAnUnansweredWriteTheLayoutDoesntHoldIsDropped() async throws {
         let clock = ManualClock()
         let (transport, watcher, live) = try await following(version: 7, Self.tabbed, clock: clock)
         let layout = try Self.layout(7, Self.tabbed)
@@ -329,9 +329,8 @@ final class HerdrCoreLiveTests: XCTestCase {
         clock.advance(by: .seconds(11))
         try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set", "doc.get"])
         await transport.serve(CoreTest.reply(5, Self.result(version: 7, Self.tabbed)))
-        let unanswered = await outcome
-        XCTAssertEqual(unanswered, .unanswered)
-        XCTAssertNil(HerdrCoreScreenModel.message(unanswered))
+        let dropped = await outcome
+        XCTAssertEqual(dropped, .changedElsewhere)
         let state = try await watcher.state { _ in true }
         XCTAssertEqual(state.document?.version, 7)
         XCTAssertEqual(state.document?.spaces.first?.tabs.first?.name, "")
