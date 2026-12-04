@@ -2897,6 +2897,10 @@ final class RemuxAppUITests: XCTestCase {
                 if !app.descendants(matching: .any)["library.list"].waitForExistence(timeout: 1) {
                     openHomeFromTerminal()
                 }
+            case "pull":
+                // The server page's list pulled down from near its top: its refresh retries a failed core link.
+                let top = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+                top.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)))
             case "background":
                 XCUIDevice.shared.press(.home)
                 RunLoop.current.run(until: Date().addingTimeInterval(step.seconds ?? 3))
