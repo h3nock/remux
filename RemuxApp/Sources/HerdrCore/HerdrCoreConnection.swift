@@ -41,9 +41,9 @@ struct HerdrCoreNoReply: Error, Equatable, LocalizedError {
 struct HerdrCoreCall<Value: Sendable>: Sendable {
     fileprivate let values: AsyncThrowingStream<Value, Error>
 
-    /// Core's result. Throws its refusal (`HerdrCoreCallError`), `HerdrCoreNoReply` when it didn't come in time,
-    /// what ended the connection, or `CancellationError` when the waiting task is cancelled. A call given up whose
-    /// result opens a channel has that channel closed when the result comes.
+    /// Core's result. Throws its refusal (`HerdrCoreCallError`), `HerdrCoreNoReply` when it didn't come in time for a
+    /// call that opens no channel, what ended the connection, or `CancellationError` when the waiting task is
+    /// cancelled. A call given up whose result opens a channel has that channel closed when the result comes.
     var value: Value {
         get async throws {
             for try await value in values { return value }
@@ -126,8 +126,8 @@ struct HerdrCoreNotifications<Snapshot: HerdrCoreSequenced, Event: HerdrCoreSequ
 /// (`server.rs` `read_frames`), and each channel's frames to its stream in order.
 ///
 /// It ends once, however it ends (`close()`, the bridge's end or failure, bytes that aren't core's, a refused
-/// hello, or a hello, a subscribe or a subscription that waits too long): the bridge closes, then every waiting call
-/// fails, every stream finishes, `onEnd` hears why and its tasks stop.
+/// hello, or a hello, a subscribe, an attach or a subscription that waits too long): the bridge closes, then every
+/// waiting call fails, every stream finishes, `onEnd` hears why and its tasks stop.
 actor HerdrCoreConnection {
     struct Timing: Sendable {
         /// How long core has to answer the hello. `connect` may wait up to 15 s for a core that is stopping to let go,
@@ -135,9 +135,11 @@ actor HerdrCoreConnection {
         /// another machine gives the hello 20 s (core `machines.rs` `dial_once`). Nothing else runs out meanwhile, since
         /// core reads no call before it, and the calls queued with it count their own time from its answer.
         var hello: Duration = .seconds(20)
-        /// How long core has to answer a call, counted from the call. A subscribe's running out ends the connection,
-        /// since a subscription core never answers leaves the path in doubt; another call's fails that call alone,
-        /// as in Herdr's desktop (`hc.rs` `call_timeout`).
+        /// How long core has to answer a call, counted from the call. A call that opens a channel ends the connection
+        /// by running out: core answers a subscribe at once, and an attach to a terminal on this computer, the only
+        /// ones Remux lists, as soon as it has queued the first paint (`viewers.rs` `attach`), so one never answered
+        /// leaves the path in doubt, and the link comes back on a new connection (`HerdrCoreLinks`). Another call's
+        /// fails that call alone, as in Herdr's desktop (`hc.rs` `call_timeout`).
         var reply: Duration = .seconds(10)
         /// Silence that ends the connection while a subscription is open: three of the heartbeats core sends a
         /// quiet subscription (`server.rs` `heartbeat_every`, 15 s).
@@ -152,13 +154,10 @@ actor HerdrCoreConnection {
         /// Hands the caller its result or its failure; false when the caller has gone.
         let complete: (Result<any Sendable, Error>) -> Bool
         let budget: Duration
-        /// Its running out ends the connection: the hello's, and a subscribe's.
+        /// Its running out ends the connection: the hello's, and a call's that opens a channel.
         let vital: Bool
         var queuedAt: ContinuousClock.Instant
         var due: ContinuousClock.Instant { queuedAt + budget }
-        /// Its caller has been told it went unanswered. It waits on for its reply only to close the channel the
-        /// reply opens.
-        var expired = false
     }
 
     private struct Opened {
@@ -364,7 +363,7 @@ actor HerdrCoreConnection {
     ) throws -> HerdrCoreCall<HerdrCoreSubscription<Snapshot, Event>> {
         let decode = Self.opening(HerdrCoreSubscribed<Snapshot>.self)
         let payload = try encoded("events.subscribe", HerdrCoreNoParams())
-        return try request("events.subscribe", payload: payload, timeout: timeout, vital: true, decode: decode, open: { [weak self] value in
+        return try request("events.subscribe", payload: payload, timeout: timeout, decode: decode, open: { [weak self] value in
             let subscribed = value as! HerdrCoreSubscribed<Snapshot>
             let channel = subscribed.channel
             let (base, continuation) = AsyncThrowingStream<(HerdrCoreNotification<Snapshot, Event>, Int), Error>
@@ -381,7 +380,7 @@ actor HerdrCoreConnection {
 
     /// Attaches to a terminal, once `open()` has returned. Its stream gets no credit but what its reader gives
     /// (`credit(_:bytes:)`), so a stream nobody draws stops at core's window. It carries the terminal's grid as this
-    /// connection's subscription tells it, from the reply on.
+    /// connection's subscription tells it, from the reply on. An answer that doesn't come in time ends the connection.
     func attach<Reply: HerdrCoreAttachReply>(
         _ params: some Encodable & Sendable,
         returning: Reply.Type,
@@ -444,12 +443,12 @@ actor HerdrCoreConnection {
         try [UInt8](encoder.encode(HerdrCoreRPC.Request(id: nextID, method: method, params: params)))
     }
 
-    /// Queues `payload`, the request of the call numbered `nextID`.
+    /// Queues `payload`, the request of the call numbered `nextID`. One that opens a channel ends the connection if it
+    /// runs out (`Timing.reply`).
     private func request<Value: Sendable>(
         _ method: String,
         payload: [UInt8],
         timeout: Duration?,
-        vital: Bool = false,
         decode: @escaping HerdrCoreRPC.ResultDecoder,
         open: ((any Sendable) -> Opened)? = nil
     ) throws -> HerdrCoreCall<Value> {
@@ -459,7 +458,7 @@ actor HerdrCoreConnection {
             throw HerdrCoreWireError.frameTooLarge(payload.count)
         }
         let budget = timeout ?? timing.reply
-        let call: HerdrCoreCall<Value> = register(nextID, method: method, budget: budget, vital: vital, decode: decode, open: open)
+        let call: HerdrCoreCall<Value> = register(nextID, method: method, budget: budget, vital: open != nil, decode: decode, open: open)
         nextID += 1
         if ending == nil {
             send(.data(0, payload))
@@ -694,10 +693,9 @@ actor HerdrCoreConnection {
         }
     }
 
-    /// A call that opens a channel waits for its reply, so frames for a channel not announced yet may be its. One
-    /// that ran out needs none: its channel is closed when its reply comes.
+    /// A call that opens a channel waits for its reply, so frames for a channel not announced yet may be its.
     private var isOpeningAChannel: Bool {
-        pending.values.contains { $0.open != nil && !$0.expired }
+        pending.values.contains { $0.open != nil }
     }
 
     // MARK: - Deadlines
@@ -723,7 +721,7 @@ actor HerdrCoreConnection {
     private var nextDue: ContinuousClock.Instant? {
         if let hello = pending[HerdrCoreWire.helloID] { return hello.due }
         var due: ContinuousClock.Instant?
-        for call in pending.values where !call.expired {
+        for call in pending.values {
             due = min(due ?? call.due, call.due)
         }
         if receivers.values.contains(where: \.isEvents) {
@@ -757,8 +755,8 @@ actor HerdrCoreConnection {
         armedDue = nil
     }
 
-    /// A subscription's silence, or an unanswered hello or subscribe, ends the connection, ahead of any call due with
-    /// it; another call that has waited too long fails alone.
+    /// A subscription's silence, or an unanswered hello, subscribe or attach, ends the connection, ahead of any call due
+    /// with it; another call that has waited too long fails alone.
     private func expireDue() async {
         let now = now()
         if receivers.values.contains(where: \.isEvents), lastHeard + timing.subscription <= now {
@@ -767,15 +765,10 @@ actor HerdrCoreConnection {
         if pending.values.contains(where: { $0.vital && $0.due <= now }) {
             return await end(.unresponsive, cause: .unresponsive)
         }
-        for (id, call) in pending where !call.expired && call.due <= now {
-            if call.open == nil {
-                pending[id] = nil
-            } else {
-                pending[id]?.expired = true
-            }
+        for (id, call) in pending where call.due <= now {
+            pending[id] = nil
             _ = call.complete(.failure(HerdrCoreNoReply(method: call.method)))
         }
-        if !isOpeningAChannel { early.removeAll() }
     }
 
     // MARK: - Ending

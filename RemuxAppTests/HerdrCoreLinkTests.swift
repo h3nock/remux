@@ -683,6 +683,38 @@ final class HerdrCoreLinksTests: XCTestCase {
         await screen.value
     }
 
+    /// A link stopped on a refused sign-in stays failed behind the app and back in front, so coming back doesn't sign
+    /// in again with what was refused; a tap does.
+    func testComingBackToTheFrontDoesntTryAgainWhatThePersonMustFix() async throws {
+        let opener = FakeOpener()
+        let first = await opener.bridge()
+        await opener.fail(SSHClientError.allAuthenticationOptionsFailed)
+        let clock = ManualClock()
+        let links = Self.links(opener, clock: clock)
+        let screen = try await connectedScreen(links, on: first)
+        clock.advance(by: HerdrCoreLinks.RetryTiming().stable)
+        await first.finishServing()
+        try await opener.waitForOpenings(2)
+        try await Self.waitUntil { Self.isFailed(links.link(server)) }
+
+        links.setActive(false)
+        XCTAssertTrue(Self.isFailed(links.link(server)), "behind the app it forgot why it stopped")
+        links.setActive(true)
+        try await Task.sleep(for: .milliseconds(50))
+        var opened = await opener.opened
+        XCTAssertEqual(opened, 2, "coming back signed in again")
+        XCTAssertTrue(Self.isFailed(links.link(server)))
+        XCTAssertFalse(links.isReconnecting(server))
+
+        _ = await opener.bridge()
+        links.retry(server)
+        try await opener.waitForOpenings(3)
+        opened = await opener.opened
+        XCTAssertEqual(opened, 3)
+        screen.cancel()
+        await screen.value
+    }
+
     /// A refresh's use ends with the failure: a link only a refresh uses isn't dialled again.
     func testALinkOnlyARefreshUsesIsNotTriedAgain() async throws {
         let opener = FakeOpener()

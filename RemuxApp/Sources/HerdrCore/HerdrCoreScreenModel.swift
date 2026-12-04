@@ -375,12 +375,6 @@ final class HerdrCoreScreenModel {
                 break
             case .refused(let refusal):
                 failure = Self.reason(attachRefused: refusal)
-            case .unanswered:
-                failure = TerminalDisconnectReason(
-                    kind: .runtime,
-                    message: "Herdr core didn't answer the attach in time.",
-                    detail: HerdrCoreNoReply(method: "terminal.attach").errorDescription
-                )
             case .undrawable:
                 failure = TerminalDisconnectReason(kind: .runtime, message: "The terminal couldn't be drawn.")
             }

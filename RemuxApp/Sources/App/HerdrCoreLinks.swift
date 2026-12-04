@@ -154,8 +154,9 @@ final class HerdrCoreLinks {
     }
 
     /// In front, the links in use open, their waits starting over; behind, every link closes, and the uses wait for the
-    /// app to come back. Back in front from a moment that closed nothing, such as Control Center over the app, a
-    /// waiting retry runs now.
+    /// app to come back. One that waits for the person stays failed, so coming back doesn't try again what they must
+    /// fix; a tap or a refresh does. Back in front from a moment that closed nothing, such as Control Center over the
+    /// app, a waiting retry runs now.
     func setActive(_ active: Bool) {
         guard active != isActive else {
             if active { retryWaiting() }
@@ -168,7 +169,7 @@ final class HerdrCoreLinks {
                 if entry.uses > 0 { entry.link.open() }
             } else {
                 entry.cancelRetry()
-                entry.link.close()
+                if !Self.waitsForThePerson(entry.link) { entry.link.close() }
             }
         }
     }
@@ -291,6 +292,11 @@ final class HerdrCoreLinks {
             delay = min(delay * 2, timing.longest)
         }
         return min(delay, timing.longest)
+    }
+
+    /// Failed with what the person must fix.
+    private static func waitsForThePerson(_ link: HerdrCoreLink) -> Bool {
+        if case .failed(let error) = link.state { !retries(after: error) } else { false }
     }
 
     /// Whether a link that failed with `error` may open again by itself. Not when the person must act first: sign in,

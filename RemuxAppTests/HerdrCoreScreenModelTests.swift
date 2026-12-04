@@ -276,6 +276,38 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(opened, 2)
     }
 
+    /// A connection that ends again while the terminal attaches on it, as one does whose attach core never answers
+    /// (`HerdrCoreConnection.Timing.reply`), leaves the session reconnecting: the terminal attaches on the next one
+    /// without a tap.
+    func testADropWhileTheTerminalAttachesAgainComesBackWithoutATap() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4)
+        let phone = try XCTUnwrap(harness.model.grid)
+        let second = await harness.opener.bridge()
+        let third = await harness.opener.bridge()
+
+        await harness.transport.finishServing()
+        try await Self.waitUntil("the session didn't say it reconnects") { harness.model.isReconnecting }
+        try await Self.serveCore(second)
+        _ = try await Self.call(second, "terminal.attach")
+        await second.finishServing()
+        try await Self.waitUntil("the session didn't reconnect again") { await harness.opener.opened == 3 }
+        XCTAssertNil(harness.model.failure, "the attach the drop cut short ended the session's own way")
+        XCTAssertTrue(harness.model.isReconnecting)
+        XCTAssertTrue(harness.model.surface?.renderer === shown, "the last picture went")
+
+        try await Self.serveCore(third)
+        let attach = try await Self.call(third, "terminal.attach")
+        XCTAssertEqual(attach.params["terminal"] as? String, "t1")
+        let attached = #"{"automatic_input":true,"channel":9,"resize_notifications":false,"terminal":{"address":"t1","cols":\#(phone.columns),"rows":\#(phone.rows)}}"#
+        await third.serve(CoreTest.reply(attach.id, attached) + CoreTest.frame(9, "$ back"))
+        try await Self.waitUntil("the terminal didn't come back") {
+            harness.model.isInputAvailable && harness.model.surface?.renderer !== shown
+        }
+        XCTAssertNil(harness.model.failure)
+        XCTAssertFalse(harness.model.isReconnecting)
+    }
+
     /// Keys typed and messages sent while the session reconnects go nowhere, and never arrive once it is back.
     func testKeysTypedWhileReconnectingNeverArriveLater() async throws {
         let harness = try await makeHarness()
