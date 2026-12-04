@@ -592,7 +592,8 @@ final class RemuxRootModel: ObservableObject {
     private var currentAppLifecyclePhase: GhosttyAppLifecyclePhase?
     /// Set on going to the background, cleared by the connection check on return.
     private var hasBeenInBackground = false
-    private let networkPathObserver: any RemuxNetworkPathObserving
+    /// Made last in `init`, so what it runs on a usable path can reach the model.
+    private var networkPathObserver: (any RemuxNetworkPathObserving)!
     private var currentSetupID: UUID?
     private var activeSetupAction: SetupAction?
     private var editServerTrustSnapshot: EditServerTrustSnapshot?
@@ -623,9 +624,6 @@ final class RemuxRootModel: ObservableObject {
         ) -> any RemuxNetworkPathObserving = { RemuxNetworkPathObserver(onUsablePathChange: $0) }
     ) {
         self.dependencies = dependencies
-        self.networkPathObserver = makeNetworkPathObserver {
-            Task { await dependencies.checkSSHConnections(reason: "network") }
-        }
         self.preparedTransportCoordinator = RemuxPreparedTransportCoordinator { target in
             dependencies.makeTransport(for: target)
         }
@@ -644,6 +642,16 @@ final class RemuxRootModel: ObservableObject {
         herdrNotifications.sessions = { [weak self] workspaceID in
             self?.herdrNotificationState(of: workspaceID)
         }
+        networkPathObserver = makeNetworkPathObserver { [weak self] in
+            Task { @MainActor in await self?.usablePathChanged() }
+        }
+    }
+
+    /// The network changed and is usable: the SSH connections are checked, as one may have died without a word, and
+    /// a Herdr core link waiting to open again opens now.
+    private func usablePathChanged() async {
+        await dependencies.checkSSHConnections(reason: "network")
+        herdrCoreLinks.retryWaiting()
     }
 
     deinit {
@@ -2972,8 +2980,8 @@ final class RemuxRootModel: ObservableObject {
               selectedID == update.workspaceID else {
             return nil
         }
-        // A Herdr session reconnects by itself, on Herdr's schedule; a Herdr core session reconnects when the person
-        // taps Reconnect, and with its server's link when the app comes back.
+        // A Herdr session reconnects by itself, on Herdr's schedule; a Herdr core session with its server's link, which
+        // comes back by itself (`HerdrCoreLinks`).
         let key = TerminalRuntimeAttemptKey(workspaceID: update.workspaceID, instanceID: update.instanceID)
         switch terminalRuntimes[key] {
         case .herdr?, .herdrCore?: return nil

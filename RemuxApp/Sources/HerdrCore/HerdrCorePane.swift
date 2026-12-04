@@ -76,9 +76,7 @@ actor HerdrCorePane: HerdrRendererHost {
         case closed(HerdrCoreStreamEnd?)
         /// Core refused the attach, as for a terminal that has finished or is gone.
         case refused(HerdrCoreCallError)
-        /// Core didn't answer the attach in time.
-        case unanswered
-        /// The connection ended.
+        /// The connection ended, as it does when core doesn't answer the attach in time.
         case lost
         /// The terminal couldn't be made or fed.
         case undrawable
@@ -222,9 +220,6 @@ actor HerdrCorePane: HerdrRendererHost {
                 attachment = try await call.value
             } catch let refusal as HerdrCoreCallError {
                 end(.refused(refusal))
-                return nil
-            } catch is HerdrCoreNoReply {
-                end(.unanswered)
                 return nil
             } catch {
                 end(.lost)

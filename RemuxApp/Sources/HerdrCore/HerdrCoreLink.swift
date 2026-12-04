@@ -6,9 +6,9 @@ import Observation
 /// connection and keeps the core's terminals and layout current from it.
 ///
 /// One attempt at a time, each on its own connection. An attempt that fails leaves the link failed with why, until
-/// `retry()`; nothing retries by itself. Whatever an attempt brings is taken only while it is the current one, so a
-/// late result from an older attempt changes nothing. Its owner closes it: an open link keeps itself while its
-/// connection lasts.
+/// `retry()`, which its owner decides on (`HerdrCoreLinks`). Whatever an attempt brings is taken only while it is the
+/// current one, so a late result from an older attempt changes nothing. Its owner closes it: an open link keeps itself
+/// while its connection lasts.
 @MainActor
 @Observable
 final class HerdrCoreLink {

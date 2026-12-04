@@ -219,11 +219,12 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
     }
 
     /// The session reads as ready once a terminal has drawn on its connected link, so the root sees it connect; a
-    /// switch keeps it ready with the picture before on screen, and says where it goes once it takes a while.
+    /// switch keeps it ready with the picture before on screen, and says where it goes once it takes a while. A
+    /// reconnect keeps the picture before on screen and isn't ready until a terminal is attached on the new connection.
     var terminalScreenPresentationProjection: GhosttyTerminalScreenPresentationProjection {
         let projection = GhosttyTerminalPresentationProjector.terminalScreenPresentationProjection(
             phase: runtimePhase,
-            transportWritable: model?.isConnected ?? false,
+            transportWritable: model?.isConnectionReady ?? false,
             commandFailureMessage: notice.failureMessage,
             noticeMessage: notice.informationMessage,
             debugStatus: stateTraceLabel,

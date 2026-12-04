@@ -611,37 +611,23 @@ final class HerdrCoreConnectionTests: XCTestCase {
         XCTAssertEqual(ends.reasons, [.closed], "only the stream's end ended it")
     }
 
-    func testAnAttachThatRanOutHasItsChannelClosedWhenItsReplyComes() async throws {
+    /// An attach core never answers leaves the path in doubt, as a subscribe does: its running out ends the connection,
+    /// and the attach fails with that, so the link comes back on a new one.
+    func testAnAttachCoreDoesntAnswerInTimeEndsTheConnection() async throws {
         let clock = ManualClock()
         let ends = EndRecorder()
         let (transport, connection) = try await opened(clock: clock, onEnd: ends.record)
         let attaching = try await connection.attach(CoreTestAttachParams(terminal: "t1", cols: 60, rows: 12), returning: CoreTestAttachReply.self)
-        clock.advance(by: .seconds(11))
-        await Self.assertThrows(HerdrCoreNoReply(method: "terminal.attach")) { _ = try await attaching.value }
-        await transport.serve(CoreTest.reply(1, Self.attachResult(channel: 4)) + CoreTest.frame(4, "paint"))
-        let written = try await CoreTest.waitForWritten(transport) { $0.contains(.close(4)) }
-        XCTAssertEqual(written.filter { $0.kind == .close }, [.close(4)])
-        XCTAssertEqual(ends.reasons, [])
-    }
-
-    /// Frames for channels not announced yet aren't held for an opening that ran out: its own channel is closed when
-    /// its reply comes, and anything else, such as the CLOSE answering a pane that was left, would pile up until then.
-    /// Core never numbers a channel twice (`wire.rs` `Conn::new_channel`); this stream does, to show nothing was held.
-    func testFramesAreNotHeldForAnOpeningThatRanOut() async throws {
-        let clock = ManualClock()
-        let (transport, connection) = try await opened(clock: clock)
-        let expiring = try await connection.attach(CoreTestAttachParams(terminal: "far/t1", cols: 60, rows: 12), returning: CoreTestAttachReply.self, timeout: .seconds(10))
-        clock.advance(by: .seconds(11))
-        await Self.assertThrows(HerdrCoreNoReply(method: "terminal.attach")) { _ = try await expiring.value }
-        let reads = await transport.reads
-        await transport.serve(CoreTest.frame(9, "stray") + HerdrCoreFrame.close(9).bytes)
-        _ = await transport.waitForReads(reads + 1)
-
-        let attaching = try await connection.attach(CoreTestAttachParams(terminal: "t1", cols: 60, rows: 12), returning: CoreTestAttachReply.self)
-        await transport.serve(CoreTest.reply(2, Self.attachResult(channel: 9)) + CoreTest.frame(9, "mine"))
-        await transport.finishServing()
-        let (events, _) = try await Self.drain(try await attaching.value.events)
-        XCTAssertEqual(events, [.data(Array("mine".utf8))])
+        clock.advance(by: .seconds(9))
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(ends.reasons, [], "still waiting at 9 s")
+        clock.advance(by: .seconds(2))
+        await Self.assertThrows(HerdrCoreConnectionError.unresponsive) { _ = try await attaching.value }
+        let closes = await transport.closes
+        XCTAssertEqual(closes, [.unresponsive])
+        // Joins the teardown, which reports the end last.
+        await connection.close()
+        XCTAssertEqual(ends.reasons, [.unresponsive])
     }
 
     /// The hello has 20 s, as long as `connect` may take to start a core.

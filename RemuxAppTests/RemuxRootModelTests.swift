@@ -387,6 +387,52 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertTrue(opened, "the session opens the server's link again, once the refresh let it go")
     }
 
+    /// A Herdr core session whose connection dropped, on a server that can't be reached yet, waits longer between
+    /// tries; the network becoming usable again tries at once.
+    func testANetworkThatComesBackTriesAWaitingHerdrCoreLinkAtOnce() async throws {
+        let pair = makePasswordBackedServer()
+        let transports = HerdrCoreTransports()
+        let openings = NIOLockedValueBox(0)
+        let layout = #"{"spaces":[{"id":"s1","name":"work","tabs":[]}]}"#
+        let networkPath = TestNetworkPath()
+        let harness = makeHarness(
+            servers: [pair.server],
+            identities: [pair.identity],
+            networkPath: networkPath,
+            herdrCoreBridgeOpener: { _, _, _ in
+                let opening = openings.withLockedValue { $0 += 1; return $0 }
+                // The refresh's link and the session's; after them the server can't be reached.
+                guard opening <= 2 else { throw RemuxSSHConnectError.unreachable(underlying: POSIXError(.EHOSTUNREACH)) }
+                let transport = try await Self.herdrCore(layout: layout)
+                await transports.append(transport)
+                return transport
+            }
+        )
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        await harness.model.load()
+        await harness.model.refreshSessionsAndWait(for: pair.server.id)
+        let locator = try XCTUnwrap(harness.model.sessionDiscovery(for: pair.server.id).herdrCore.sessions.first)
+            .locator(on: .herdrCore)
+        await harness.model.connectToDiscoveredSession(locator, on: pair.server.id)
+        var opened = false
+        for _ in 0..<200 where !opened {
+            opened = await transports.count == 2
+            if !opened { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        XCTAssertTrue(opened)
+
+        await transports.last?.finishServing()
+        // Tries 250 ms, 500 ms and 1 s apart fail; the next waits 2 s.
+        let waiting = await waitUntil(timeout: 5) { openings.withLockedValue { $0 } == 5 }
+        XCTAssertTrue(waiting, "openings: \(openings.withLockedValue { $0 })")
+        try await Task.sleep(for: .milliseconds(100))
+        let start = ContinuousClock.now
+        networkPath.becomeUsable()
+        let tried = await waitUntil(timeout: 5) { openings.withLockedValue { $0 } == 6 }
+        XCTAssertTrue(tried)
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(1), "the try waited out its time")
+    }
+
     /// A saved space takes the name core lists it by now, so Recent and Home show the one it has; a saved session that
     /// is one terminal keeps the name it was saved with, as the list names it by the terminal's title.
     func testSavedHerdrCoreSpacesTakeTheirListedNames() async throws {
@@ -6970,6 +7016,8 @@ private actor HerdrCoreTransports {
     }
 
     var count: Int { transports.count }
+
+    var last: FakeBridgeTransport? { transports.last }
 
     /// Whether one was opened, and every one opened has closed.
     func allClosed() async -> Bool {
