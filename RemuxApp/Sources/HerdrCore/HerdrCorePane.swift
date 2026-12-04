@@ -135,6 +135,8 @@ actor HerdrCorePane: HerdrRendererHost {
 
     /// Attaches and feeds the stream until it ends; `updates` tells the rest.
     func run() async {
+        // Left before it began: nothing is asked of core.
+        guard ending == nil else { return }
         let asked = wanted.withLock { $0 }
         display = asked.display
         GhosttyRuntimeTrace.flowEvent(Self.flow, event: "attach", fields: [

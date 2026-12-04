@@ -22,6 +22,8 @@ struct HerdrCoreListing: Equatable, Sendable {
     struct Tab: Equatable, Sendable {
         /// Nil for one made for a terminal labelled with a space and no tab, which the desktop gives a fresh id.
         let id: String?
+        /// The layout's name for it; empty for none, and for a tab made for a terminal by its labels.
+        var name: String = ""
         /// Live terminals, in the tree's order, then its floating blocks', then the ones placed by their labels.
         var terminals: [String]
     }
@@ -49,7 +51,9 @@ struct HerdrCoreListing: Equatable, Sendable {
                 id: space.id,
                 name: space.name,
                 folder: space.folder,
-                tabs: space.tabs.map { Tab(id: $0.id, terminals: ($0.root.terminals + $0.root.floatingTerminals).filter(isLive)) },
+                tabs: space.tabs.map { tab in
+                    Tab(id: tab.id, name: tab.name, terminals: (tab.root.terminals + tab.root.floatingTerminals).filter(isLive))
+                },
                 // The desktop names an unnamed space after the first terminal of its trees (`space_name`).
                 first: space.tabs.lazy.flatMap(\.root.terminals).first
             )

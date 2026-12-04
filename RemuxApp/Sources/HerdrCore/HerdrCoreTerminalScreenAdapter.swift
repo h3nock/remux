@@ -2,20 +2,24 @@ import CoreGraphics
 import Foundation
 import GhosttyKit
 
-/// Presents a `HerdrCoreScreenModel`'s terminal through the `GhosttyTerminalScreenModeling` boundary so
-/// `GhosttySurfaceScreen` renders it: one top-level with one leaf, the terminal on screen, filling the terminal area.
-/// The phone's terminal is a whole terminal as tmux's panes are, so typing, pastes, the mouse, the selection and
-/// links go to it, and it encodes them for the program as Herdr's desktop does. The session's tabs, panes and their
-/// actions come later; until then every action has nothing to act on.
+/// Presents a `HerdrCoreScreenModel`'s session through the `GhosttyTerminalScreenModeling` boundary so
+/// `GhosttySurfaceScreen` renders it: the session's tabs as top-levels and their terminals as leaves, in the Tabs sheet
+/// and the pane map every session uses, with the terminal on screen filling the terminal area, as a zoomed Herdr TUI
+/// tab draws one pane and maps the rest. The phone's terminal is a whole terminal as tmux's panes are, so typing,
+/// pastes, the mouse, the selection and links go to it, and it encodes them for the program as Herdr's desktop does.
+/// A pick in the sheet or the map, or a swipe, moves the screen there; creating, closing, renaming and zooming come
+/// later, and have nothing to act on until then.
 @MainActor
 final class HerdrCoreTerminalScreenAdapter: ObservableObject {
     private weak var model: HerdrCoreScreenModel?
     private lazy var notice = GhosttyTerminalNotice { [weak self] in
         self?.objectWillChange.send()
     }
-    /// One id per terminal shown, so the screen keeps a terminal's surface as its renderer changes.
+    /// One id per terminal, so the screen keeps a terminal's surface as its renderer changes.
     private var surfaceIDs: [String: UUID] = [:]
-    private let topLevelID = UUID()
+    private var addressesBySurfaceID: [UUID: String] = [:]
+    /// One id per tab, by the layout's id, or by its terminal for a tab made for one by its labels.
+    private var topLevelIDs: [String: UUID] = [:]
 
     func attach(to model: HerdrCoreScreenModel) {
         self.model = model
@@ -24,6 +28,8 @@ final class HerdrCoreTerminalScreenAdapter: ObservableObject {
     func invalidate() {
         model = nil
         surfaceIDs.removeAll()
+        addressesBySurfaceID.removeAll()
+        topLevelIDs.removeAll()
         objectWillChange.send()
     }
 
@@ -36,6 +42,15 @@ final class HerdrCoreTerminalScreenAdapter: ObservableObject {
         if let id = surfaceIDs[address] { return id }
         let id = UUID()
         surfaceIDs[address] = id
+        addressesBySurfaceID[id] = address
+        return id
+    }
+
+    private func topLevelID(for tab: HerdrCoreSpaceView.Tab) -> UUID {
+        let key = tab.id ?? "terminal " + (tab.terminals.first ?? "")
+        if let id = topLevelIDs[key] { return id }
+        let id = UUID()
+        topLevelIDs[key] = id
         return id
     }
 
@@ -57,35 +72,107 @@ final class HerdrCoreTerminalScreenAdapter: ObservableObject {
         model?.runtimePhase ?? .failed(message: "terminal session unavailable", reason: nil)
     }
 
+    /// The tab of the terminal on screen, and the session's other tabs, in the layout's order; nothing until a
+    /// terminal is on screen. The screen's tab and terminal follow a switch once its terminal has drawn, as a Herdr TUI
+    /// session's follow its frame.
     private var topologySnapshot: GhosttyRuntimeSurfaceTopologySnapshot {
-        guard let surfaceID else { return .empty }
-        let name = model?.shownTerminal.map { $0.name ?? HerdrCoreListing.shownTitle($0.title) } ?? ""
-        return GhosttyRuntimeSurfaceTopologySnapshot(
-            topLevels: [GhosttyTopLevelSurface(id: topLevelID, name: name, leafIDs: [surfaceID], focusedLeafID: surfaceID)],
-            selectedTopLevelID: topLevelID
-        )
+        guard let model, let drawn = model.surface?.address else { return .empty }
+        let view = model.view
+        let topLevels = view.tabs.map { tab in
+            GhosttyTopLevelSurface(
+                id: topLevelID(for: tab),
+                name: tab.name,
+                leafIDs: tab.terminals.map(surfaceID(for:)),
+                focusedLeafID: (tab.terminals.contains(drawn) ? drawn : view.focused(in: tab)).map(surfaceID(for:))
+            )
+        }
+        // A terminal that went stays on screen until the one the screen moves to has drawn.
+        let selected = view.index(of: drawn) ?? view.shown.flatMap(view.index(of:))
+        return GhosttyRuntimeSurfaceTopologySnapshot(topLevels: topLevels, selectedTopLevelID: selected.map { topLevels[$0].id })
     }
 
+    /// The terminal on screen fills the terminal area; the other terminals of its tab are placed for the pane map
+    /// only, from the layout's tree (`mapFrames`).
     private var viewportProjection: GhosttyTerminalViewportPresentationProjection {
-        guard let model, let surfaceID, let grid = model.grid else { return .empty }
-        let frame = GhosttyTerminalGridRect(x: 0, y: 0, columns: UInt32(grid.columns), rows: UInt32(grid.rows))
-        let terminal = model.shownTerminal
+        guard let model, let drawn = model.surface?.address, let grid = model.grid else { return .empty }
+        let full = GhosttyTerminalGridRect(x: 0, y: 0, columns: UInt32(grid.columns), rows: UInt32(grid.rows))
+        let view = model.view
+        let tab = view.index(of: drawn).map { view.tabs[$0] }
+        let terminals = tab?.terminals ?? [drawn]
+        let map = tab.map { Self.mapFrames(root: model.layoutRoot(ofTab: $0.id), terminals: $0.terminals) } ?? [:]
+        let panes = terminals.map { address in
+            let record = model.record(address)
+            return GhosttyTerminalViewportPresentationProjection.Pane(
+                id: surfaceID(for: address),
+                normalFrame: map[address] ?? full,
+                visibleFrame: address == drawn ? full : nil,
+                isFocused: address == drawn,
+                currentCommand: record?.foreground?.name ?? "",
+                currentPath: record.map(Self.folder) ?? ""
+            )
+        }
         return GhosttyTerminalViewportPresentationProjection(
             windowGrid: GhosttyTerminalGridSize(columns: UInt32(grid.columns), rows: UInt32(grid.rows)),
             cellMetrics: model.measurement?.cellMetrics,
-            panes: [GhosttyTerminalViewportPresentationProjection.Pane(
-                id: surfaceID,
-                normalFrame: frame,
-                visibleFrame: frame,
-                isFocused: true,
-                currentCommand: terminal?.foreground?.name ?? "",
-                currentPath: terminal.map { $0.foreground.flatMap { $0.cwd.isEmpty ? nil : $0.cwd } ?? $0.cwd } ?? ""
-            )],
+            panes: panes,
             paneLines: [],
-            focusedSurfaceID: surfaceID,
+            focusedSurfaceID: surfaceID(for: drawn),
             isServerZoomed: false,
-            windowCount: 1
+            windowCount: view.tabs.count
         )
+    }
+
+    /// Where a terminal is now: what runs there, else where it started.
+    private static func folder(_ terminal: HerdrCoreTerminal) -> String {
+        terminal.foreground.flatMap { $0.cwd.isEmpty ? nil : $0.cwd } ?? terminal.cwd
+    }
+
+    /// The side of the square grid the pane map's places are on: fine enough to keep apart any tree a person makes.
+    static let mapGrid: UInt32 = 1 << 16
+
+    /// Where each of a tab's terminals sits on the pane map, which draws a tab's panes in equal shares by how they
+    /// are split (`PaneTopologyLayout`): the layout's tree, rows side by side and columns one above the other, a
+    /// stack's children side by side; and below it, in a row, the terminals the tree doesn't place (its floating
+    /// blocks', and those placed by their labels), so every terminal has a place apart from the others.
+    static func mapFrames(root: HerdrCoreLayoutDocument.Node?, terminals: [String]) -> [String: GhosttyTerminalGridRect] {
+        let live = Set(terminals)
+        var placed: [(address: String, rect: GhosttyTerminalGridRect)] = []
+        func place(_ node: HerdrCoreLayoutDocument.Node, in rect: GhosttyTerminalGridRect) {
+            func split(_ children: [HerdrCoreLayoutDocument.Node], across: Bool) {
+                let count = UInt32(children.count)
+                for (index, child) in children.enumerated() {
+                    let index = UInt32(index)
+                    if across {
+                        let start = rect.columns * index / count, end = rect.columns * (index + 1) / count
+                        place(child, in: GhosttyTerminalGridRect(x: rect.x + start, y: rect.y, columns: end - start, rows: rect.rows))
+                    } else {
+                        let start = rect.rows * index / count, end = rect.rows * (index + 1) / count
+                        place(child, in: GhosttyTerminalGridRect(x: rect.x, y: rect.y + start, columns: rect.columns, rows: end - start))
+                    }
+                }
+            }
+            switch node.kind {
+            case .terminal(let address):
+                if live.contains(address), !placed.contains(where: { $0.address == address }) { placed.append((address, rect)) }
+            case .other: break
+            case .row(let children), .stack(let children, _): split(children, across: true)
+            case .column(let children): split(children, across: false)
+            }
+        }
+        let side = mapGrid
+        let inTree = live.intersection(root?.terminals ?? [])
+        let unplaced = terminals.filter { !inTree.contains($0) }
+        // The tree takes the top three quarters when terminals are left for the row below.
+        let top = unplaced.isEmpty ? side : inTree.isEmpty ? 0 : side / 4 * 3
+        if let root, top > 0 {
+            place(root, in: GhosttyTerminalGridRect(x: 0, y: 0, columns: side, rows: top))
+        }
+        let count = UInt32(unplaced.count)
+        let row = unplaced.enumerated().map { index, address in
+            let start = side * UInt32(index) / count, end = side * UInt32(index + 1) / count
+            return (address: address, rect: GhosttyTerminalGridRect(x: start, y: top, columns: end - start, rows: side - top))
+        }
+        return Dictionary((placed + row).map { ($0.address, $0.rect) }) { first, _ in first }
     }
 
     /// The terminal while it takes input.
@@ -106,11 +193,12 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
         model?.updateKeyboardViewport(request)
     }
 
-    /// The session reads as ready once its attach is live and its terminal has drawn, so the root sees it connect.
+    /// The session reads as ready once a terminal has drawn on its connected link, so the root sees it connect; a
+    /// switch keeps it ready with the picture before on screen, and says where it goes once it takes a while.
     var terminalScreenPresentationProjection: GhosttyTerminalScreenPresentationProjection {
         let projection = GhosttyTerminalPresentationProjector.terminalScreenPresentationProjection(
             phase: runtimePhase,
-            transportWritable: model?.isAttached ?? false,
+            transportWritable: model?.isConnected ?? false,
             commandFailureMessage: notice.failureMessage,
             noticeMessage: notice.informationMessage,
             debugStatus: stateTraceLabel,
@@ -119,7 +207,8 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
             snapshot: topologySnapshot,
             viewportProjection: viewportProjection,
             selectedPanePresentation: model?.presentation ?? .pending,
-            isShown: model?.isSelected ?? false
+            isShown: model?.isSelected ?? false,
+            switchingTo: model?.switchingCue
         )
         return GhosttyTerminalScreenPresentationProjection(
             readiness: projection.readiness,
@@ -262,16 +351,35 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
 
     func refreshPaneMetadata(inTopLevel id: UUID) {}
 
+    /// A tile of the pane map: its terminal.
     func focusPane(_ id: UUID) -> GhosttyTerminalActionOutcome {
-        id == surfaceID ? .queued : .missingTarget(.pane(id))
+        guard let model, let address = addressesBySurfaceID[id], model.view.index(of: address) != nil else {
+            return .missingTarget(.pane(id))
+        }
+        model.show(address, by: .map)
+        return .queued
     }
 
+    /// A tab's row: the terminal it shows, its most recent one.
     func focusTopLevel(_ id: UUID) -> GhosttyTerminalActionOutcome {
-        id == topLevelID ? .queued : .missingTarget(.topLevel(id))
+        guard let model, let tab = model.view.tabs.first(where: { topLevelID(for: $0) == id }),
+              let address = model.view.focused(in: tab)
+        else { return .missingTarget(.topLevel(id)) }
+        model.show(address, by: .sheet)
+        return .queued
     }
 
+    /// The next tab over from the one the screen goes to, so quick swipes go on from where the last one went, as in
+    /// a Herdr TUI session; it attaches once the swiping stops.
     func focusAdjacentTopLevel(_ direction: GhosttyRuntimeSelectionDirection) -> GhosttyTerminalActionOutcome {
-        .missingTarget(.adjacentTopLevel)
+        guard let model, let wanted = model.view.shown, let index = model.view.index(of: wanted) else {
+            return .missingTarget(.adjacentTopLevel)
+        }
+        let tabs = model.view.tabs
+        let target = direction.advancedIndex(from: index, count: tabs.count)
+        guard target != index, let address = model.view.focused(in: tabs[target]) else { return .missingTarget(.adjacentTopLevel) }
+        model.show(address, by: .swipe)
+        return .queued
     }
 
     func createTopLevel(inGroup group: UUID?) -> GhosttyTerminalActionOutcome {
@@ -355,8 +463,35 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
         )
     }
 
+    /// The session's tabs as rows, as a Herdr TUI session's: each says what it holds.
     func windowSelectionSheetRenderProjection(group: UUID?) -> GhosttyWindowSelectionSheetRenderProjection {
-        GhosttyTerminalPresentationProjector.windowSelectionSheetRenderProjection(snapshot: topologySnapshot)
+        let projection = GhosttyTerminalPresentationProjector.windowSelectionSheetRenderProjection(snapshot: topologySnapshot)
+        let tabs = model?.view.tabs ?? []
+        return GhosttyWindowSelectionSheetRenderProjection(
+            windows: projection.windows.map { window in
+                var window = window
+                window.contents = tabs.first { topLevelID(for: $0) == window.id }.map(contents(of:))
+                return window
+            },
+            selectedWindowID: projection.selectedWindowID,
+            previewLeafIDs: []
+        )
+    }
+
+    /// A tab's row: its name; a terminal mark for its focused terminal and up to two others, as Herdr TUI rows mark
+    /// panes without an agent (core's agents come with their status, later); and its focused terminal's name, else
+    /// its folder, as a Herdr TUI row gives a pane's label, else its folder.
+    private func contents(of tab: HerdrCoreSpaceView.Tab) -> GhosttyWindowSelectionSheetRenderProjection.Contents {
+        let focused = (tab.terminals.first { $0 == model?.surface?.address } ?? model?.view.focused(in: tab))
+        let record = focused.flatMap { model?.record($0) }
+        let activity = record.map { terminal in
+            terminal.name.flatMap { $0.isEmpty ? nil : $0 } ?? HerdrCoreListing.folderName(Self.folder(terminal))
+        }
+        return GhosttyWindowSelectionSheetRenderProjection.Contents(
+            name: tab.name,
+            programs: Array(repeating: .terminal, count: min(tab.terminals.count, 3)),
+            activity: activity ?? ""
+        )
     }
 
     func paneSelectionSheetRenderProjection(topLevelID: UUID) -> GhosttyPaneSelectionSheetRenderProjection {

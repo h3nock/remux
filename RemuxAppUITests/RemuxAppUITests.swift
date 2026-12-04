@@ -2672,7 +2672,8 @@ final class RemuxAppUITests: XCTestCase {
     private struct LiveHerdrCorePaneConfiguration: Decodable {
         struct Step: Decodable {
             /// capture, server, open, show-all, switcher, disconnect, resume-latest, swipe-resume, keyboard, type, paste, rotate,
-            /// harness, expect, gone, tap, home, background, activate, wait, ready.
+            /// harness, expect, gone, tap, home, background, activate, wait, ready, tabs, panes, pick-tab, pick-pane,
+            /// close-sheet, flick, drag-hold.
             let action: String
             let text: String?
             /// The row's identifier for `open`; the server page's available rows by default.
@@ -2900,6 +2901,56 @@ final class RemuxAppUITests: XCTestCase {
                 app.activate()
             case "wait":
                 RunLoop.current.run(until: Date().addingTimeInterval(step.seconds ?? 1))
+            case "tabs", "panes":
+                // The Tabs sheet or the pane map, from the dock.
+                let button = app.buttons.matching(identifier: step.action == "tabs" ? "terminal.windows" : "terminal.panes")
+                XCTAssertTrue(button.firstMatch.waitForExistence(timeout: 10))
+                guard let hittable = uniqueHittableElement(in: button, description: step.action) else {
+                    return XCTFail("No \(step.action) button on screen.")
+                }
+                hittable.tap()
+                let sheet = step.action == "tabs" ? "terminal.windows.sheet" : "terminal.panes.sheet"
+                XCTAssertTrue(app.descendants(matching: .any)[sheet].waitForExistence(timeout: 5), "No \(sheet)")
+            case "pick-tab", "pick-pane":
+                // A tab's row or a terminal's tile whose label holds `text` (the `index`th).
+                let prefix = step.action == "pick-tab" ? "terminal.window.tile." : "terminal.pane.tile."
+                let target = app.buttons.matching(NSPredicate(
+                    format: "identifier BEGINSWITH %@ AND label CONTAINS %@", prefix, step.text ?? ""
+                )).element(boundBy: step.index ?? 0)
+                XCTAssertTrue(target.waitForExistence(timeout: 10), "No \(prefix) for \(step.text ?? "")")
+                mark("tap")
+                target.tap()
+            case "close-sheet":
+                for close in ["terminal.windows.close", "terminal.panes.close"] where app.buttons[close].exists {
+                    app.buttons[close].tap()
+                }
+            case "flick":
+                // `index` quick swipes across the terminal, toward `text` (left by default), `seconds` apart.
+                let screen = app.otherElements["terminal.screen"].firstMatch
+                XCTAssertTrue(screen.waitForExistence(timeout: 5))
+                let (from, to) = step.text == "right" ? (0.2, 0.8) : (0.8, 0.2)
+                for _ in 0..<(step.index ?? 1) {
+                    mark("flick")
+                    screen.coordinate(withNormalizedOffset: CGVector(dx: from, dy: 0.4)).press(
+                        forDuration: 0.01,
+                        thenDragTo: screen.coordinate(withNormalizedOffset: CGVector(dx: to, dy: 0.4)),
+                        withVelocity: .fast,
+                        thenHoldForDuration: 0
+                    )
+                    if let gap = step.seconds { RunLoop.current.run(until: Date().addingTimeInterval(gap)) }
+                }
+            case "drag-hold":
+                // A slow swipe toward `text` that holds still with the finger down for `seconds`, for a frame mid-way.
+                let screen = app.otherElements["terminal.screen"].firstMatch
+                XCTAssertTrue(screen.waitForExistence(timeout: 5))
+                let (from, to) = step.text == "right" ? (0.2, 0.6) : (0.8, 0.4)
+                mark("drag")
+                screen.coordinate(withNormalizedOffset: CGVector(dx: from, dy: 0.4)).press(
+                    forDuration: 0.05,
+                    thenDragTo: screen.coordinate(withNormalizedOffset: CGVector(dx: to, dy: 0.4)),
+                    withVelocity: .slow,
+                    thenHoldForDuration: step.seconds ?? 2
+                )
             default:
                 XCTFail("Unknown step \(step.action)")
             }
