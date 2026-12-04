@@ -111,15 +111,6 @@ struct HerdrTabKey: Hashable {
     let tabID: String
 }
 
-/// Where each pane of a tab sits, from the newest full layout Herdr reported for it: a frame that drew
-/// every pane, or the answer to a zoom. A zoomed tab's frame draws one pane, so the pane sheet's map
-/// takes the others from here; it shows proportions only, which either source gives.
-struct HerdrTabMap: Equatable {
-    let bootID: String
-    let tabID: String
-    let rects: [String: HerdrSurfaceRect]
-}
-
 /// The panes of a zoomed tab that its map has no place for.
 struct HerdrTabMapGap: Equatable {
     let tab: HerdrTabKey

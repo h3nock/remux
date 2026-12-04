@@ -392,7 +392,8 @@ final class HerdrScreenModel {
     private(set) var focusedPaneID: String?
     /// Tabs the user unzoomed with the pane sheet's button, which the setting leaves alone after.
     private var tabsUnzoomedByUser: Set<HerdrTabKey> = []
-    private var tabMap: HerdrTabMap?
+    /// The last split geometry Herdr reported for the current tab and for tabs still zoomed off screen.
+    private var tabMaps: [HerdrTabKey: [String: HerdrSurfaceRect]] = [:]
     /// The zoomed tab's panes the map had no place for when Remux last asked Herdr for its layout.
     private var askedTabMapGap: HerdrTabMapGap?
     private var terminals: [String: HerdrRetainedTerminal] = [:]
@@ -1462,10 +1463,9 @@ final class HerdrScreenModel {
         }
         guard let zoom else { return }
         if reportsFailure { notices.succeeded(Self.paneZoomMethod, bootID: bootID) }
-        tabMap = HerdrTabMap(
-            bootID: bootID,
-            tabID: zoom.layout.tabID,
-            rects: Dictionary(zoom.layout.panes.map { ($0.paneID, $0.rect) }) { first, _ in first }
+        recordMap(
+            Dictionary(zoom.layout.panes.map { ($0.paneID, $0.rect) }) { first, _ in first },
+            for: HerdrTabKey(bootID: bootID, tabID: zoom.layout.tabID)
         )
         didChange()
     }
@@ -1473,9 +1473,15 @@ final class HerdrScreenModel {
     /// Where `paneID` sits in the tab on screen, for the pane sheet's map: from the newest full layout of
     /// the tab Herdr reported.
     func mapRect(ofPane paneID: String) -> HerdrSurfaceRect? {
-        guard let layout, let tab = layout.tab, let tabMap, tabMap.bootID == layout.bootID, tabMap.tabID == tab.tabID
-        else { return nil }
-        return tabMap.rects[paneID]
+        guard let layout, let tab = layout.tab else { return nil }
+        return tabMaps[HerdrTabKey(bootID: layout.bootID, tabID: tab.tabID)]?[paneID]
+    }
+
+    private func recordMap(_ rects: [String: HerdrSurfaceRect], for tab: HerdrTabKey) {
+        tabMaps[tab] = rects
+        if let gap = askedTabMapGap, gap.tab == tab, gap.paneIDs.isSubset(of: rects.keys) {
+            askedTabMapGap = nil
+        }
     }
 
     nonisolated static func zoomParams(_ paneID: String, zoomed: Bool) -> [String: String] {
@@ -2096,6 +2102,11 @@ final class HerdrScreenModel {
         }
         let rows = terminalScreenAdapter.tabRowContents
         let panes = self.snapshot?.panes
+        if self.snapshot?.tabs != snapshot.tabs || self.snapshot?.bootID != snapshot.bootID {
+            let retained = Set(snapshot.tabs.lazy.filter { $0.zoomed || $0.tabID == snapshot.focusedTabID }
+                .map { HerdrTabKey(bootID: snapshot.bootID, tabID: $0.tabID) })
+            tabMaps = tabMaps.filter { retained.contains($0.key) }
+        }
         self.snapshot = snapshot
         if agents.project(snapshot, completions: completions) { didChange() }
         acknowledgeShownAgents()
@@ -2526,11 +2537,7 @@ final class HerdrScreenModel {
         self.layout = layout
         if let tab = layout.tab, !tab.zoomed {
             let drawn = layout.panes.compactMap { pane in pane.hasTextArea ? pane.innerRect.map { (pane.paneID, $0) } : nil }
-            tabMap = HerdrTabMap(
-                bootID: layout.bootID,
-                tabID: tab.tabID,
-                rects: Dictionary(drawn) { first, _ in first }
-            )
+            recordMap(Dictionary(drawn) { first, _ in first }, for: HerdrTabKey(bootID: layout.bootID, tabID: tab.tabID))
         }
         let shown = layout.textPaneIDs
         presentationFailures = presentationFailures.filter { shown.contains($0.key) }

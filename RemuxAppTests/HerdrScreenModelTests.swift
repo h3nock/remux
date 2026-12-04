@@ -2551,10 +2551,10 @@ final class HerdrScreenModelTests: XCTestCase {
 
     /// A tab zoomed elsewhere, shown with the setting off, has no places for the panes its frame doesn't
     /// draw. Opening the pane sheet asks Herdr for the zoom the tab has, on the pane it shows; the answer
-    /// changes nothing and maps every pane, and opening the sheet again asks nothing more.
+    /// changes nothing and maps every pane. The tab keeps that map through a visit to an unzoomed tab.
     func testThePaneSheetMapsATabZoomedElsewhere() async throws {
         let harness = await makeHarness()
-        let session = try await shownTab(harness, zoomed: true)
+        let session = try await shownTab(harness, zoomed: true, secondTab: Self.secondTab)
         var index = session.next
         let adapter = harness.model.terminalScreenAdapter
         let topLevel = try topLevel(harness)
@@ -2567,6 +2567,20 @@ final class HerdrScreenModelTests: XCTestCase {
         XCTAssertEqual([zoom.paneID, zoom.mode], ["w1:p1", "on"])
         await session.bridge.serve(HerdrServerScript.zoomReply(id: zoom.id, changed: false, zoomed: true, panes: Self.places(2)))
         try await waitForMap(harness)
+        let before = adapter.paneSelectionSheetRenderProjection(topLevelID: topLevel)
+
+        await session.bridge.serve(Self.secondTabOnScreen(revision: 2, firstTabZoomed: true))
+        await session.bridge.serve(try harness.shownSurface(projection: 2, revision: 2, lines: ["thr fou"], panes: Self.secondTabDrawn()))
+        try await harness.waitUntil("the unzoomed tab wasn't shown") { harness.model.layout?.tab?.tabID == "t2" }
+
+        await session.bridge.serve(HerdrServerScript.snapshot(
+            revision: 3, zoomed: true, otherTabs: ["t2"], panes: Self.bothTabsPanes
+        ))
+        await session.bridge.serve(try harness.shownSurface(projection: 3, revision: 3, lines: ["one"], panes: [Self.zoomedPane]))
+        try await harness.waitUntil("the zoomed tab wasn't shown again") { harness.model.layout?.tab?.tabID == "t1" }
+        let after = adapter.paneSelectionSheetRenderProjection(topLevelID: topLevel)
+        XCTAssertTrue(after.isServerZoomed)
+        XCTAssertEqual(after.panes.map(\.frame), before.panes.map(\.frame))
 
         adapter.refreshPaneMetadata(inTopLevel: topLevel)
         try await Task.sleep(for: .milliseconds(150))
