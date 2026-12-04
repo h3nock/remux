@@ -36,9 +36,15 @@ final class HerdrCoreLink {
     /// The terminals and the layout, from the newest connection's snapshot on. They stay after that connection ends,
     /// until the next one's snapshot, unless its hello names another core.
     private(set) var live: HerdrCoreLive.State?
+    /// The agents in `live`'s terminals, as Herdr's desktop knows them; they go with `live` when a hello names another
+    /// core.
+    private(set) var agents = HerdrCoreAgents()
 
     /// Called after `state` or `live` changes, for an owner that keeps something of them elsewhere.
     @ObservationIgnored var onChange: (@MainActor () -> Void)?
+    /// Hears the agents that became blocked or finished a turn nobody looked at, after `onChange` hears the state that
+    /// brought them.
+    @ObservationIgnored var onAlert: (@MainActor ([HerdrCoreAgentAlert]) -> Void)?
 
     @ObservationIgnored private let openBridge: BridgeOpener
     /// The newest attempt's number, which its connection takes as its generation.
@@ -50,6 +56,8 @@ final class HerdrCoreLink {
     @ObservationIgnored private var liveGeneration: UInt64?
     /// Where the current connection's layout edits go, and that connection's generation.
     @ObservationIgnored private var following: (generation: UInt64, live: HerdrCoreLive.Following)?
+    /// The terminals a person is looking at, as `see(_:)` last said.
+    @ObservationIgnored private var looking: Set<String> = []
 
     init(openBridge: @escaping BridgeOpener) {
         self.openBridge = openBridge
@@ -86,6 +94,26 @@ final class HerdrCoreLink {
             return .ended
         }
         return await following.live.write(edit, in: layout)
+    }
+
+    /// The terminals a person is looking at now: drawn in front, with the app in front. Each agent among them has its
+    /// turn shared as seen with every client, on this connection and the ones after, once per turn while it stays so.
+    func see(_ terminals: Set<String>) {
+        guard terminals != looking else { return }
+        looking = terminals
+        following?.live.look(at: terminals)
+    }
+
+    /// Pins or unpins `terminal` for every client, as the desktop's `terminal.pin` writes it (app `window.rs`). Whether
+    /// core took it; `agents` shows it once core sends the label back, as the desktop does.
+    func pin(_ terminal: String, _ pinned: Bool) async -> Bool {
+        guard case .connected(let connected) = state, live?.terminals[terminal]?.isLive == true else { return false }
+        do {
+            try await HerdrCoreLabel.write([HerdrCoreLabel.pinned: pinned ? "1" : ""], on: terminal, over: connected.connection)
+            return true
+        } catch {
+            return false
+        }
     }
 
     /// Opens core, once, from idle.
@@ -134,17 +162,23 @@ final class HerdrCoreLink {
         var failure: any Error = HerdrCoreConnectionError.closed
         do {
             // The subscription and a read of the layout go in the hello's write.
-            let followed = try await HerdrCoreLive.follow(connection)
+            let followed = try await HerdrCoreLive.follow(connection, looking: looking)
             let hello = try await connection.open()
             if isCurrent(attempt) {
                 following = (attempt, followed)
+                followed.look(at: looking)
                 connected(Connected(connection: connection, hello: hello, generation: attempt))
             }
             for try await state in followed.states where isCurrent(attempt) {
                 live = state
                 liveCoreID = hello.core.id
                 liveGeneration = attempt
+                var agents = agents
+                let alerts = agents.take(state, core: hello.core, connection: attempt)
+                // Set only when it changes, so what follows the agents isn't told of every title.
+                if agents != self.agents { self.agents = agents }
                 onChange?()
+                if !alerts.isEmpty { onAlert?(alerts) }
             }
         } catch {
             failure = error
@@ -157,7 +191,10 @@ final class HerdrCoreLink {
     }
 
     private func connected(_ connected: Connected) {
-        if liveCoreID != connected.hello.core.id { live = nil }
+        if liveCoreID != connected.hello.core.id {
+            live = nil
+            agents = HerdrCoreAgents()
+        }
         state = .connected(connected)
         onChange?()
     }

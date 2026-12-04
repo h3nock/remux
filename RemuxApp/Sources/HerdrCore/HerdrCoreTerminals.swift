@@ -80,11 +80,14 @@ struct HerdrCoreTerminal: Decodable, Equatable, Sendable {
     var turn: UInt64
     var title: String
     var foreground: Foreground?
+    /// The terminal that started it, set once at start (core `api/run.rs`): `t3`, or one elsewhere with its machine
+    /// before a slash. A terminal with one is a sub-agent.
+    let parent: String?
 
     var isLive: Bool { state == "live" }
 
     private enum CodingKeys: String, CodingKey {
-        case address, name, labels, cwd, state, pid, rows, reason, signal, status, turn, title, foreground
+        case address, name, labels, cwd, state, pid, rows, reason, signal, status, turn, title, foreground, parent
         case columns = "cols"
         case exitCode = "exit_code"
     }
@@ -92,6 +95,7 @@ struct HerdrCoreTerminal: Decodable, Equatable, Sendable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         address = try container.decode(String.self, forKey: .address)
+        parent = container.loose(.parent)
         name = container.loose(.name)
         labels = container.loose(.labels) ?? [:]
         cwd = container.loose(.cwd) ?? ""
