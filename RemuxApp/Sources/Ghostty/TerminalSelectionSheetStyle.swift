@@ -30,6 +30,9 @@ enum TerminalSelectionSheetLayout {
     static let contentToActionsSpacing: CGFloat = 16
     static let actionBarHeight: CGFloat = 44
     static let actionsBottomPadding: CGFloat = 8
+    /// Under the content of a sheet without actions: what the actions have under them, so the sheet ends as the
+    /// sheets with actions do.
+    static let contentBottomPadding: CGFloat = actionsBottomPadding
 
     @MainActor
     static func nativeNavigationBarHeight(width: CGFloat) -> CGFloat {
@@ -38,26 +41,31 @@ enum TerminalSelectionSheetLayout {
         ).height
     }
 
+    /// Everything but the content; `hasActions` false for a sheet without a row of actions, whose content takes
+    /// that room.
     static func fixedChromeHeight(
         navigationBarHeight: CGFloat,
-        headerHeight: CGFloat = contextHeight
+        headerHeight: CGFloat = contextHeight,
+        hasActions: Bool = true
     ) -> CGFloat {
         max(0, navigationBarHeight)
             + navigationToContextSpacing + headerHeight + contextToContentSpacing
-            + contentToActionsSpacing + actionBarHeight + actionsBottomPadding
+            + (hasActions ? contentToActionsSpacing + actionBarHeight + actionsBottomPadding : contentBottomPadding)
     }
 
     static func maximumContentHeight(
         availableHeight: CGFloat,
         navigationBarHeight: CGFloat,
-        headerHeight: CGFloat = contextHeight
+        headerHeight: CGFloat = contextHeight,
+        hasActions: Bool = true
     ) -> CGFloat {
         guard availableHeight.isFinite else { return 0 }
         return max(
             0,
             availableHeight - fixedChromeHeight(
                 navigationBarHeight: navigationBarHeight,
-                headerHeight: headerHeight
+                headerHeight: headerHeight,
+                hasActions: hasActions
             )
         )
     }
@@ -65,9 +73,10 @@ enum TerminalSelectionSheetLayout {
     static func sheetHeight(
         contentHeight: CGFloat,
         navigationBarHeight: CGFloat,
-        headerHeight: CGFloat = contextHeight
+        headerHeight: CGFloat = contextHeight,
+        hasActions: Bool = true
     ) -> CGFloat {
-        fixedChromeHeight(navigationBarHeight: navigationBarHeight, headerHeight: headerHeight)
+        fixedChromeHeight(navigationBarHeight: navigationBarHeight, headerHeight: headerHeight, hasActions: hasActions)
             + max(0, contentHeight)
     }
 
@@ -95,17 +104,20 @@ struct TerminalSelectionSheetContextLabel: View {
 }
 
 /// Shared selector anatomy below a native navigation bar: a header, the context line unless a sheet
-/// has its own, then the content and the actions.
+/// has its own, then the content and the actions; a sheet without actions gives their room to its content.
 struct TerminalSelectionSheetContent<Header: View, Content: View, Actions: View>: View {
     let header: Header
     let content: Content
     let actions: Actions
+    let hasActions: Bool
 
     init(
+        hasActions: Bool = true,
         @ViewBuilder header: () -> Header,
         @ViewBuilder content: () -> Content,
         @ViewBuilder actions: () -> Actions
     ) {
+        self.hasActions = hasActions
         self.header = header()
         self.content = content()
         self.actions = actions()
@@ -126,27 +138,36 @@ struct TerminalSelectionSheetContent<Header: View, Content: View, Actions: View>
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
-            actions
-                .padding(
-                    .horizontal,
-                    TerminalSelectionSheetLayout.horizontalContentPadding
-                )
-                .frame(maxWidth: .infinity)
-                .frame(height: TerminalSelectionSheetLayout.actionBarHeight)
-                .padding(.top, TerminalSelectionSheetLayout.contentToActionsSpacing)
-                .padding(.bottom, TerminalSelectionSheetLayout.actionsBottomPadding)
+            if hasActions {
+                actions
+                    .padding(
+                        .horizontal,
+                        TerminalSelectionSheetLayout.horizontalContentPadding
+                    )
+                    .frame(maxWidth: .infinity)
+                    .frame(height: TerminalSelectionSheetLayout.actionBarHeight)
+                    .padding(.top, TerminalSelectionSheetLayout.contentToActionsSpacing)
+                    .padding(.bottom, TerminalSelectionSheetLayout.actionsBottomPadding)
+            }
         }
         .padding(.top, TerminalSelectionSheetLayout.navigationToContextSpacing)
+        .padding(.bottom, hasActions ? 0 : TerminalSelectionSheetLayout.contentBottomPadding)
     }
 }
 
 extension TerminalSelectionSheetContent where Header == TerminalSelectionSheetContextLabel {
     init(
         context: String,
+        hasActions: Bool = true,
         @ViewBuilder content: () -> Content,
         @ViewBuilder actions: () -> Actions
     ) {
-        self.init(header: { TerminalSelectionSheetContextLabel(text: context) }, content: content, actions: actions)
+        self.init(
+            hasActions: hasActions,
+            header: { TerminalSelectionSheetContextLabel(text: context) },
+            content: content,
+            actions: actions
+        )
     }
 }
 

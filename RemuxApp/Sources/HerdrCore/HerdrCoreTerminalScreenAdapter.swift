@@ -8,7 +8,7 @@ import GhosttyKit
 /// tab draws one pane and maps the rest. The phone's terminal is a whole terminal as tmux's panes are, so typing,
 /// pastes, the mouse, the selection and links go to it, and it encodes them for the program as Herdr's desktop does.
 /// A pick in the sheet or the map, or a swipe, moves the screen there; creating, closing, renaming and zooming come
-/// later: the sheets leave out New Tab, Split and Zoom until then, and the rest have nothing to act on.
+/// later, and the sheets leave them out until then.
 @MainActor
 final class HerdrCoreTerminalScreenAdapter: ObservableObject {
     private weak var model: HerdrCoreScreenModel?
@@ -392,10 +392,12 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
         return .queued
     }
 
-    /// New tabs, splits and zoom come later; until then the sheets leave them out.
+    /// New tabs, splits, zoom and closing come later; until then the sheets leave them out.
     var canCreateTopLevel: Bool { false }
     var canSplitPane: Bool { false }
     var canZoomPane: Bool { false }
+    var canCloseTopLevel: Bool { false }
+    var canClosePane: Bool { false }
 
     func createTopLevel(inGroup group: UUID?) -> GhosttyTerminalActionOutcome {
         .missingTarget(.host)

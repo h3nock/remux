@@ -47,7 +47,8 @@ struct GhosttyWindowSelectionSheet: View {
     /// Nil when the session can't make one, and left out.
     let onCreateWindow: (() -> Void)?
     let onSelect: (UUID) -> Void
-    let onRemoveWindow: (UUID) -> Void
+    /// Nil when the session can't close one, and left out.
+    let onRemoveWindow: ((UUID) -> Void)?
     let onRenameWindow: (UUID, String) -> Void
     /// Picking a group changes only which windows the sheet lists.
     let onShowGroup: (UUID) -> Void
@@ -78,7 +79,7 @@ struct GhosttyWindowSelectionSheet: View {
                                     terminalSeparator: terminalSeparator,
                                     layout: layout,
                                     onSelect: select,
-                                    onClose: close
+                                    onClose: closeAction
                                 )
                             }
                             .contentMargins(
@@ -106,7 +107,7 @@ struct GhosttyWindowSelectionSheet: View {
                             windows: projection.windows,
                             topLevelNoun: topLevelNoun,
                             onSelect: select,
-                            onClose: close,
+                            onClose: closeAction,
                             onRename: rename
                         )
                         .frame(height: contentHeight)
@@ -162,11 +163,17 @@ struct GhosttyWindowSelectionSheet: View {
         onSelect(window.id)
     }
 
+    /// Closing a window; nil when the session can't.
+    private var closeAction: ((GhosttyWindowSelectionSheetRenderProjection.Window) -> Void)? {
+        guard onRemoveWindow != nil else { return nil }
+        return { window in close(window) }
+    }
+
     /// Closes the window, after the question its backend asks first, if any.
     private func close(_ window: GhosttyWindowSelectionSheetRenderProjection.Window) {
         Haptic.warning()
         if let window = removal.remove(window.id, among: projection.windows) {
-            onRemoveWindow(window.id)
+            onRemoveWindow?(window.id)
         }
     }
 
@@ -186,7 +193,7 @@ struct GhosttyWindowSelectionSheet: View {
             confirmation: confirmation,
             confirmIdentifier: "terminal.window.remove.confirm.\(window.displayIndex)"
         ) { agreed in
-            if agreed { onRemoveWindow(window.id) }
+            if agreed { onRemoveWindow?(window.id) }
             removal.end()
         }
     }
@@ -203,12 +210,15 @@ struct GhosttyPaneSelectionSheet: View {
     let commandFailureMessage: String?
     /// The close the backend's server asked about, which the sheet asks while it is open.
     let askedCloseQuestion: GhosttyCloseQuestion?
+    /// Whether the session splits or zooms: a sheet for one that does neither has no row of actions, and gives its
+    /// room to the map.
+    let hasActions: Bool
     /// An action the session can't do is nil, and left out.
     let onSplitPane: (() -> Void)?
     let onStackPane: (() -> Void)?
     let onSetZoomed: ((Bool) -> Void)?
     let onSelect: (UUID) -> Void
-    let onRemovePane: (UUID) -> Void
+    let onRemovePane: ((UUID) -> Void)?
     let onRenamePane: (UUID, String) -> Void
     var onFindPane: ((UUID) -> Void)? = nil
 
@@ -220,7 +230,8 @@ struct GhosttyPaneSelectionSheet: View {
     var body: some View {
         NavigationStack {
             TerminalSelectionSheetContent(
-                context: "\(projection.paneCount) \(projection.paneCount == 1 ? "pane" : "panes")"
+                context: "\(projection.paneCount) \(projection.paneCount == 1 ? "pane" : "panes")",
+                hasActions: hasActions
             ) {
                 panePicker
                     .padding(
@@ -291,7 +302,7 @@ struct GhosttyPaneSelectionSheet: View {
             if let commandFailureMessage {
                 GhosttySelectionSheetFailureBanner(message: commandFailureMessage)
                     .padding(.horizontal, 24)
-                    .padding(.bottom, TerminalSelectionSheetLayout.actionBarHeight + 20)
+                    .padding(.bottom, (hasActions ? TerminalSelectionSheetLayout.actionBarHeight : 0) + 20)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -310,7 +321,7 @@ struct GhosttyPaneSelectionSheet: View {
                 removal.end()
                 onSelect(paneID)
             },
-            onClose: close,
+            onClose: closeAction,
             onRename: rename,
             onClearName: { pane in onRenamePane(pane.id, "") },
             onFind: onFindPane
@@ -318,9 +329,15 @@ struct GhosttyPaneSelectionSheet: View {
         .frame(height: topologySize.height, alignment: .top)
     }
 
+    /// Closing a pane; nil when the session can't.
+    private var closeAction: ((GhosttyPaneSelectionSheetRenderProjection.Pane) -> Void)? {
+        guard onRemovePane != nil else { return nil }
+        return { pane in close(pane) }
+    }
+
     private func close(_ pane: GhosttyPaneSelectionSheetRenderProjection.Pane) {
         Haptic.warning()
-        if let pane = removal.remove(pane.id, among: projection.panes) { onRemovePane(pane.id) }
+        if let pane = removal.remove(pane.id, among: projection.panes) { onRemovePane?(pane.id) }
     }
 
     private func rename(_ pane: GhosttyPaneSelectionSheetRenderProjection.Pane) {
@@ -336,7 +353,7 @@ struct GhosttyPaneSelectionSheet: View {
     private var closeQuestion: GhosttyCloseQuestion? {
         guard let pane = removal.asked, let confirmation = pane.closeConfirmation else { return askedCloseQuestion }
         return GhosttyCloseQuestion(confirmation: confirmation, confirmIdentifier: "terminal.pane.remove.confirm") { agreed in
-            if agreed { onRemovePane(pane.id) }
+            if agreed { onRemovePane?(pane.id) }
             removal.end()
         }
     }
@@ -353,7 +370,8 @@ private struct GhosttyWindowPreviewGrid: View {
     let terminalSeparator: Color
     let layout: PanePreviewLayout.Metrics
     let onSelect: (GhosttyWindowSelectionSheetRenderProjection.Window) -> Void
-    let onClose: (GhosttyWindowSelectionSheetRenderProjection.Window) -> Void
+    /// Nil when the session can't close a window, and left out.
+    let onClose: ((GhosttyWindowSelectionSheetRenderProjection.Window) -> Void)?
 
     var body: some View {
         LazyVGrid(
@@ -387,15 +405,19 @@ private struct GhosttyWindowPreviewGrid: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("terminal.window.tile.\(window.displayIndex)")
                 .contextMenu {
-                    Button(role: .destructive) {
-                        onClose(window)
-                    } label: {
-                        Label("Close", systemImage: "xmark")
+                    if let onClose {
+                        Button(role: .destructive) {
+                            onClose(window)
+                        } label: {
+                            Label("Close", systemImage: "xmark")
+                        }
+                        .accessibilityIdentifier("terminal.window.remove.\(window.displayIndex)")
                     }
-                    .accessibilityIdentifier("terminal.window.remove.\(window.displayIndex)")
                 }
                 .frame(width: layout.tilePointSize.width, height: layout.tilePointSize.height)
-                .accessibilityAction(named: Text("Close \(topLevelNoun.singular)")) { onClose(window) }
+                .accessibilityActions {
+                    if let onClose { Button("Close \(topLevelNoun.singular)") { onClose(window) } }
+                }
             }
 
         }
@@ -853,7 +875,8 @@ private struct GhosttyPaneTopologyDiagram: View {
     let selectedPaneID: UUID?
     let size: CGSize
     let onSelect: (UUID) -> Void
-    let onClose: (GhosttyPaneSelectionSheetRenderProjection.Pane) -> Void
+    /// Nil when the session can't close a pane, and left out.
+    let onClose: ((GhosttyPaneSelectionSheetRenderProjection.Pane) -> Void)?
     let onRename: (GhosttyPaneSelectionSheetRenderProjection.Pane) -> Void
     let onClearName: (GhosttyPaneSelectionSheetRenderProjection.Pane) -> Void
     var onFind: ((UUID) -> Void)? = nil
@@ -942,12 +965,14 @@ private struct GhosttyPaneTopologyDiagram: View {
                     .accessibilityIdentifier("terminal.pane.clear-name.\(pane.id.uuidString)")
                 }
             }
-            Button(role: .destructive) {
-                onClose(pane)
-            } label: {
-                Label("Close", systemImage: "xmark")
+            if let onClose {
+                Button(role: .destructive) {
+                    onClose(pane)
+                } label: {
+                    Label("Close", systemImage: "xmark")
+                }
+                .accessibilityIdentifier("terminal.pane.remove.\(pane.id.uuidString)")
             }
-            .accessibilityIdentifier("terminal.pane.remove.\(pane.id.uuidString)")
         }
         .accessibilityIdentifier("terminal.pane.tile.\(pane.id.uuidString)")
         .accessibilityLabel(accessibilityLabel(for: pane))
@@ -958,7 +983,7 @@ private struct GhosttyPaneTopologyDiagram: View {
                 Button("Rename Pane") { onRename(pane) }
                 if !field.name.isEmpty { Button("Clear Name") { onClearName(pane) } }
             }
-            Button("Close Pane") { onClose(pane) }
+            if let onClose { Button("Close Pane") { onClose(pane) } }
         }
         .frame(width: size.width, height: size.height)
         .background(

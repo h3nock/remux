@@ -612,10 +612,12 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                 let headerHeight = windowProjection?.grouping == nil
                     ? TerminalSelectionSheetLayout.contextHeight
                     : TerminalSelectionSheetLayout.groupPickerHeight
+                let hasActions = selectionSheetHasActions(sheet)
                 let maximumContentHeight = TerminalSelectionSheetLayout.maximumContentHeight(
                     availableHeight: screenProxy.size.height,
                     navigationBarHeight: navigationBarHeight,
-                    headerHeight: headerHeight
+                    headerHeight: headerHeight,
+                    hasActions: hasActions
                 )
                 let paneTopologySize = PaneTopologyLayout.size(
                     availableWidth: TerminalSelectionSheetLayout.contentWidth(
@@ -641,14 +643,16 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                     windowProjection: windowProjection,
                     windowLayout: windowLayout,
                     paneTopologySize: paneTopologySize,
-                    contentHeight: contentHeight
+                    contentHeight: contentHeight,
+                    hasActions: hasActions
                 )
                     .presentationDetents(
                         selectionSheetDetents(
                             fitted: .height(TerminalSelectionSheetLayout.sheetHeight(
                                 contentHeight: contentHeight,
                                 navigationBarHeight: navigationBarHeight,
-                                headerHeight: headerHeight
+                                headerHeight: headerHeight,
+                                hasActions: hasActions
                             )),
                             gridPresentation: gridPresentation
                         )
@@ -2359,6 +2363,16 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
         return { zoomed in setFocusedPaneZoomedFromSelectionSheet(zoomed) }
     }
 
+    private var closeTopLevelAction: ((UUID) -> Void)? {
+        guard model.canCloseTopLevel else { return nil }
+        return { id in closeTopLevelFromSelectionSheet(id) }
+    }
+
+    private func closePaneAction(topLevelID: UUID) -> ((UUID) -> Void)? {
+        guard model.canClosePane else { return nil }
+        return { id in closePaneFromSelectionSheet(id, topLevelID: topLevelID) }
+    }
+
     private func beginFind(_ surfaceID: UUID) {
         guard !composer.isSubmitting, model.beginFind(in: surfaceID) else { return }
         isReadingAfterFind = true
@@ -2470,13 +2484,20 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
         }
     }
 
+    /// Whether the sheet has its row of actions: the Panes sheet of a session that neither splits nor zooms has none.
+    private func selectionSheetHasActions(_ sheet: GhosttySurfaceSelectionSheet) -> Bool {
+        guard case .panes = sheet else { return true }
+        return model.canSplitPane || model.canZoomPane
+    }
+
     @ViewBuilder
     private func selectionSheetContent(
         _ sheet: GhosttySurfaceSelectionSheet,
         windowProjection: GhosttyWindowSelectionSheetRenderProjection?,
         windowLayout: PanePreviewLayout.Metrics,
         paneTopologySize: CGSize,
-        contentHeight: CGFloat
+        contentHeight: CGFloat,
+        hasActions: Bool
     ) -> some View {
         switch sheet {
         case .windows(let session):
@@ -2494,7 +2515,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                     askedCloseQuestion: askedCloseQuestion,
                     onCreateWindow: createTopLevelAction,
                     onSelect: selectTopLevelFromSelectionSheet,
-                    onRemoveWindow: closeTopLevelFromSelectionSheet,
+                    onRemoveWindow: closeTopLevelAction,
                     onRenameWindow: { id, name in model.renameTopLevel(id, to: name) },
                     onShowGroup: { shownWindowGroupID = $0 },
                     onCreateGroup: createTopLevelGroupFromSelectionSheet
@@ -2507,6 +2528,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                 topologySize: paneTopologySize,
                 commandFailureMessage: selectionSheetCommandFailureMessage,
                 askedCloseQuestion: askedCloseQuestion,
+                hasActions: hasActions,
                 onSplitPane: splitPaneAction(
                     topLevelID: topLevelID,
                     direction: GHOSTTY_SPLIT_DIRECTION_RIGHT,
@@ -2519,9 +2541,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                 ),
                 onSetZoomed: zoomPaneAction,
                 onSelect: selectPaneFromSelectionSheet,
-                onRemovePane: { id in
-                    closePaneFromSelectionSheet(id, topLevelID: topLevelID)
-                },
+                onRemovePane: closePaneAction(topLevelID: topLevelID),
                 onRenamePane: { id, name in model.renamePane(id, to: name) },
                 onFindPane: findPaneAction
             )
