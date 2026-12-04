@@ -175,13 +175,22 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         let adapter = harness.model.terminalScreenAdapter
         harness.model.prepareViewport(size: Self.screen, scale: 3)
         harness.model.setSelected(true)
-        _ = try await Self.call(harness.transport, "terminal.attach")
+        let attach = try await Self.call(harness.transport, "terminal.attach")
 
         let before = adapter.terminalInteractionProjection
         XCTAssertFalse(Self.navigation(adapter).isTabsEnabled)
         XCTAssertFalse(Self.navigation(adapter).isPanesEnabled)
         XCTAssertEqual([before.windowCount, before.paneCount], [0, 0])
         XCTAssertNil(adapter.windowSheetPresentationProjection())
+
+        // Its first chunk makes its renderer, which draws only in a window: on screen, not drawn yet.
+        let columns = try XCTUnwrap(attach.params["cols"] as? Int), rows = try XCTUnwrap(attach.params["rows"] as? Int)
+        let attached = #"{"automatic_input":true,"channel":4,"resize_notifications":false,"terminal":{"address":"t1","cols":\#(columns),"rows":\#(rows)}}"#
+        await harness.transport.serve(CoreTest.reply(attach.id, attached) + CoreTest.frame(4, "$ "))
+        try await Self.waitUntil("no renderer") { harness.model.surface != nil }
+        XCTAssertNotEqual(harness.model.presentation, .ready)
+        XCTAssertFalse(Self.navigation(adapter).isTabsEnabled, "the Tabs came before the first frame")
+        XCTAssertFalse(Self.navigation(adapter).isPanesEnabled, "the Panes came before the first frame")
     }
 
     // MARK: - Harness
