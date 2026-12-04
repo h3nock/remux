@@ -69,7 +69,7 @@ final class SessionSwitcherProjectionTests: XCTestCase {
             SessionLocator(core: HerdrCoreSessionID(core: "c0re", place: .space("s2"))),
             SessionLocator(core: HerdrCoreSessionID(core: "c0re", place: .space("s3"))),
         ])
-        XCTAssertEqual(projection.availableSessions.map(\.opens), [false, true, true, false, false])
+        XCTAssertEqual(projection.availableSessions.map(\.unavailableReason), [nil, nil, nil, nil, nil])
     }
 
     /// A Herdr session Herdr can't reach is listed with its reason, so the sheet shows it unavailable.

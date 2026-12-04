@@ -29,11 +29,6 @@ struct AvailableSessionSwitcherItem: Identifiable, Equatable {
     let isRunning: Bool
     /// Why Herdr can't reach the session, which then isn't offered.
     var unavailableReason: String? = nil
-
-    /// Whether it's offered: Remux opens its kind, and nothing says it can't be reached.
-    var opens: Bool {
-        id.locator.backend.opens && unavailableReason == nil
-    }
 }
 
 struct RecentSessionSwitcherItem: Identifiable, Equatable {
@@ -567,7 +562,7 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
             AvailableSessionSwitcherRow(session: session)
         }
         .buttonStyle(.plain)
-        .disabled(!session.opens)
+        .disabled(session.unavailableReason != nil)
         .sessionSwitcherListRow(accessibilityIdentifier: "terminal.sessions.available-session")
     }
 
@@ -630,7 +625,7 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
             RecentSessionSwitcherRow(session: session)
         }
         .buttonStyle(.plain)
-        .disabled(session.unavailableReason != nil || !session.backend.opens)
+        .disabled(session.unavailableReason != nil)
         .sessionSwitcherListRow(accessibilityIdentifier: "terminal.sessions.recent-session")
     }
 
@@ -934,9 +929,9 @@ private struct AvailableSessionSwitcherRow: View {
             ([session.name, session.id.locator.backend.displayName] + [detail, session.unavailableReason].compactMap { $0 })
                 .joined(separator: ", ")
         )
-        .accessibilityValue(session.opens ? "Available" : "")
-        .accessibilityHint(session.opens ? "Resume this session" : "")
-        .accessibilityAddTraits(session.opens ? .isButton : [])
+        .accessibilityValue(session.unavailableReason == nil ? "Available" : "")
+        .accessibilityHint(session.unavailableReason == nil ? "Resume this session" : "")
+        .accessibilityAddTraits(session.unavailableReason == nil ? .isButton : [])
     }
 }
 
@@ -1057,7 +1052,7 @@ private struct AvailableSessionsBrowserView: View {
                                 )
                             }
                             .buttonStyle(.plain)
-                            .disabled(!session.opens)
+                            .disabled(session.unavailableReason != nil)
                             .sessionSwitcherListRow(
                                 accessibilityIdentifier: "terminal.sessions.available-result"
                             )

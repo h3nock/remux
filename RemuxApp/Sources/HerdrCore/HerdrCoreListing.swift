@@ -7,8 +7,10 @@ import Foundation
 /// blocks. A live terminal the layout doesn't place goes where its labels say, as the desktop adopts it (app
 /// `window.rs` `reconcile`, `adopt`): into its tab, a new tab, or a new space. With no layout, or one that doesn't
 /// read, the labels alone group the terminals, where the desktop shows nothing until it reads one. A terminal with no
-/// space label, which the desktop doesn't show, and every terminal of a machine core added, whose layout is that
-/// machine's own, are listed under the computer.
+/// space label, which the desktop doesn't show, is listed under the computer.
+///
+/// Only what runs on this computer is listed. A machine core added is another computer, which a person saves in
+/// Remux by their own choice; its terminals, which core passes along in the same list, are left out.
 struct HerdrCoreListing: Equatable, Sendable {
     struct Space: Equatable, Sendable {
         let id: String
@@ -37,18 +39,17 @@ struct HerdrCoreListing: Equatable, Sendable {
 
     init(core: String, live state: HerdrCoreLive.State) {
         self.core = core
-        let live = state.terminals.live
-        let records = Dictionary(live.map { ($0.address, $0) }, uniquingKeysWith: { first, _ in first })
         // Addresses on a machine core added have its name before a slash (core `remote.rs`).
-        func isElsewhere(_ address: String) -> Bool { address.contains("/") }
-        func isLiveHere(_ address: String) -> Bool { records[address] != nil && !isElsewhere(address) }
+        let live = state.terminals.live.filter { !$0.address.contains("/") }
+        let records = Dictionary(live.map { ($0.address, $0) }, uniquingKeysWith: { first, _ in first })
+        func isLive(_ address: String) -> Bool { records[address] != nil }
 
         var spaces = (state.document?.spaces ?? []).map { space in
             Building(
                 id: space.id,
                 name: space.name,
                 folder: space.folder,
-                tabs: space.tabs.map { Tab(id: $0.id, terminals: ($0.root.terminals + $0.root.floatingTerminals).filter(isLiveHere)) },
+                tabs: space.tabs.map { Tab(id: $0.id, terminals: ($0.root.terminals + $0.root.floatingTerminals).filter(isLive)) },
                 // The desktop names an unnamed space after the first terminal of its trees (`space_name`).
                 first: space.tabs.lazy.flatMap(\.root.terminals).first
             )
@@ -56,7 +57,7 @@ struct HerdrCoreListing: Equatable, Sendable {
         let placed = Set((state.document?.spaces ?? []).flatMap(\.tabs).flatMap { $0.root.terminals + $0.root.floatingTerminals })
 
         // In the desktop's order of adoption: by address (`reconcile`, `orphans.sort()`).
-        for terminal in live.filter({ !isElsewhere($0.address) && !placed.contains($0.address) }).sorted(by: { $0.address < $1.address }) {
+        for terminal in live.filter({ !placed.contains($0.address) }).sorted(by: { $0.address < $1.address }) {
             guard let space = terminal.label("herdr.space") else { continue }
             let tab = terminal.label("herdr.tab")
             guard let index = spaces.firstIndex(where: { $0.id == space }) else {
@@ -82,8 +83,23 @@ struct HerdrCoreListing: Equatable, Sendable {
             return Space(id: space.id, name: space.name.isEmpty ? Self.folderName(folder) : space.name, tabs: space.tabs)
         }
         terminals = live
-            .filter { isElsewhere($0.address) || (!placed.contains($0.address) && $0.label("herdr.space") == nil) }
+            .filter { !placed.contains($0.address) && $0.label("herdr.space") == nil }
             .map { Terminal(address: $0.address, name: $0.shownName) }
+    }
+
+    /// The terminal a session shows: a terminal session's own while it is live; for a space, the one it showed last
+    /// while that is still in the space, else the first of the first tab that has a live one. Nil when there is none.
+    func terminal(at place: HerdrCoreSessionID.Place, lastShown: String?) -> String? {
+        switch place {
+        case .terminal(let address):
+            let isLive = terminals.contains { $0.address == address }
+                || spaces.contains { $0.tabs.contains { $0.terminals.contains(address) } }
+            return isLive ? address : nil
+        case .space(let id):
+            guard let space = spaces.first(where: { $0.id == id }) else { return nil }
+            if let lastShown, space.tabs.contains(where: { $0.terminals.contains(lastShown) }) { return lastShown }
+            return space.tabs.lazy.compactMap(\.terminals.first).first
+        }
     }
 
     /// A space while its terminals are placed.

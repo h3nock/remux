@@ -66,6 +66,34 @@ final class HerdrCoreListingTests: XCTestCase {
         ])
     }
 
+    /// A space shows the terminal it showed last while that is still in it, else the first of its first tab that has a
+    /// live one; a terminal session shows its own terminal while it lives; a gone space or terminal shows none.
+    func testTheTerminalASessionShows() throws {
+        let layout = #"""
+        {"spaces":[
+          {"id":"s1","name":"work","tabs":[
+            {"id":"a","root":{"id":"p0","type":"block","content":{"terminal":"t9"}}},
+            {"id":"b","root":{"id":"r","type":"row","children":[
+              {"id":"p1","type":"block","content":{"terminal":"t1"}},
+              {"id":"p2","type":"block","content":{"terminal":"t2"}}]}}]},
+          {"id":"s2","name":"other","tabs":[{"id":"c","root":{"id":"p3","type":"block","content":{"terminal":"t3"}}}]},
+          {"id":"s3","name":"empty","tabs":[]}]}
+        """#
+        let listing = try Self.listing(
+            [Self.record("t1"), Self.record("t2"), Self.record("t3"), Self.record("t7"), Self.record("t9", state: "finished")],
+            layout: layout
+        )
+        XCTAssertEqual(listing.terminal(at: .space("s1"), lastShown: nil), "t1", "the first tab's terminal has finished")
+        XCTAssertEqual(listing.terminal(at: .space("s1"), lastShown: "t2"), "t2")
+        XCTAssertEqual(listing.terminal(at: .space("s1"), lastShown: "t3"), "t1", "t3 is in another space")
+        XCTAssertEqual(listing.terminal(at: .space("s1"), lastShown: "t9"), "t1", "t9 has finished")
+        XCTAssertNil(listing.terminal(at: .space("s3"), lastShown: nil))
+        XCTAssertNil(listing.terminal(at: .space("gone"), lastShown: nil))
+        XCTAssertEqual(listing.terminal(at: .terminal("t7"), lastShown: nil), "t7")
+        XCTAssertEqual(listing.terminal(at: .terminal("t2"), lastShown: nil), "t2")
+        XCTAssertNil(listing.terminal(at: .terminal("t9"), lastShown: nil))
+    }
+
     /// With no layout, or one that doesn't read, the labels alone group the terminals, so none is hidden.
     func testWithoutALayoutTheLabelsGroupTheTerminals() throws {
         let terminals = [
@@ -84,19 +112,19 @@ final class HerdrCoreListingTests: XCTestCase {
         }
     }
 
-    /// A machine core added has its own layout, which Remux doesn't read: its terminals are listed under the
-    /// computer as they are, whatever they're labelled and wherever this core's layout names them.
-    func testAnotherMachinesTerminalsAreListedUnderTheComputer() throws {
+    /// Only what runs on the saved computer is listed. A machine core added is another computer, which a person
+    /// saves by their own choice: its terminals are left out, whatever they're labelled and wherever this core's
+    /// layout names them.
+    func testAnotherMachinesTerminalsAreLeftOut() throws {
         let layout = #"{"spaces":[{"id":"s1","name":"work","tabs":[{"id":"a","root":{"id":"p1","type":"block","content":{"terminal":"rohan/t1"}}}]}]}"#
         let listing = try Self.listing([
             Self.record("rohan/t1", labels: ["herdr.space": "s1"]),
             Self.record("rohan/t2", name: "deploy", labels: ["herdr.space": "s7"]),
+            Self.record("t3"),
         ], layout: layout)
         XCTAssertEqual(listing.spaces, [Listing.Space(id: "s1", name: "work", tabs: [Listing.Tab(id: "a", terminals: [])])])
-        XCTAssertEqual(listing.terminals, [
-            Listing.Terminal(address: "rohan/t1", name: "rohan/t1"),
-            Listing.Terminal(address: "rohan/t2", name: "deploy"),
-        ])
+        XCTAssertEqual(listing.terminals.map(\.address), ["t3"])
+        XCTAssertNil(listing.terminal(at: .terminal("rohan/t2"), lastShown: nil))
     }
 
     /// An unnamed space is called after its first terminal's folder, else its own, as the desktop calls it.

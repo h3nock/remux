@@ -35,12 +35,40 @@ final class HerdrCoreLinks {
 
     /// Uses the server's link until the calling task is cancelled.
     func hold(_ serverID: SavedServer.ID) async {
-        let entry = take(serverID)
-        if isActive { entry.link.open() }
+        _ = use(serverID)
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(3600))
         }
+        release(serverID)
+    }
+
+    /// Uses the server's link from now until `release(_:)`, as an open session does, and returns it. The use is taken
+    /// before this returns, so a screen that lets the link go as the session opens doesn't close it in between.
+    func use(_ serverID: SavedServer.ID) -> HerdrCoreLink {
+        let entry = take(serverID)
+        if isActive { entry.link.open() }
+        return entry.link
+    }
+
+    /// Ends a use `use(_:)` took.
+    func release(_ serverID: SavedServer.ID) {
         give(serverID)
+    }
+
+    /// The server's link now, while something uses it.
+    func link(_ serverID: SavedServer.ID) -> HerdrCoreLink? {
+        entries[serverID]?.link
+    }
+
+    /// Opens the server's link again after a failure, or a closed one that is used, as a tap on a session asks; a
+    /// link that is connecting or connected stays as it is. Nothing opens while the app isn't in front.
+    func retry(_ serverID: SavedServer.ID) {
+        guard isActive, let entry = entries[serverID], entry.uses > 0 else { return }
+        switch entry.link.state {
+        case .idle: entry.link.open()
+        case .failed: entry.link.retry()
+        case .connecting, .connected: break
+        }
     }
 
     /// Uses the server's link until it lists or fails, opening it or retrying it after a failure. Returns at once

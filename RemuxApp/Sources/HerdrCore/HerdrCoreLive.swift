@@ -3,9 +3,6 @@ import Foundation
 /// A core's terminals and its layout document, kept current over one connection as Herdr's desktop keeps its own (app
 /// `window.rs`, its events loop; `mirror_sync.rs`).
 enum HerdrCoreLive {
-    /// The trace flow that logs each document event a subscription hears.
-    static let documentsFlow = "herdrCore.documents"
-
     struct State: Equatable, Sendable {
         var terminals: HerdrCoreTerminals
         /// The layout document as last read; nil until a read succeeds. A read that fails later leaves it, as the
@@ -98,20 +95,14 @@ private actor Keeper {
 
     private func take(_ notification: HerdrCoreTerminalNotification) {
         if state.terminals.apply(notification) { continuation.yield(state) }
-        // A snapshot holds no documents, and a document's event carries no value, so either means reading it again,
-        // whichever document or machine it names (app `hc.rs` `EventLines::push`).
+        // A snapshot holds no documents, and a document's event carries no value, so `missed` and a change to the
+        // layout mean reading it again. The desktop reads again for any document on any machine, each of which it
+        // mirrors (app `hc.rs` `EventLines::push`); Remux holds this core's layout alone.
         switch notification {
         case .missed:
             readAgain.yield()
         case .event(let event):
-            guard case .document(let name, let machine) = event.change else { break }
-            // Each one costs a read of the layout; the trace counts the ones that aren't the layout's own.
-            GhosttyRuntimeTrace.flowEvent(HerdrCoreLive.documentsFlow, event: "document", fields: [
-                "name": name,
-                "machine": machine ?? "",
-                "layout": name == HerdrCoreLayoutDocument.name && machine == nil ? "1" : "0",
-            ])
-            readAgain.yield()
+            if case .document(HerdrCoreLayoutDocument.name, nil) = event.change { readAgain.yield() }
         }
     }
 

@@ -347,23 +347,75 @@ final class RemuxRootModelTests: XCTestCase {
         )
         let spaces = projection.availableSessions(on: pair.server.id)
         XCTAssertEqual(spaces.map(\.name), ["work", "work"])
-        XCTAssertEqual(spaces.map(\.opens), [false, false])
+        XCTAssertEqual(spaces.map(\.unavailableReason), [nil, nil])
     }
 
-    /// Opening a Herdr core session is refused with one plain error, before anything of it starts.
-    func testAHerdrCoreSessionIsntOpened() async throws {
+    /// Opening a Herdr core space puts its session on screen, on a Herdr core runtime that uses the server's link.
+    func testAHerdrCoreSpaceOpensOnTheServersLink() async throws {
         let pair = makePasswordBackedServer()
-        let harness = makeHarness(servers: [pair.server], identities: [pair.identity])
+        let transports = HerdrCoreTransports()
+        let layout = #"{"spaces":[{"id":"s1","name":"work","tabs":[]}]}"#
+        let harness = makeHarness(
+            servers: [pair.server],
+            identities: [pair.identity],
+            herdrCoreBridgeOpener: { _, _, _ in
+                let transport = try await Self.herdrCore(layout: layout)
+                await transports.append(transport)
+                return transport
+            }
+        )
         try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
         await harness.model.load()
-        let locator = SessionLocator(core: HerdrCoreSessionID(core: "c0re", place: .space("s1")))
+        await harness.model.refreshSessionsAndWait(for: pair.server.id)
+        let locator = try XCTUnwrap(harness.model.sessionDiscovery(for: pair.server.id).herdrCore.sessions.first)
+            .locator(on: .herdrCore)
         await harness.model.connectToDiscoveredSession(locator, on: pair.server.id)
-        XCTAssertEqual(harness.model.state, .library)
-        XCTAssertTrue(harness.model.activeSessions.isEmpty)
-        XCTAssertEqual(
-            SessionOpeningRefusal(backend: .herdrCore).localizedDescription,
-            "Remux can't open Herdr core sessions yet."
+
+        let session = try XCTUnwrap(harness.model.activeSessions.first)
+        XCTAssertEqual(harness.model.state, .terminal(session.id))
+        XCTAssertEqual(session.target.workspace.core, locator.core)
+        XCTAssertEqual(session.target.workspace.sessionName, "work", "the space's name as listed")
+        XCTAssertEqual(harness.model.library.workspace(id: session.id)?.sessionName, "work")
+        guard case .herdrCore = harness.model.terminalRuntime(for: session) else {
+            return XCTFail("a Herdr core session runs on a Herdr core runtime")
+        }
+        var opened = false
+        for _ in 0..<200 where !opened {
+            opened = await transports.count == 2
+            if !opened { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        XCTAssertTrue(opened, "the session opens the server's link again, once the refresh let it go")
+    }
+
+    /// A saved space core no longer lists opens to say it has ended, with nothing attached: its row can be tapped
+    /// before the server's list is in, and a space's id never comes back.
+    func testASavedSpaceThatIsGoneSaysItHasEnded() async throws {
+        let pair = makePasswordBackedServer()
+        let layout = #"{"spaces":[{"id":"s1","name":"work","tabs":[]}]}"#
+        let harness = makeHarness(
+            servers: [pair.server],
+            identities: [pair.identity],
+            herdrCoreBridgeOpener: { _, _, _ in try await Self.herdrCore(layout: layout) }
         )
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        await harness.model.load()
+        await harness.model.refreshSessionsAndWait(for: pair.server.id)
+        let core = try XCTUnwrap(harness.model.sessionDiscovery(for: pair.server.id).herdrCore.sessions.first?.core?.core)
+        await harness.model.connectToDiscoveredSession(
+            SessionLocator(core: HerdrCoreSessionID(core: core, place: .space("gone"))),
+            on: pair.server.id
+        )
+
+        let session = try XCTUnwrap(harness.model.activeSessions.first)
+        guard case .herdrCore(let screen) = harness.model.terminalRuntime(for: session) else {
+            return XCTFail("a Herdr core session runs on a Herdr core runtime")
+        }
+        for _ in 0..<200 where screen.failure == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(screen.failure?.kind, .sessionEnded)
+        guard case .failed = screen.runtimePhase else { return XCTFail("phase \(screen.runtimePhase)") }
+        XCTAssertFalse(screen.isAttached)
     }
 
     /// A server without herdr-core reads as not installed, as tmux and the Herdr TUI do: nothing of core's own on
@@ -2851,6 +2903,55 @@ final class RemuxRootModelTests: XCTestCase {
         let tmux = try XCTUnwrap(harness.model.connectionSetup?.draft)
         XCTAssertEqual(tmux.backend, .tmux)
         XCTAssertEqual(tmux.sessionName, "")
+    }
+
+    /// Remux makes no Herdr core space, so one opened last doesn't choose New Session's kind: the kind it makes that
+    /// was opened last does, else tmux. A saved space's form, which could never save, doesn't open.
+    func testAHerdrCoreSpaceNeitherStartsNewSessionOnItsKindNorOpensAnEditForm() async throws {
+        let passwordBackedServer = makePasswordBackedServer()
+        let server = passwordBackedServer.server
+        let other = SavedServer(displayName: "Other", host: "other.example.com", username: "demo", identityID: UUID())
+        let core = HerdrCoreSessionID(core: "c1", place: .space("s1"))
+        let space = SavedWorkspace(
+            serverID: server.id,
+            backend: .herdrCore,
+            sessionName: "work",
+            core: core,
+            lastOpenedAt: Date(timeIntervalSince1970: 300)
+        )
+        let harness = makeHarness(
+            servers: [server, other],
+            workspaces: [
+                SavedWorkspace(serverID: server.id, sessionName: "build", lastOpenedAt: Date(timeIntervalSince1970: 100)),
+                SavedWorkspace(
+                    serverID: server.id,
+                    backend: .herdr,
+                    sessionName: "agents",
+                    lastOpenedAt: Date(timeIntervalSince1970: 200)
+                ),
+                space,
+                SavedWorkspace(
+                    serverID: other.id,
+                    backend: .herdrCore,
+                    sessionName: "work",
+                    core: core,
+                    lastOpenedAt: Date(timeIntervalSince1970: 400)
+                ),
+            ],
+            identities: [passwordBackedServer.identity]
+        )
+        await harness.model.load()
+        await harness.model.showLibrary()
+
+        XCTAssertTrue(harness.model.beginNewWorkspace(for: server.id))
+        XCTAssertEqual(harness.model.connectionSetup?.draft.backend, .herdr)
+        harness.model.cancelSetup()
+        XCTAssertTrue(harness.model.beginNewWorkspace(for: other.id))
+        XCTAssertEqual(harness.model.connectionSetup?.draft.backend, .tmux)
+        harness.model.cancelSetup()
+
+        await harness.model.beginEditWorkspace(serverID: server.id, workspaceID: space.id)
+        XCTAssertNil(harness.model.connectionSetup)
     }
 
     func testBeginNewWorkspaceReportsFailureWhileAnotherSetupOwnsTheModel() async throws {
@@ -6820,6 +6921,8 @@ private actor HerdrCoreTransports {
     func append(_ transport: FakeBridgeTransport) {
         transports.append(transport)
     }
+
+    var count: Int { transports.count }
 
     /// Whether one was opened, and every one opened has closed.
     func allClosed() async -> Bool {

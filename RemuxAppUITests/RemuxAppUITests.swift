@@ -2669,6 +2669,243 @@ final class RemuxAppUITests: XCTestCase {
         }
     }
 
+    private struct LiveHerdrCorePaneConfiguration: Decodable {
+        struct Step: Decodable {
+            /// capture, server, open, show-all, switcher, disconnect, resume-latest, swipe-resume, keyboard, type, paste, rotate,
+            /// harness, expect, gone, tap, home, background, activate, wait, ready.
+            let action: String
+            let text: String?
+            /// The row's identifier for `open`; the server page's available rows by default.
+            let id: String?
+            /// Which of the rows matching `text`, for spaces of one name.
+            let index: Int?
+            let seconds: Double?
+        }
+
+        let host: String
+        let port: String
+        let username: String
+        let program: String
+        let missingPath: String
+        let expectedFingerprint: String
+        let captureDirectory: String
+        /// The harness's step requests (`<name>.request`) and answers (`<name>.done`).
+        let stepDirectory: String
+        let name: String
+        let steps: [Step]
+        /// More of the app's trace: its terminal input diagnostics.
+        let diagnostics: Bool?
+    }
+
+    /// A Herdr core space opened from the server page, driven by the case's steps: open a space, type, paste,
+    /// rotate, ask the harness to change something on the server, and frame each state. Skipped without
+    /// REMUX_LIVE_HERDR_CORE_PANE_UI_CONFIG.
+    func testLiveHerdrCorePaneWhenConfigured() throws {
+        guard let path = ProcessInfo.processInfo.environment["REMUX_LIVE_HERDR_CORE_PANE_UI_CONFIG"], !path.isEmpty else {
+            throw XCTSkip("Set REMUX_LIVE_HERDR_CORE_PANE_UI_CONFIG to run the live Herdr core pane test.")
+        }
+        let configuration = try JSONDecoder().decode(
+            LiveHerdrCorePaneConfiguration.self,
+            from: Data(contentsOf: URL(fileURLWithPath: path))
+        )
+        app.launchEnvironment["REMUX_DEBUG_SEED_CONNECTION"] = "1"
+        app.launchEnvironment["REMUX_DEBUG_SERVER_NAME"] = "Lab"
+        app.launchEnvironment["REMUX_DEBUG_SERVER_HOST"] = configuration.host
+        app.launchEnvironment["REMUX_DEBUG_SERVER_PORT"] = configuration.port
+        app.launchEnvironment["REMUX_DEBUG_SERVER_USERNAME"] = configuration.username
+        app.launchEnvironment["REMUX_DEBUG_CREDENTIALS_FILE"] = path
+        app.launchEnvironment["REMUX_DEBUG_TMUX_EXECUTABLE_PATH"] = configuration.missingPath
+        app.launchEnvironment["REMUX_DEBUG_HERDR_EXECUTABLE_PATH"] = configuration.missingPath
+        app.launchEnvironment["REMUX_DEBUG_HERDR_CORE_PROGRAM"] = configuration.program
+        app.launchEnvironment["REMUX_DEBUG_EPHEMERAL_STORAGE"] = "1"
+        app.launchEnvironment["REMUX_TRACE_FLOWS"] = "1"
+        app.launchEnvironment["REMUX_TRACE_LATENCY"] = "1"
+        if configuration.diagnostics == true {
+            app.launchEnvironment["REMUX_TRACE_GHOSTTY_DIAGNOSTICS"] = "1"
+        }
+        launchedLiveSSHApp = true
+        app.launch()
+        defer { XCUIDevice.shared.orientation = .portrait }
+
+        func mark(_ event: String) {
+            // On the simulator's host clock, which the app's trace uses too.
+            print("N3-MARK t=\(DispatchTime.now().uptimeNanoseconds) case=\(configuration.name) \(event)")
+        }
+        func capture(_ frame: String) {
+            let screenshot = XCUIScreen.main.screenshot()
+            let attachment = XCTAttachment(screenshot: screenshot)
+            attachment.name = "\(configuration.name)-\(frame)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            let url = URL(fileURLWithPath: configuration.captureDirectory)
+                .appendingPathComponent("\(configuration.name)-\(frame).png")
+            XCTAssertNoThrow(try screenshot.pngRepresentation.write(to: url))
+        }
+        func row(_ identifier: String, _ step: LiveHerdrCorePaneConfiguration.Step) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: identifier)
+                .matching(NSPredicate(format: "label CONTAINS %@", step.text ?? ""))
+                .element(boundBy: step.index ?? 0)
+        }
+        func text(_ value: String) -> XCUIElement {
+            app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", value)).firstMatch
+        }
+
+        let server = app.descendants(matching: .any).matching(identifier: "library.server.row").firstMatch
+        XCTAssertTrue(server.waitForExistence(timeout: 10))
+        var trusted = false
+        for (number, step) in configuration.steps.enumerated() {
+            mark("step=\(number) action=\(step.action) text=\(step.text ?? "")")
+            switch step.action {
+            case "capture":
+                capture(step.text ?? "\(number)")
+            case "server":
+                openFirstServerDetail()
+                if !trusted {
+                    let hostKey = app.buttons["library.server.host-key"]
+                    XCTAssertTrue(hostKey.waitForExistence(timeout: 30), "The server page didn't ask to verify the server.")
+                    hostKey.tap()
+                    let trust = app.alerts.firstMatch
+                    XCTAssertTrue(trust.waitForExistence(timeout: 5))
+                    guard trust.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", configuration.expectedFingerprint))
+                        .firstMatch.exists else {
+                        return XCTFail("Refusing to trust a host key other than the lab's.")
+                    }
+                    trust.buttons["Trust Server"].tap()
+                    trusted = true
+                }
+                XCTAssertTrue(
+                    app.descendants(matching: .any)["library.server.available.session"].firstMatch.waitForExistence(timeout: 40),
+                    "The server page didn't list the core's spaces."
+                )
+            case "open":
+                // The server page shows a few rows; the rest are under Show All.
+                var target = row(step.id ?? "library.server.available.session", step)
+                if !target.waitForExistence(timeout: 5), step.id == nil {
+                    let showAll = app.buttons["library.server.available.view-all"]
+                    XCTAssertTrue(showAll.waitForExistence(timeout: 5))
+                    showAll.tap()
+                    target = row("library.server.available.result", step)
+                }
+                XCTAssertTrue(target.waitForExistence(timeout: 20), "No row for \(step.text ?? "")")
+                mark("tap")
+                target.tap()
+            case "show-all":
+                let showAll = app.buttons["library.server.available.view-all"]
+                XCTAssertTrue(showAll.waitForExistence(timeout: 5))
+                showAll.tap()
+                let target = row("library.server.available.result", step)
+                XCTAssertTrue(target.waitForExistence(timeout: 10), "No Show All row for \(step.text ?? "")")
+                mark("tap")
+                target.tap()
+            case "switcher":
+                let buttons = app.buttons.matching(identifier: "terminal.sessions")
+                XCTAssertTrue(buttons.firstMatch.waitForExistence(timeout: 5))
+                buttons.firstMatch.tap()
+                XCTAssertTrue(app.descendants(matching: .any)["terminal.sessions.list"].waitForExistence(timeout: 5))
+            case "disconnect":
+                // In the switcher: the active row named `text` (the `index`th) is swiped and disconnected.
+                let active = row("terminal.sessions.active-session", step)
+                XCTAssertTrue(active.waitForExistence(timeout: 5), "No active row \(step.text ?? "")")
+                active.swipeLeft()
+                let disconnect = app.buttons["terminal.sessions.disconnect"]
+                XCTAssertTrue(disconnect.waitForExistence(timeout: 5))
+                disconnect.tap()
+            case "resume-latest":
+                server.press(forDuration: 1.0)
+                let resume = app.buttons["Resume Latest"]
+                XCTAssertTrue(resume.waitForExistence(timeout: 5))
+                mark("tap")
+                resume.tap()
+            case "swipe":
+                // A row under `id` named `text` (the `index`th) slides open on its actions, Delete among them.
+                let target = row(step.id ?? "library.session.resume", step)
+                XCTAssertTrue(target.waitForExistence(timeout: 10), "No row for \(step.text ?? "")")
+                target.swipeLeft()
+                XCTAssertTrue(app.buttons["Delete"].waitForExistence(timeout: 5), "The row didn't open on its actions.")
+            case "no-button":
+                XCTAssertFalse(app.buttons[step.text ?? ""].exists, "Shows a button \(step.text ?? "")")
+            case "swipe-resume":
+                server.swipeLeft()
+                let resume = app.buttons["Resume"]
+                XCTAssertTrue(resume.waitForExistence(timeout: 5))
+                mark("tap")
+                resume.tap()
+            case "ready":
+                let ready = app.staticTexts["terminal.status.ready"]
+                XCTAssertTrue(ready.waitForExistence(timeout: step.seconds ?? 30), "The terminal didn't become ready.")
+                mark("ready")
+            case "keyboard":
+                if !app.keyboards.firstMatch.exists {
+                    // Every open session's screen has one; the one on screen is the one that can be hit.
+                    let keyboards = app.buttons.matching(identifier: "terminal.keyboard")
+                    XCTAssertTrue(keyboards.firstMatch.waitForExistence(timeout: 10))
+                    guard let keyboard = uniqueHittableElement(in: keyboards, description: "terminal.keyboard") else {
+                        return XCTFail("No keyboard button on screen.")
+                    }
+                    keyboard.tap()
+                    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
+                }
+            case "type":
+                mark("type")
+                app.typeText(step.text ?? "")
+            case "paste":
+                UIPasteboard.general.string = step.text ?? ""
+                // In this rig a lone ⌘V sometimes never reached the terminal (no paste in the app's diagnostics).
+                // Hypothesis: the simulator's first hardware key only hides the software keyboard; a shift first
+                // made the paste arrive in the runs since, which is all that's known.
+                app.typeKey(XCUIKeyboardKey.shift, modifierFlags: [])
+                RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+                mark("paste")
+                app.typeKey("v", modifierFlags: .command)
+            case "rotate":
+                XCUIDevice.shared.orientation = step.text == "landscape" ? .landscapeLeft : .portrait
+            case "harness":
+                let name = step.text ?? "\(number)"
+                let directory = URL(fileURLWithPath: configuration.stepDirectory)
+                let done = directory.appendingPathComponent("\(name).done")
+                try? FileManager.default.removeItem(at: done)
+                try Data().write(to: directory.appendingPathComponent("\(name).request"))
+                let deadline = Date().addingTimeInterval(step.seconds ?? 30)
+                while !FileManager.default.fileExists(atPath: done.path), Date() < deadline {
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+                }
+                XCTAssertTrue(FileManager.default.fileExists(atPath: done.path), "The harness didn't take step \(name).")
+                let answer = (try? String(contentsOf: done, encoding: .utf8)) ?? ""
+                XCTAssertFalse(answer.hasPrefix("NOT FOUND") || answer.hasPrefix("ERROR"), "Step \(name): \(answer)")
+            case "expect":
+                XCTAssertTrue(text(step.text ?? "").waitForExistence(timeout: step.seconds ?? 20), "Never showed \(step.text ?? "")")
+                mark("shown")
+            case "gone":
+                XCTAssertTrue(text(step.text ?? "").waitForNonExistence(timeout: step.seconds ?? 20), "Still shows \(step.text ?? "")")
+            case "tap":
+                // By label: the repair panel's container identifier covers its buttons' own.
+                let button = app.buttons[step.text ?? ""].firstMatch
+                XCTAssertTrue(button.waitForExistence(timeout: step.seconds ?? 10), "No button \(step.text ?? "")")
+                mark("tap")
+                button.tap()
+            case "home":
+                let closeSwitcher = app.buttons["terminal.sessions.close"]
+                if closeSwitcher.exists {
+                    closeSwitcher.tap()
+                    XCTAssertTrue(closeSwitcher.waitForNonExistence(timeout: 5))
+                }
+                if !app.descendants(matching: .any)["library.list"].waitForExistence(timeout: 1) {
+                    openHomeFromTerminal()
+                }
+            case "background":
+                XCUIDevice.shared.press(.home)
+                RunLoop.current.run(until: Date().addingTimeInterval(step.seconds ?? 3))
+            case "activate":
+                mark("activate")
+                app.activate()
+            case "wait":
+                RunLoop.current.run(until: Date().addingTimeInterval(step.seconds ?? 1))
+            default:
+                XCTFail("Unknown step \(step.action)")
+            }
+        }
+    }
+
     /// A Herdr session opened from the library on a live server. On a phone the multi-pane tab opens zoomed
     /// on its focused pane, and Panes lists all of its panes; turned off there, the tab's panes are on
     /// screen, with the keyboard opening and closing over them, and the tab stays unzoomed over Home and

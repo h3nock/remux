@@ -97,11 +97,21 @@ enum TerminalRuntimeStopReason: Equatable, Sendable {
 enum TerminalRuntime {
     case tmux(TmuxScreenModel)
     case herdr(HerdrScreenModel)
+    case herdrCore(HerdrCoreScreenModel)
 
     var target: SessionTarget {
         switch self {
         case .tmux(let model): model.target
         case .herdr(let model): model.target
+        case .herdrCore(let model): model.target
+        }
+    }
+
+    /// Whether an ended session can be started again by its name: Remux makes no Herdr core space.
+    var canRestart: Bool {
+        switch self {
+        case .tmux, .herdr: true
+        case .herdrCore: false
         }
     }
 
@@ -110,6 +120,7 @@ enum TerminalRuntime {
         switch self {
         case .tmux(let model): model.isDisconnected
         case .herdr(let model): model.isDisconnected
+        case .herdrCore(let model): model.isDisconnected
         }
     }
 
@@ -130,6 +141,7 @@ enum TerminalRuntime {
             let currentDirectory = switch self {
             case .tmux(let model): model.paneCurrentDirectory(from: surfaceID)
             case .herdr(let model): model.paneCurrentDirectory(from: surfaceID)
+            case .herdrCore(let model): model.paneCurrentDirectory(from: surfaceID)
             }
             return { try relativePath.resolved(relativeTo: try await currentDirectory()) }
         }
@@ -139,6 +151,7 @@ enum TerminalRuntime {
         switch self {
         case .tmux(let model): model.handleAppLifecyclePhase(phase)
         case .herdr(let model): model.handleAppLifecyclePhase(phase)
+        case .herdrCore(let model): model.handleAppLifecyclePhase(phase)
         }
     }
 
@@ -146,6 +159,7 @@ enum TerminalRuntime {
         switch self {
         case .tmux(let model): try model.applyTerminalSettings(settings)
         case .herdr(let model): try model.applyTerminalSettings(settings)
+        case .herdrCore(let model): try model.applyTerminalSettings(settings)
         }
     }
 
@@ -156,6 +170,7 @@ enum TerminalRuntime {
         switch self {
         case .tmux(let model): model.setSelected(selected)
         case .herdr(let model): model.setSelected(selected)
+        case .herdrCore(let model): model.setSelected(selected)
         }
     }
 
@@ -163,6 +178,7 @@ enum TerminalRuntime {
         switch self {
         case .tmux(let model): await model.stop(reason)
         case .herdr(let model): await model.stop(reason)
+        case .herdrCore(let model): await model.stop(reason)
         }
     }
 }
@@ -339,7 +355,12 @@ struct ServerSessionDiscovery: Equatable {
     /// can't connect to (`connection_error`). Every row that offers a session, discovered or saved, reads
     /// it here, so none offers one that can't open.
     func unavailableReason(of locator: SessionLocator) -> String? {
-        self[locator.backend].sessions.first { $0.locator(on: locator.backend) == locator }?.unavailableReason
+        session(locator)?.unavailableReason
+    }
+
+    /// The session as the server's newest list has it.
+    func session(_ locator: SessionLocator) -> DiscoveredSession? {
+        self[locator.backend].sessions.first { $0.locator(on: locator.backend) == locator }
     }
 
     var isLoading: Bool {
@@ -583,9 +604,11 @@ final class RemuxRootModel: ObservableObject {
             return try await self.openHerdrCoreBridge(on: serverID)
         },
         onChange: { [weak self] serverID, link in
-            self?.showHerdrCore(of: serverID, from: link)
+            self?.herdrCoreLinkChanged(serverID, link)
         }
     )
+    /// The terminal each Herdr core session showed last, which it shows again when it next opens.
+    private var herdrCoreShownTerminals: [HerdrCoreSessionID: String] = [:]
     // Keep the user's order across library reloads, including reads started before a move.
     private var preferredServerOrder: [SavedServer.ID]?
     private var pendingServerOrder: [SavedServer.ID]?
@@ -746,10 +769,10 @@ final class RemuxRootModel: ObservableObject {
         return true
     }
 
-    /// A new session starts on the kind most recently opened on its server, else tmux.
+    /// A new session starts on the kind New Session makes that was most recently opened on its server, else tmux.
     private func lastUsedBackend(on serverID: SavedServer.ID) -> SessionBackend {
         library.workspaces
-            .filter { $0.serverID == serverID }
+            .filter { $0.serverID == serverID && SessionBackend.madeInRemux.contains($0.backend) }
             .max { $0.lastOpenedAt < $1.lastOpenedAt }?
             .backend ?? .tmux
     }
@@ -825,7 +848,8 @@ final class RemuxRootModel: ObservableObject {
         guard activeSetupAction == nil, currentSetupID == nil else { return }
         guard
             let server = library.server(id: serverID),
-            let workspace = library.workspace(id: workspaceID)
+            let workspace = library.workspace(id: workspaceID),
+            SessionBackend.madeInRemux.contains(workspace.backend)
         else {
             return
         }
@@ -1553,6 +1577,10 @@ final class RemuxRootModel: ObservableObject {
 
         var openedWorkspace = workspace
         openedWorkspace.lastOpenedAt = Date()
+        // A Herdr core space's name can change, and its rows show it as last listed.
+        if let listed = sessionDiscovery(for: server.id).session(workspace.locator) {
+            openedWorkspace.sessionName = listed.name
+        }
 
         // Activate before the bookkeeping so the screen builds while
         // lastOpenedAt is saved and the library reloads. The awaits stay
@@ -1711,10 +1739,17 @@ final class RemuxRootModel: ObservableObject {
             excludingWorkspaceID: id
         )
         // A Herdr model opens the new connection itself, and its panes keep the last frame meanwhile.
-        // One made before its server was edited is replaced, as a tmux one is, to take the new profile.
-        if case .herdr(let model)? = terminalRuntimes[TerminalRuntimeAttemptKey(session: currentSession)],
-           Self.opensTheSameHerdrBridge(model.target, currentSession.target),
-           model.reconnect() {
+        // One made before its server was edited is replaced, as a tmux one is, to take the new profile. A Herdr core
+        // model attaches again on its server's shared link, keeping its last picture meanwhile.
+        let reconnectedInPlace = switch terminalRuntimes[TerminalRuntimeAttemptKey(session: currentSession)] {
+        case .herdr(let model)?:
+            Self.opensTheSameHerdrBridge(model.target, currentSession.target) && model.reconnect()
+        case .herdrCore(let model)?:
+            model.reconnect()
+        case .tmux?, nil:
+            false
+        }
+        if reconnectedInPlace {
             var session = currentSession
             session.reconnectRuntime(source: source)
             RemuxActiveSessionCollection.replaceRuntime(with: session, in: &activeSessions)
@@ -1958,8 +1993,11 @@ final class RemuxRootModel: ObservableObject {
                 let backend = session.target.workspace.backend
                 var discovery = sessionDiscovery(for: serverID)
                 let previousPhase = discovery[backend].phase
-                discovery[backend] = discovery[backend]
-                    .confirmingExistingSession(named: session.target.workspace.sessionName)
+                // Herdr core's list follows its link, and names don't identify its sessions.
+                if backend != .herdrCore {
+                    discovery[backend] = discovery[backend]
+                        .confirmingExistingSession(named: session.target.workspace.sessionName)
+                }
                 sessionDiscoveries[serverID] = discovery
                 if previousPhase == .failed || discovery.hasIdleBackend {
                     refreshSessions(for: serverID)
@@ -2191,7 +2229,6 @@ final class RemuxRootModel: ObservableObject {
         sshAuth: ResolvedSSHAuth,
         opening: SessionOpening = .attach
     ) throws {
-        guard workspace.backend.opens else { throw SessionOpeningRefusal(backend: workspace.backend) }
         let flow = sessionOpenFlowID(workspace.id)
         GhosttyRuntimeTrace.flowEvent(
             flow,
@@ -2642,6 +2679,14 @@ final class RemuxRootModel: ObservableObject {
         return try await dependencies.openHerdrCoreBridge(for: target(server: server, workspace: workspace, sshAuth: sshAuth))
     }
 
+    /// The server's Herdr core link changed: its discovery shows it, and its open sessions attach or say why they can't.
+    private func herdrCoreLinkChanged(_ serverID: SavedServer.ID, _ link: HerdrCoreLink) {
+        showHerdrCore(of: serverID, from: link)
+        for case .herdrCore(let model) in terminalRuntimes.values where model.target.server.id == serverID {
+            model.linkChanged()
+        }
+    }
+
     /// Shows the server's Herdr core link in its discovery: loading while it connects, its spaces once it has
     /// listed them and whenever they change, and why it failed. A link that closes keeps what it listed, so a
     /// server whose core was listed once isn't listed again by every refresh that finds a backend unlisted.
@@ -2777,7 +2822,24 @@ final class RemuxRootModel: ObservableObject {
             }
             runtime = .herdr(model)
         case .herdrCore:
-            preconditionFailure("activate refuses Herdr core sessions, and nothing else makes a runtime")
+            guard let core = session.target.workspace.core else {
+                preconditionFailure("a Herdr core session has its ids")
+            }
+            let previousModel: HerdrCoreScreenModel? = if case .herdrCore(let model)? = previous { model } else { nil }
+            let model = HerdrCoreScreenModel(
+                target: session.target,
+                sessionInstanceID: session.instanceID,
+                session: core,
+                links: herdrCoreLinks,
+                remembered: herdrCoreShownTerminals[core],
+                onShown: { [weak self] address in self?.herdrCoreShownTerminals[core] = address },
+                onRuntimeStateChange: onRuntimeStateChange
+            )
+            // As a Herdr replacement does: its screen reports a size only when the size changes.
+            if let viewport = previousModel?.lastViewport {
+                model.prepareViewport(size: viewport.size, scale: viewport.scale)
+            }
+            runtime = .herdrCore(model)
         }
         terminalRuntimes[key] = runtime
         runtime.setSelected(state == .terminal(session.id))
@@ -2853,9 +2915,13 @@ final class RemuxRootModel: ObservableObject {
               selectedID == update.workspaceID else {
             return nil
         }
-        // A Herdr session reconnects by itself, on Herdr's schedule.
+        // A Herdr session reconnects by itself, on Herdr's schedule; a Herdr core session reconnects when the person
+        // taps Reconnect, and with its server's link when the app comes back.
         let key = TerminalRuntimeAttemptKey(workspaceID: update.workspaceID, instanceID: update.instanceID)
-        if case .herdr? = terminalRuntimes[key] { return nil }
+        switch terminalRuntimes[key] {
+        case .herdr?, .herdrCore?: return nil
+        case .tmux?, nil: break
+        }
         guard let reason = update.state.disconnectedReason,
               reason.allowsAutomaticReconnect else {
             return nil
