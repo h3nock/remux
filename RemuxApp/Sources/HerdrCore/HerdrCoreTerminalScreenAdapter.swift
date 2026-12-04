@@ -370,7 +370,7 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
     }
 
     /// The next tab over from the one the screen goes to, so quick swipes go on from where the last one went, as in
-    /// a Herdr TUI session; it attaches once the swiping stops.
+    /// a Herdr TUI session.
     func focusAdjacentTopLevel(_ direction: GhosttyRuntimeSelectionDirection) -> GhosttyTerminalActionOutcome {
         guard let model, let wanted = model.view.shown, let index = model.view.index(of: wanted) else {
             return .missingTarget(.adjacentTopLevel)

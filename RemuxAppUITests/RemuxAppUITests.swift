@@ -2741,6 +2741,10 @@ final class RemuxAppUITests: XCTestCase {
             let url = URL(fileURLWithPath: configuration.captureDirectory)
                 .appendingPathComponent("\(configuration.name)-\(frame).png")
             XCTAssertNoThrow(try screenshot.pngRepresentation.write(to: url))
+            // The screen's elements with their words, for the catalog's index.
+            XCTAssertNoThrow(try app.debugDescription.write(
+                to: url.deletingPathExtension().appendingPathExtension("txt"), atomically: true, encoding: .utf8
+            ))
         }
         func row(_ identifier: String, _ step: LiveHerdrCorePaneConfiguration.Step) -> XCUIElement {
             app.descendants(matching: .any).matching(identifier: identifier)
@@ -2912,10 +2916,11 @@ final class RemuxAppUITests: XCTestCase {
                 let sheet = step.action == "tabs" ? "terminal.windows.sheet" : "terminal.panes.sheet"
                 XCTAssertTrue(app.descendants(matching: .any)[sheet].waitForExistence(timeout: 5), "No \(sheet)")
             case "pick-tab", "pick-pane":
-                // A tab's row or a terminal's tile whose label holds `text` (the `index`th).
+                // A tab's row or a terminal's tile whose label or description holds `text` (the `index`th).
                 let prefix = step.action == "pick-tab" ? "terminal.window.tile." : "terminal.pane.tile."
                 let target = app.buttons.matching(NSPredicate(
-                    format: "identifier BEGINSWITH %@ AND label CONTAINS %@", prefix, step.text ?? ""
+                    format: "identifier BEGINSWITH %@ AND (label CONTAINS %@ OR value CONTAINS %@)",
+                    prefix, step.text ?? "", step.text ?? ""
                 )).element(boundBy: step.index ?? 0)
                 XCTAssertTrue(target.waitForExistence(timeout: 10), "No \(prefix) for \(step.text ?? "")")
                 mark("tap")

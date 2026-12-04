@@ -48,7 +48,7 @@ final class HerdrCorePaneSurface: TerminalPaneInputSink {
 /// else the first, or the session's own terminal when it is one in no space; then the one picked from the Tabs sheet,
 /// the pane map or a swipe; and when the shown one goes, its neighbour. Going to another terminal leaves the one before
 /// at once, closing its stream as the desktop closes a pane that goes, and its picture stays until the next terminal
-/// has drawn. A swipe attaches only where the swiping stops.
+/// has drawn.
 ///
 /// A program that exits or is killed on screen moves the screen to its neighbour, as the desktop removes its pane; a
 /// session with no terminal left says why. A stream that ended otherwise waits for core's listing, as the desktop's
@@ -85,9 +85,6 @@ final class HerdrCoreScreenModel {
         case sheet, map, swipe
     }
 
-    /// How long a swipe's terminal waits for another swipe before it is attached, so a terminal swiped past is never
-    /// attached. The screen has no swipe animation to time it by.
-    static let swipeSettle = Duration.milliseconds(300)
     /// A switch that takes longer than this says where it goes, as a Herdr TUI session's does.
     static let switchingCueDelay = Duration.milliseconds(500)
 
@@ -104,8 +101,6 @@ final class HerdrCoreScreenModel {
     private var ended: Set<String> = []
     /// Why the last attach ended with its terminal, for the session's screen once none is left.
     private var lastEnd: TerminalDisconnectReason?
-    /// A swipe's wait for the next (`swipeSettle`).
-    private var settling: Task<Void, Never>?
     private var switchingCueTimer: Task<Void, Never>?
     private var isSwitchingCueDue = false
     private var runtime: GhosttyKitRuntime?
@@ -224,8 +219,8 @@ final class HerdrCoreScreenModel {
         }
     }
 
-    /// Attaches the terminal the screen wants, after leaving any other: on a new connection, once a swipe settles, or
-    /// when a kept terminal it waits on has its new program. A session with no terminal left has ended.
+    /// Attaches the terminal the screen wants, after leaving any other: on a new connection, when another is picked,
+    /// or when a kept terminal it waits on has its new program. A session with no terminal left has ended.
     private func reconcileAttach(on connected: HerdrCoreLink.Connected) {
         guard failure == nil, runtime != nil, let listed = link?.listed else { return }
         guard let wanted = view.shown else {
@@ -235,7 +230,7 @@ final class HerdrCoreScreenModel {
         }
         if let attempt, attempt.address != wanted { leave(attempt) }
         // The screen's size comes with its first layout, which attaches then.
-        guard settling == nil, let measurement else { return }
+        guard let measurement else { return }
         if let attempt {
             // As the desktop reattaches a pane whose terminal has a program again (app `window.rs` `tend_terminals`).
             let record = listed.live.terminals[wanted]
@@ -342,22 +337,12 @@ final class HerdrCoreScreenModel {
 
     // MARK: - Moving around
 
-    /// Goes to a terminal of the session: at once from the Tabs sheet or the pane map, and from a swipe once no other
-    /// swipe follows within `swipeSettle`. Each swipe goes on from where the one before went.
+    /// Goes to a terminal of the session at once, as a tmux or Herdr TUI session does for each swipe. A terminal passed
+    /// on the way is left as soon as the next one is picked, like any other the screen no longer wants.
     func show(_ address: String, by pick: Pick) {
         guard !stopped, view.index(of: address) != nil else { return }
         view.show(address)
         GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "pick", fields: ["terminal": address, "by": pick.rawValue])
-        settling?.cancel()
-        settling = nil
-        if pick == .swipe {
-            settling = Task { [weak self] in
-                try? await Task.sleep(for: Self.swipeSettle)
-                guard !Task.isCancelled, let self, !self.stopped else { return }
-                self.settling = nil
-                self.reconcile()
-            }
-        }
         reconcile()
     }
 
@@ -516,7 +501,6 @@ final class HerdrCoreScreenModel {
     func stop(_ reason: TerminalRuntimeStopReason = .sessionEnded) async {
         guard !stopped else { return }
         stopped = true
-        settling?.cancel()
         switchingCueTimer?.cancel()
         let attempt = attempt
         self.attempt = nil
