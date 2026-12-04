@@ -157,6 +157,15 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertNil(harness.model.surface)
         XCTAssertTrue(Self.navigation(adapter).isTabsEnabled, "the Tabs went while the terminal was attached again")
         XCTAssertTrue(Self.navigation(adapter).isPanesEnabled, "the Panes went while the terminal was attached again")
+
+        // Its first chunk makes its renderer, which draws only in a window: on screen, not drawn yet.
+        let columns = try XCTUnwrap(again.params["cols"] as? Int), rows = try XCTUnwrap(again.params["rows"] as? Int)
+        let attached = #"{"automatic_input":true,"channel":7,"resize_notifications":false,"terminal":{"address":"t1","cols":\#(columns),"rows":\#(rows)}}"#
+        await harness.transport.serve(CoreTest.reply(again.id, attached) + CoreTest.frame(7, "$ "))
+        try await Self.waitUntil("no renderer") { harness.model.surface != nil }
+        XCTAssertNotEqual(harness.model.presentation, .ready)
+        XCTAssertTrue(Self.navigation(adapter).isTabsEnabled, "the Tabs went before the terminal drew")
+        XCTAssertTrue(Self.navigation(adapter).isPanesEnabled, "the Panes went before the terminal drew")
     }
 
     /// An ordinary first open, of a terminal with a program, has no Tabs or Panes, and no counts for them, until its

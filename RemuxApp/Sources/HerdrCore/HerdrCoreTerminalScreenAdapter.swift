@@ -72,8 +72,8 @@ final class HerdrCoreTerminalScreenAdapter: ObservableObject {
         model?.runtimePhase ?? .failed(message: "terminal session unavailable", reason: nil)
     }
 
-    /// The terminal the screen shows: the one that has drawn, else the kept one it opened on while that one waits for
-    /// its next program (`HerdrCoreScreenModel.awaitedTerminal`); nil until either.
+    /// The terminal the screen shows: the one with a renderer on screen, else the kept one it opened on while that one
+    /// waits for its next program (`HerdrCoreScreenModel.awaitedTerminal`); nil until either.
     private var shownAddress: String? {
         model.flatMap { $0.surface?.address ?? $0.awaitedTerminal }
     }

@@ -8,7 +8,7 @@ final class HerdrCorePaneSurface: TerminalPaneInputSink {
     let address: String
     let terminal: HerdrRetainedTerminal
     let renderer: TerminalPaneRenderer
-    /// Its first frame is in, for the trace.
+    /// Its first frame is in.
     var hasShownFrame = false
     /// Logs each frame the renderer publishes, while latency is traced.
     private var frameTrace: NSKeyValueObservation?
@@ -339,7 +339,7 @@ final class HerdrCoreScreenModel {
     /// program, which core attaches only once it has one; until that one draws, the screen shows the session's tabs
     /// and panes as it does while a terminal that has drawn waits, so a person can go elsewhere meanwhile.
     var awaitedTerminal: String? {
-        guard isConnected, failure == nil, surface == nil, let wanted = view.shown else { return nil }
+        guard isConnected, failure == nil, surface?.hasShownFrame != true, let wanted = view.shown else { return nil }
         let resuming = attempt.map { $0.address == wanted && $0.resumes } ?? false
         return isBetweenPrograms(wanted) || resuming ? wanted : nil
     }
