@@ -205,19 +205,23 @@ final class GhosttyTerminalDisconnectReasonClassifierTests: XCTestCase {
         }
     }
 
-    /// However the connection failed, the panel says the server can't be reached, with the system's own words
-    /// underneath: a broadcast address the kernel refuses is not a password problem.
-    func testAConnectionThatFailedIsUnreachableWithTheSystemsReason() {
-        let cases: [(RemuxSSHConnectError, String)] = [
-            (.unreachable(underlying: IOError(errnoCode: EACCES, reason: "connect")), "Permission denied"),
-            (.unreachable(underlying: IOError(errnoCode: ECONNREFUSED, reason: "connect")), "Connection refused"),
-            (.unreachable(underlying: ChannelError.connectTimeout(.seconds(10))), "The connection timed out."),
-            (.noSSHResponse, "The server accepted the connection but didn't finish signing in in time."),
+    /// However the connection failed, it's a server that couldn't be reached, which decides what happens next; the
+    /// cause names it when the system's error says which. The system's words stay in the message, for diagnostics,
+    /// and never reach the detail line, which is for what the server printed.
+    func testAConnectionThatFailedIsUnreachableWithItsCause() {
+        let cases: [(RemuxSSHConnectError, TerminalDisconnectReason.Cause?)] = [
+            (.unreachable(underlying: IOError(errnoCode: ECONNREFUSED, reason: "connect")), .connectionRefused),
+            (.unreachable(underlying: IOError(errnoCode: ETIMEDOUT, reason: "connect")), .noAnswer),
+            (.unreachable(underlying: IOError(errnoCode: EHOSTUNREACH, reason: "connect")), .noAnswer),
+            (.unreachable(underlying: ChannelError.connectTimeout(.seconds(10))), .noAnswer),
+            (.unreachable(underlying: IOError(errnoCode: EACCES, reason: "connect")), nil),
+            (.noSSHResponse, .notResponding),
         ]
-        for (error, detail) in cases {
+        for (error, cause) in cases {
             let reason = GhosttyTerminalDisconnectReasonClassifier.transportStartFailure(error)
             XCTAssertEqual(reason.kind, .serverUnreachable, "\(error)")
-            XCTAssertEqual(reason.detail, detail, "\(error)")
+            XCTAssertEqual(reason.cause, cause, "\(error)")
+            XCTAssertNil(reason.detail, "\(error)")
         }
     }
 

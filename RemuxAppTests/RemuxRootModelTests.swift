@@ -1988,7 +1988,7 @@ final class RemuxRootModelTests: XCTestCase {
     /// An imported key that can't be read fails before the server sees it, so Add Server says so, not that the
     /// server rejected it.
     func testNewServerWithAKeyThatCantBeReadSaysWhyNotThatTheServerRejectedIt() async throws {
-        let unreadable = SSHPrivateKeyUnreadableError(underlying: CocoaError(.coderReadCorrupt))
+        let unreadable = SSHPrivateKeyUnreadableError(underlying: CocoaError(.coderReadCorrupt), isEncrypted: true)
         let harness = makeHarness(sshAccessVerifier: { _, _, _ in throw unreadable })
         await harness.model.load()
         harness.model.beginNewServer()
@@ -2008,6 +2008,44 @@ final class RemuxRootModelTests: XCTestCase {
             harness.model.connectionSetup?.submissionIssue,
             .verificationFailed(unreadable.localizedDescription)
         )
+    }
+
+    /// Add Server says what the session's panel says about a failure whose cause Remux knows, with the server's name
+    /// from the form.
+    func testNewServerThatCantBeReachedSaysWhyAsThePanelDoes() async throws {
+        let errors: [any Error] = [
+            RemuxSSHConnectError.unreachable(underlying: IOError(errnoCode: ECONNREFUSED, reason: "connect")),
+            RemuxSSHConnectError.unreachable(underlying: IOError(errnoCode: ETIMEDOUT, reason: "connect")),
+            RemuxSSHConnectError.noSSHResponse,
+            SecureEnclaveSSHError.keyUnusable,
+        ]
+        for error in errors {
+            let harness = makeHarness(sshAccessVerifier: { _, _, _ in throw error })
+            await harness.model.load()
+            harness.model.beginNewServer()
+            harness.model.updateDraft { draft in
+                draft.displayName = "Example Server"
+                draft.host = "server.example.com"
+                draft.port = "22"
+                draft.username = "demo"
+                draft.authenticationKind = .password
+                draft.password = "secret"
+            }
+
+            let savedServerID = await harness.model.saveAndConnect()
+
+            let panel = GhosttyRepairPanelContent(
+                reason: GhosttyTerminalDisconnectReasonClassifier.transportStartFailure(error),
+                sessionName: "",
+                serverName: "Example Server"
+            )
+            XCTAssertNil(savedServerID, "\(error)")
+            XCTAssertEqual(
+                harness.model.connectionSetup?.submissionIssue,
+                .verificationFailed(panel.message),
+                "\(error)"
+            )
+        }
     }
 
     func testNewServerHostKeyTrustRetriesVerificationBeforePersistence() async throws {

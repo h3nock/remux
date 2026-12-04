@@ -142,27 +142,33 @@ struct GhosttySurfaceInteractionState: Equatable {
     static let empty = GhosttySurfaceInteractionState(
         scrollState: .empty,
         scrollRoute: .viewport,
-        mouseCaptured: false
+        mouseCaptured: false,
+        alternateScreen: false
     )
 
     let scrollState: GhosttySurfaceScrollState
     let scrollRoute: GhosttySurfaceScrollRoute
     let mouseCaptured: Bool
+    /// The terminal shows its alternate screen, as a full-screen program does.
+    let alternateScreen: Bool
 
     init(cValue: ghostty_terminal_surface_interaction_state_s) {
         scrollState = GhosttySurfaceScrollState(cValue: cValue.scrollbar)
         scrollRoute = GhosttySurfaceScrollRoute(cValue: cValue.route)
         mouseCaptured = cValue.mouse_captured
+        alternateScreen = cValue.alternate_screen
     }
 
     private init(
         scrollState: GhosttySurfaceScrollState,
         scrollRoute: GhosttySurfaceScrollRoute,
-        mouseCaptured: Bool
+        mouseCaptured: Bool,
+        alternateScreen: Bool
     ) {
         self.scrollState = scrollState
         self.scrollRoute = scrollRoute
         self.mouseCaptured = mouseCaptured
+        self.alternateScreen = alternateScreen
     }
 }
 

@@ -826,7 +826,8 @@ final class SSHTmuxControlTransportTests: XCTestCase {
             }
             let reason = GhosttyTerminalDisconnectReasonClassifier.transportStartFailure(error)
             XCTAssertEqual(reason.kind, .serverUnreachable)
-            XCTAssertEqual(reason.detail, "Connection refused")
+            XCTAssertEqual(reason.cause, .connectionRefused)
+            XCTAssertNil(reason.detail)
         }
     }
 
@@ -906,35 +907,37 @@ final class SSHTmuxControlTransportTests: XCTestCase {
                 XCTAssertEqual(error as? RemuxSSHConfigurationError, .invalidPort(port), "\(error)")
                 let reason = GhosttyTerminalDisconnectReasonClassifier.transportStartFailure(error)
                 XCTAssertEqual(reason.kind, .invalidSettings)
-                XCTAssertEqual(reason.detail, "Port must be between 1 and 65535.")
+                XCTAssertEqual(reason.cause, .invalidPort)
             }
         }
     }
 
-    /// A name that doesn't exist reads plainly; a resolver that couldn't answer keeps its own words, so the two read
-    /// differently.
-    func testALookupFailureSaysWhichKindItWas() {
+    /// Which cause a failed connection names, from every address Happy Eyeballs tried. A refusal on any address
+    /// means the server is there but not taking SSH on that port, so it names the failure even beside timeouts;
+    /// nothing but timeouts and missing routes means nothing answered; an unknown name, with no address to try, means
+    /// the name didn't resolve. Anything else, such as a resolver that couldn't answer, names no cause.
+    func testAFailedConnectionNamesItsCauseFromEveryAttempt() {
+        func cause(ofAttempts codes: [Int32]) -> TerminalDisconnectReason.Cause? {
+            RemuxSSHConnectError.cause(
+                attempts: codes.map { IOError(errnoCode: $0, reason: "connect") },
+                lookupErrorCode: nil,
+                host: "lab.example.test"
+            )
+        }
+        XCTAssertEqual(cause(ofAttempts: [ETIMEDOUT, ECONNREFUSED]), .connectionRefused)
+        XCTAssertEqual(cause(ofAttempts: [ECONNREFUSED, ENETUNREACH]), .connectionRefused)
+        XCTAssertEqual(cause(ofAttempts: [ETIMEDOUT, ENETUNREACH, EHOSTUNREACH, EHOSTDOWN]), .noAnswer)
+        XCTAssertNil(cause(ofAttempts: [ETIMEDOUT, EACCES]))
         XCTAssertEqual(
-            RemuxSSHConnectError.lookupReason(
-                errorCode: Int(EAI_NONAME),
-                resolverText: String(cString: gai_strerror(EAI_NONAME))
-            ),
-            "The server's address couldn't be found."
+            RemuxSSHConnectError.cause(attempts: [], lookupErrorCode: Int(EAI_NONAME), host: "lab.example.test"),
+            .nameNotFound(host: "lab.example.test")
         )
-        let unanswered = String(cString: gai_strerror(EAI_AGAIN))
-        XCTAssertEqual(
-            RemuxSSHConnectError.lookupReason(errorCode: Int(EAI_AGAIN), resolverText: unanswered),
-            unanswered.prefix(1).uppercased() + unanswered.dropFirst()
-        )
-        XCTAssertEqual(
-            RemuxSSHConnectError.lookupReason(errorCode: Int(EAI_AGAIN), resolverText: ""),
-            "The server's address couldn't be looked up."
-        )
+        XCTAssertNil(RemuxSSHConnectError.cause(attempts: [], lookupErrorCode: Int(EAI_AGAIN), host: "lab.example.test"))
     }
 
-    /// A lookup that fails carries the resolver's answer to the details line, through the formatter. NIO's lookup error
-    /// can't be made outside NIO, so this asks the system's resolver for a name that can't exist, and compares the
-    /// detail with the formatter's reading of whatever it answered.
+    /// A lookup that fails reaches the cause through the rule above. NIO's lookup error can't be made outside NIO, so
+    /// this asks the system's resolver for a name that can't exist, and compares the cause with the rule's reading of
+    /// whatever it answered.
     func testALookupFailureCarriesTheResolversAnswer() async {
         let refused = makeRefusedRootConfiguration()
         let configuration = RemuxSSHRootConfiguration(
@@ -961,12 +964,14 @@ final class SSHTmuxControlTransportTests: XCTestCase {
             let reason = GhosttyTerminalDisconnectReasonClassifier.transportStartFailure(error)
             XCTAssertEqual(reason.kind, .serverUnreachable)
             XCTAssertEqual(
-                reason.detail,
-                RemuxSSHConnectError.lookupReason(
-                    errorCode: unknownHost.errorCode,
-                    resolverText: unknownHost.errorDescription
+                reason.cause,
+                RemuxSSHConnectError.cause(
+                    attempts: connectionError.connectionErrors.map(\.error),
+                    lookupErrorCode: unknownHost.errorCode,
+                    host: "remux-test.invalid"
                 )
             )
+            XCTAssertNil(reason.detail)
         }
     }
 

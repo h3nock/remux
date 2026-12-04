@@ -72,10 +72,9 @@ final class GhosttyRepairPanelContentTests: XCTestCase {
         }
     }
 
-    /// Credentials the server turned down and a key made on this device that can't be used here are both fixed by
-    /// updating them, and neither is said to be the server's rejection.
+    /// Credentials the server turned down are fixed by updating them.
     func testFailedCredentialsOfferUpdatingThemWithoutBlamingTheServer() {
-        for error: any Error in [SSHClientError.allAuthenticationOptionsFailed, SecureEnclaveSSHError.keyUnusable] {
+        for error in [SSHClientError.allAuthenticationOptionsFailed, .unsupportedPasswordAuthentication] {
             let content = panel(GhosttyTerminalDisconnectReasonClassifier.transportStartFailure(error))
 
             XCTAssertEqual(content.title, "Authentication Failed", "\(error)")
@@ -85,21 +84,27 @@ final class GhosttyRepairPanelContentTests: XCTestCase {
         }
     }
 
-    /// The panel says what's wrong with a key that fails on this device under its own words: one that can't be read
-    /// with its passphrase, a device key that no longer works here, or one paused while the device is locked.
+    /// A key that fails on this device, or sign-in details that can't be read while the device is locked, show the
+    /// error's own sentence on the panel and nothing on the detail line: an imported key that can't be unlocked or
+    /// read, a device key that no longer works here or that the Secure Enclave didn't give back, a locked device.
     func testAKeyThatFailsHereSaysWhyOnThePanel() {
-        let cases: [(any Error, String, [GhosttyRepairPanelContent.Action.Kind])] = [
-            (SSHPrivateKeyUnreadableError(underlying: CocoaError(.coderReadCorrupt)), "Authentication Failed", [.updateCredentials]),
-            (SecureEnclaveSSHError.keyUnusable, "Authentication Failed", [.updateCredentials]),
-            (SecureEnclaveSSHError.unavailableWhileLocked, "Disconnected", [.reconnect]),
+        let corrupt = CocoaError(.coderReadCorrupt)
+        let cases: [(any Error, [GhosttyRepairPanelContent.Action.Kind])] = [
+            (SSHPrivateKeyUnreadableError(underlying: corrupt, isEncrypted: true), [.updateCredentials]),
+            (SSHPrivateKeyUnreadableError(underlying: corrupt, isEncrypted: false), [.updateCredentials]),
+            (SecureEnclaveSSHError.keyUnusable, [.updateCredentials]),
+            (SecureEnclaveSSHError.keyUnreadable, [.reconnect]),
+            (SecureEnclaveSSHError.unavailableWhileLocked, [.reconnect]),
         ]
-        for (error, title, actions) in cases {
+        for (error, actions) in cases {
             let content = panel(GhosttyTerminalDisconnectReasonClassifier.transportStartFailure(error))
 
-            XCTAssertEqual(content.title, title, "\(error)")
-            XCTAssertEqual(content.detail, error.localizedDescription, "\(error)")
+            XCTAssertEqual(content.message, error.localizedDescription, "\(error)")
+            XCTAssertNil(content.detail, "\(error)")
             XCTAssertEqual(content.actions.map(\.kind), actions, "\(error)")
         }
+        // An encrypted key has its own sentence: its passphrase is the likely cause.
+        XCTAssertNotEqual(cases[0].0.localizedDescription, cases[1].0.localizedDescription)
     }
 
     /// Tailscale's check ran out of time: retrying gets a new one, and the credentials aren't the problem.
@@ -114,39 +119,58 @@ final class GhosttyRepairPanelContentTests: XCTestCase {
         XCTAssertEqual(content.actions.first?.accessibilityIdentifier, "terminal.status.verificationExpired.retry")
     }
 
-    /// A connection the user cancelled says so, rather than that something went wrong, and offers to reconnect.
-    func testACancelledConnectionSaysSo() {
+    /// A connection the user cancelled offers to reconnect.
+    func testACancelledConnectionOffersReconnect() {
         let content = panel(GhosttyTerminalDisconnectReasonClassifier.transportStartFailure(CancellationError()))
 
-        XCTAssertEqual(content.title, "Connection Cancelled")
-        XCTAssertEqual(content.message, "Reconnect when you're ready.")
-        XCTAssertEqual(titles(content), ["Reconnect"])
+        XCTAssertEqual(content.actions.map(\.kind), [.reconnect])
     }
 
-    /// A saved setting that can't make a connection, such as a port out of range, is fixed in Edit Server, which the
-    /// panel offers first, with the setting's problem underneath; reconnecting would fail the same way.
+    /// A saved setting that can't make a connection, such as a port out of range, is fixed in Edit Server, the one
+    /// action the panel offers; reconnecting would fail the same way.
     func testAnInvalidSavedSettingOffersEditServer() {
         let content = panel(GhosttyTerminalDisconnectReasonClassifier.transportStartFailure(
             RemuxSSHConfigurationError.invalidPort(65536)
         ))
 
-        XCTAssertEqual(content.title, "Check Server Settings")
-        XCTAssertEqual(content.message, "A saved setting for Lab can't be used to connect.")
-        XCTAssertEqual(content.detail, "Port must be between 1 and 65535.")
+        XCTAssertNil(content.detail)
         XCTAssertEqual(content.actions.map(\.kind), [.editServer])
         XCTAssertEqual(content.actions.first?.isPrimary, true)
         XCTAssertEqual(content.actions.first?.accessibilityIdentifier, "terminal.status.settings.editServer")
     }
 
+    /// A server that couldn't be reached for a reason Remux doesn't know says what to check. One whose cause it knows
+    /// names the cause instead, with the same actions. The detail line stays empty either way: the system's own words
+    /// never show.
     func testAnUnreachableServerSaysWhatToCheck() {
         let content = panel(GhosttyTerminalDisconnectReasonClassifier.transportStartFailure(
-            RemuxSSHConnectError.unreachable(underlying: ChannelError.connectTimeout(.seconds(30)))
+            RemuxSSHConnectError.unreachable(underlying: IOError(errnoCode: EACCES, reason: "connect"))
         ))
 
         XCTAssertEqual(content.title, "Server Unreachable")
         XCTAssertEqual(content.message, "Check the address, port, network, or VPN.")
-        XCTAssertEqual(content.detail, "The connection timed out.")
+        XCTAssertNil(content.detail)
         XCTAssertEqual(titles(content), ["Retry", "Edit Server"])
+
+        let connectErrors: [RemuxSSHConnectError] = [
+            .unreachable(underlying: IOError(errnoCode: ECONNREFUSED, reason: "connect")),
+            .unreachable(underlying: ChannelError.connectTimeout(.seconds(30))),
+            .noSSHResponse,
+        ]
+        let knownCauses = connectErrors.map(GhosttyTerminalDisconnectReasonClassifier.transportStartFailure) + [
+            TerminalDisconnectReason(
+                kind: .serverUnreachable,
+                message: "lookup failed",
+                cause: .nameNotFound(host: "lab.example.test")
+            ),
+        ]
+        for reason in knownCauses {
+            let named = panel(reason)
+
+            XCTAssertEqual(named.message, reason.causeMessage(serverName: Self.server.displayName), "\(reason)")
+            XCTAssertNil(named.detail, "\(reason)")
+            XCTAssertEqual(named.actions.map(\.kind), [.retry, .editServer], "\(reason)")
+        }
     }
 
     func testAMissingBackendShowsItsOwnPanel() {

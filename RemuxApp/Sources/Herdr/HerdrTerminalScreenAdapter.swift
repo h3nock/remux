@@ -319,6 +319,10 @@ extension HerdrTerminalScreenAdapter: GhosttyTerminalScreenModeling {
         model?.prepareViewport(size: size, scale: scale)
     }
 
+    func updateKeyboardViewport(_ request: GhosttyKeyboardViewportRequest?) {
+        model?.updateKeyboardViewport(request)
+    }
+
     /// The session reads as ready once its connection is ready and its focused pane is presented, so the
     /// root sees it connect.
     var terminalScreenPresentationProjection: GhosttyTerminalScreenPresentationProjection {
