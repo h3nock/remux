@@ -176,7 +176,8 @@ final class HerdrCoreLiveSeenTests: XCTestCase {
         addTeardownBlock { await connection.close() }
         await transport.serve(try CoreTest.hello())
         _ = try await connection.open()
-        let live = try await HerdrCoreLive.follow(connection, looking: looking)
+        let live = try await HerdrCoreLive.follow(connection)
+        live.look(at: looking)
         let recorder = Recorder(live.states)
         addTeardownBlock { recorder.task.cancel() }
         await transport.serve(CoreTest.reply(1, #"{"channel":3,"seq":5,"terminals":[\#(records.joined(separator: ","))]}"#)

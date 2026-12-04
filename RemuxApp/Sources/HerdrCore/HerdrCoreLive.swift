@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// A core's terminals and its layout document, kept current over one connection as Herdr's desktop keeps its own (app
 /// `window.rs`, its events loop; `mirror_sync.rs`), and the layout's edits and the seen turns of what a person looks
@@ -36,22 +37,23 @@ enum HerdrCoreLive {
             await keeper.write(edit, in: layout)
         }
 
-        /// The terminals a person is looking at now, in place of those before; the latest call counts. Each agent
-        /// among them has its turn shared as seen.
+        /// The terminals a person is looking at now, in place of those before; the latest call counts, from the next
+        /// state on, the snapshot's included. Each agent among them has its turn shared as seen.
         func look(at terminals: Set<String>) {
-            keeper.lookAt.yield(terminals)
+            keeper.sight.withLock { $0 = terminals }
+            keeper.lookAt.yield()
         }
     }
 
     /// Subscribes to `connection`'s events and asks for the layout document before it returns, so on a connection not
-    /// yet open both go in the hello's write. `looking` is what a person looks at as the snapshot comes.
-    static func follow(_ connection: HerdrCoreConnection, looking: Set<String> = []) async throws -> Following {
+    /// yet open both go in the hello's write.
+    static func follow(_ connection: HerdrCoreConnection) async throws -> Following {
         let subscribing = try await connection.subscribe(snapshot: HerdrCoreTerminalSnapshot.self, event: HerdrCoreEvent.self)
         // The layout comes with the snapshot, a round trip sooner than from the read that follows the subscription's
         // answer, which the desktop makes alone.
         let early = try await HerdrCoreLayoutDocument.read(on: connection)
         let (states, continuation) = AsyncThrowingStream.makeStream(of: State.self, bufferingPolicy: .bufferingNewest(1))
-        let keeper = Keeper(connection: connection, continuation: continuation, looking: looking)
+        let keeper = Keeper(connection: connection, continuation: continuation)
         let task = Task {
             do {
                 let subscription = try await subscribing.value
@@ -113,23 +115,21 @@ private actor Keeper {
     private var isEnded = false
     private nonisolated let work: AsyncStream<Void>
     private nonisolated let wake: AsyncStream<Void>.Continuation
-    /// The terminals a person is looking at.
-    private var looking: Set<String>
+    /// The terminals a person is looking at, as last said: each share reads it, so the newest counts even before
+    /// the keeper takes the wake that came with it.
+    nonisolated let sight = Mutex<Set<String>>([])
+    /// Wakes the keeper to share for what a person looks at now; only the newest waits.
+    nonisolated let lookAt: AsyncStream<Void>.Continuation
+    private nonisolated let looks: AsyncStream<Void>
+    /// The terminals the last share went by.
+    private var looking: Set<String> = []
     /// The agents among them whose turn was shared as seen, and that turn, as the desktop keeps them (app `window.rs`
     /// `looked`): once per turn while one stays looked at.
     private var looked: [String: UInt64] = [:]
-    /// What a person looks at, as it changes; only the newest waits.
-    private nonisolated let looks: AsyncStream<Set<String>>
-    nonisolated let lookAt: AsyncStream<Set<String>>.Continuation
 
-    init(
-        connection: HerdrCoreConnection,
-        continuation: AsyncThrowingStream<HerdrCoreLive.State, Error>.Continuation,
-        looking: Set<String>
-    ) {
+    init(connection: HerdrCoreConnection, continuation: AsyncThrowingStream<HerdrCoreLive.State, Error>.Continuation) {
         self.connection = connection
         self.continuation = continuation
-        self.looking = looking
         (work, wake) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
         (looks, lookAt) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
     }
@@ -180,8 +180,8 @@ private actor Keeper {
             }
             group.addTask {
                 // Never finished while the keeper lives, so only a cancellation ends it.
-                for await terminals in self.looks {
-                    await self.look(at: terminals)
+                for await _ in self.looks {
+                    await self.lookChanged()
                 }
             }
             defer { group.cancelAll() }
@@ -251,11 +251,7 @@ private actor Keeper {
         if changed { yield() }
     }
 
-    private func look(at terminals: Set<String>) {
-        guard terminals != looking else { return }
-        looking = terminals
-        // Looked away from, a terminal is shared again when it is looked at again.
-        looked = looked.filter { terminals.contains($0.key) }
+    private func lookChanged() {
         if share() { yield() }
     }
 
@@ -266,6 +262,12 @@ private actor Keeper {
     @discardableResult
     private func share() -> Bool {
         guard let terminals = state?.terminals else { return false }
+        let sight = sight.withLock { $0 }
+        if sight != looking {
+            looking = sight
+            // Looked away from, a terminal is shared again when it is looked at again.
+            looked = looked.filter { sight.contains($0.key) }
+        }
         var changed = false
         for address in looking {
             guard let terminal = terminals[address], terminal.isLive, terminal.agentWord != nil,

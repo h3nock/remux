@@ -46,6 +46,29 @@ final class HerdrCoreLinkAgentsTests: XCTestCase {
         link.close()
     }
 
+    /// A person who looks away while the connection opens has looked at nothing by the snapshot: a turn nobody saw
+    /// stays unseen on every client.
+    func testLookingAwayWhileTheConnectionOpensSharesNothing() async throws {
+        let opener = FakeOpener()
+        let transport = await opener.bridge()
+        let link = HerdrCoreLink { try await opener.open() }
+        link.see(["t1"])
+        link.open()
+        // The hello's write went with the subscription: the connection is opening.
+        _ = try await transport.written(0)
+        link.see([])
+        await transport.serve(try CoreTest.hello() + Self.subscribed([
+            HerdrCoreAgentsTests.record("t1", word: "idle", turn: 5, seen: "3"),
+        ]))
+        try await Self.wait(link, "the agent") { $0.agents["t1"] != nil }
+        try await Task.sleep(for: .milliseconds(100))
+        let calls = try await Self.labelCalls(transport)
+        XCTAssertEqual(calls.map(\.params), [])
+        XCTAssertEqual(link.agents["t1"]?.status, .done)
+        XCTAssertEqual(link.agents["t1"]?.seenTurn, 3)
+        link.close()
+    }
+
     /// A pin goes to core as the desktop writes it, and shows once core sends the label back; a terminal that isn't
     /// live isn't pinned.
     func testAPinShowsOnceCoreSendsItBack() async throws {
@@ -145,17 +168,22 @@ final class HerdrCoreLinkAgentsTests: XCTestCase {
         let params: String
     }
 
+    /// Every `terminal.label` written, in order.
+    private static func labelCalls(_ transport: FakeBridgeTransport) async throws -> [Call] {
+        try await CoreTest.writtenFrames(transport).filter { $0.channel == 0 && $0.kind == .data }.compactMap {
+            let request = try HerdrCoreJSON(parsing: $0.payload)
+            guard case .string("terminal.label")? = request["method"], case .number(let id)? = request["id"],
+                  let params = request["params"]
+            else { return nil }
+            return Call(id: UInt64(id) ?? 0, params: String(decoding: params.bytes, as: UTF8.self))
+        }
+    }
+
     /// The `terminal.label` calls once there are `count`, waiting up to two seconds.
     private static func waitForLabelCalls(_ transport: FakeBridgeTransport, _ count: Int) async throws -> [Call] {
         var calls: [Call] = []
         for _ in 0..<200 {
-            calls = try await CoreTest.writtenFrames(transport).filter { $0.channel == 0 && $0.kind == .data }.compactMap {
-                let request = try HerdrCoreJSON(parsing: $0.payload)
-                guard case .string("terminal.label")? = request["method"], case .number(let id)? = request["id"],
-                      let params = request["params"]
-                else { return nil }
-                return Call(id: UInt64(id) ?? 0, params: String(decoding: params.bytes, as: UTF8.self))
-            }
+            calls = try await labelCalls(transport)
             if calls.count >= count { return calls }
             try await Task.sleep(for: .milliseconds(10))
         }

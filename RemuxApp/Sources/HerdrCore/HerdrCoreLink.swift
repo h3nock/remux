@@ -54,7 +54,8 @@ final class HerdrCoreLink {
     @ObservationIgnored private var liveCoreID: String?
     /// The connection `live` came from.
     @ObservationIgnored private var liveGeneration: UInt64?
-    /// Where the current connection's layout edits go, and that connection's generation.
+    /// Where the current connection's layout edits and what a person looks at go, from its subscription on, and that
+    /// connection's generation.
     @ObservationIgnored private var following: (generation: UInt64, live: HerdrCoreLive.Following)?
     /// The terminals a person is looking at, as `see(_:)` last said.
     @ObservationIgnored private var looking: Set<String> = []
@@ -161,12 +162,13 @@ final class HerdrCoreLink {
         let connection = HerdrCoreConnection(transport: transport)
         var failure: any Error = HerdrCoreConnectionError.closed
         do {
-            // The subscription and a read of the layout go in the hello's write.
-            let followed = try await HerdrCoreLive.follow(connection, looking: looking)
+            // The subscription and a read of the layout go in the hello's write, so what a person looks at, given
+            // here and followed from here on, is in place before the snapshot can come.
+            let followed = try await HerdrCoreLive.follow(connection)
+            followed.look(at: looking)
+            if isCurrent(attempt) { following = (attempt, followed) }
             let hello = try await connection.open()
             if isCurrent(attempt) {
-                following = (attempt, followed)
-                followed.look(at: looking)
                 connected(Connected(connection: connection, hello: hello, generation: attempt))
             }
             for try await state in followed.states where isCurrent(attempt) {
