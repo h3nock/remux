@@ -185,7 +185,7 @@ struct GhosttyWindowSelectionSheet: View {
         Haptic.tap()
         renameName = field.name
         renamePrompt = TerminalRenamePrompt(
-            title: "Rename \(topLevelNoun.singular)", placeholder: field.placeholder, allowsEmpty: false
+            title: "Rename \(topLevelNoun.singular)", placeholder: field.placeholder, allowsEmpty: field.allowsEmpty
         ) { name in onRenameWindow(window.id, name) }
     }
 

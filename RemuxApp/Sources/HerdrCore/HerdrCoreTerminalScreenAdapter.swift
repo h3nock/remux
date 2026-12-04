@@ -7,8 +7,8 @@ import GhosttyKit
 /// and the pane map every session uses, with the terminal on screen filling the terminal area, as a zoomed Herdr TUI
 /// tab draws one pane and maps the rest. The phone's terminal is a whole terminal as tmux's panes are, so typing,
 /// pastes, the mouse, the selection and links go to it, and it encodes them for the program as Herdr's desktop does.
-/// A pick in the sheet or the map, or a swipe, moves the screen there; creating, closing, renaming and zooming come
-/// later, and the sheets leave them out until then.
+/// A pick in the sheet or the map, or a swipe, moves the screen there, and a tab's row renames it; creating, closing,
+/// renaming a pane and zooming come later, and the sheets leave them out until then.
 @MainActor
 final class HerdrCoreTerminalScreenAdapter: ObservableObject {
     private weak var model: HerdrCoreScreenModel?
@@ -52,6 +52,16 @@ final class HerdrCoreTerminalScreenAdapter: ObservableObject {
         let id = UUID()
         topLevelIDs[key] = id
         return id
+    }
+
+    /// The session's tab shown as the top-level `id`.
+    private func tab(_ id: UUID) -> HerdrCoreSpaceView.Tab? {
+        model?.view.tabs.first { topLevelID(for: $0) == id }
+    }
+
+    /// Shows what kept a command from core, as the screen shows a failed command.
+    func presentFailure(_ message: String) {
+        notice.presentFailure(message)
     }
 
     /// The surface of the terminal on screen.
@@ -424,7 +434,8 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
     }
 
     func renameTopLevel(_ id: UUID, to name: String) -> Bool {
-        false
+        guard let tabID = tab(id)?.id else { return false }
+        return model?.renameTab(tabID, to: name) ?? false
     }
 
     func renamePane(_ id: UUID, to name: String) -> Bool {
@@ -480,14 +491,16 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
         )
     }
 
-    /// The session's tabs as rows, as a Herdr TUI session's: each says what it holds.
+    /// The session's tabs as rows, as a Herdr TUI session's: each says what it holds, and offers Rename while the
+    /// layout can be written and holds the tab.
     func windowSelectionSheetRenderProjection(group: UUID?) -> GhosttyWindowSelectionSheetRenderProjection {
         let projection = GhosttyTerminalPresentationProjector.windowSelectionSheetRenderProjection(snapshot: topologySnapshot)
-        let tabs = model?.view.tabs ?? []
         return GhosttyWindowSelectionSheetRenderProjection(
             windows: projection.windows.map { window in
                 var window = window
-                window.contents = tabs.first { topLevelID(for: $0) == window.id }.map(contents(of:))
+                let tab = tab(window.id)
+                window.contents = tab.map(contents(of:))
+                window.renameField = model?.renameField(ofTab: tab?.id)
                 return window
             },
             selectedWindowID: projection.selectedWindowID,

@@ -209,6 +209,10 @@ enum HerdrCoreRPC {
     /// The `ResultDecoder` of each call waiting for its reply, by id, in a `JSONDecoder`'s `userInfo`.
     static let resultDecoders = CodingUserInfoKey(rawValue: "HerdrCoreRPC.resultDecoders")!
 
+    /// The reply being decoded, as core wrote it (`[UInt8]`), in a `JSONDecoder`'s `userInfo`: for a result kept as
+    /// written (`HerdrCoreJSON`), which `Decodable` can't give.
+    static let reply = CodingUserInfoKey(rawValue: "HerdrCoreRPC.reply")!
+
     /// A reply, decoded in one pass with its call's result type, so a large result is read once.
     struct Reply: Decodable {
         enum Outcome {

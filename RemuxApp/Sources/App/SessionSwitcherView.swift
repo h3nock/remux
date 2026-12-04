@@ -201,6 +201,10 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
     let herdrWorkspaceCloseConfirmation: (String, SavedWorkspace.ID) -> HerdrCloseConfirmation?
     let onCloseHerdrWorkspace: (HerdrCloseConfirmation, SavedWorkspace.ID) -> Void
     let herdrScreen: (SavedWorkspace.ID) -> HerdrTerminalScreenAdapter?
+    /// What renaming a Herdr core session's space from its row starts with; nil when its row doesn't offer it.
+    let herdrCoreSpaceRenameField: (SavedWorkspace.ID) -> TerminalRenameField?
+    let onRenameHerdrCoreSpace: (String, SavedWorkspace.ID) -> Void
+    let herdrCoreScreen: (SavedWorkspace.ID) -> HerdrCoreTerminalScreenAdapter?
     /// An open Herdr session's agents, which its row follows as they change.
     let herdrAgents: (SavedWorkspace.ID) -> HerdrAgentPresentation?
 
@@ -257,10 +261,16 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
         .terminalRenameAlert($renamePrompt, name: $renameName)
         .ghosttyCloseConfirmationDialog(workspaceCloseQuestion)
         .overlay(alignment: .bottom) {
-            if let current = projection.activeSessions.first(where: \.isSelected), let screen = herdrScreen(current.id) {
-                HerdrCommandFailureReader(screen: screen)
-                    .padding(.horizontal, 24)
-                    .padding(.bottom, TerminalSelectionSheetLayout.actionBarHeight + 20)
+            if let current = projection.activeSessions.first(where: \.isSelected) {
+                Group {
+                    if let screen = herdrScreen(current.id) {
+                        CommandFailureReader(screen: screen)
+                    } else if let screen = herdrCoreScreen(current.id) {
+                        CommandFailureReader(screen: screen)
+                    }
+                }
+                .padding(.horizontal, 24)
+                .padding(.bottom, TerminalSelectionSheetLayout.actionBarHeight + 20)
             }
         }
         .presentationDetents([.medium, .large])
@@ -447,6 +457,9 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
         }
         .buttonStyle(.plain)
         .sessionSwitcherListRow(accessibilityIdentifier: "terminal.sessions.active-session")
+        .contextMenu {
+            renameSpaceAction(session)
+        }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             // Red, but not a destructive action: the session keeps running on its server, and a destructive
             // action has the list take the swiped row out by itself, one row, while a Herdr session leaves
@@ -459,9 +472,29 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
             }
             .tint(.red)
             .accessibilityIdentifier("terminal.sessions.disconnect")
+
+            renameSpaceAction(session)
         }
         .accessibilityAction(named: Text("Disconnect from Remux")) {
             onDisconnectSession(session.id)
+        }
+    }
+
+    /// A Herdr core session is one of its core's spaces, which its row renames as a Herdr session's row renames a
+    /// workspace.
+    @ViewBuilder
+    private func renameSpaceAction(_ session: ActiveSessionSwitcherItem) -> some View {
+        if session.runtimeState == .connected, let field = herdrCoreSpaceRenameField(session.id) {
+            Button {
+                Haptic.tap()
+                renameName = field.name
+                renamePrompt = TerminalRenamePrompt(
+                    title: "Rename Session", placeholder: field.placeholder, allowsEmpty: field.allowsEmpty
+                ) { name in onRenameHerdrCoreSpace(name, session.id) }
+            } label: {
+                Label("Rename", systemImage: "pencil")
+            }
+            .accessibilityIdentifier("terminal.sessions.rename")
         }
     }
 
@@ -726,9 +759,9 @@ private struct HerdrOutlineReader<Content: View>: View {
     }
 }
 
-/// Workspace commands leave Sessions open, so it observes the same notice as the terminal and its pickers.
-private struct HerdrCommandFailureReader: View {
-    @ObservedObject var screen: HerdrTerminalScreenAdapter
+/// Workspace and space commands leave Sessions open, so it observes the same notice as the terminal and its pickers.
+private struct CommandFailureReader<Screen: GhosttyTerminalScreenModeling & ObservableObject>: View {
+    @ObservedObject var screen: Screen
 
     var body: some View {
         if case .commandFailure(let message) = screen.terminalScreenPresentationProjection.statusOverlay {

@@ -16,6 +16,8 @@ struct HerdrCoreListing: Equatable, Sendable {
         let id: String
         /// As the desktop calls it (`model.rs` `space_name`).
         let name: String
+        /// What the desktop calls it without a name of its own: its first terminal's folder.
+        let automaticName: String
         let tabs: [Tab]
     }
 
@@ -83,8 +85,8 @@ struct HerdrCoreListing: Equatable, Sendable {
             if spaces[index].first == nil { spaces[index].first = terminal.address }
         }
         self.spaces = spaces.map { space in
-            let folder = space.first.flatMap { records[$0]?.folder } ?? space.folder
-            return Space(id: space.id, name: space.name.isEmpty ? Self.folderName(folder) : space.name, tabs: space.tabs)
+            let automatic = Self.folderName(space.first.flatMap { records[$0]?.folder } ?? space.folder)
+            return Space(id: space.id, name: space.name.isEmpty ? automatic : space.name, automaticName: automatic, tabs: space.tabs)
         }
         terminals = live
             .filter { !placed.contains($0.address) && $0.label("herdr.space") == nil }

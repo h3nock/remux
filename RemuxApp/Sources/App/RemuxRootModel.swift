@@ -1873,6 +1873,29 @@ final class RemuxRootModel: ObservableObject {
         herdrModelOnScreen(workspaceID)?.terminalScreenAdapter
     }
 
+    /// What renaming a Herdr core session's space from its row starts with; only the session on screen offers it, as
+    /// a Herdr session offers its workspaces', so what comes of it shows in the sheet.
+    func herdrCoreSpaceRenameField(in workspaceID: SavedWorkspace.ID) -> TerminalRenameField? {
+        herdrCoreModelOnScreen(workspaceID)?.spaceRenameField
+    }
+
+    func renameHerdrCoreSpace(to name: String, in workspaceID: SavedWorkspace.ID) {
+        herdrCoreModelOnScreen(workspaceID)?.renameSpace(to: name)
+    }
+
+    /// The current Herdr core session's notice publisher, observed by the sheet that issues its commands.
+    func herdrCoreScreen(of workspaceID: SavedWorkspace.ID) -> HerdrCoreTerminalScreenAdapter? {
+        herdrCoreModelOnScreen(workspaceID)?.terminalScreenAdapter
+    }
+
+    private func herdrCoreModelOnScreen(_ workspaceID: SavedWorkspace.ID) -> HerdrCoreScreenModel? {
+        guard state == .terminal(workspaceID),
+              let session = RemuxActiveSessionCollection.session(workspaceID, in: activeSessions),
+              case .herdrCore(let model)? = terminalRuntimes[TerminalRuntimeAttemptKey(session: session)]
+        else { return nil }
+        return model
+    }
+
     /// An open Herdr session's agents.
     func herdrAgents(of workspaceID: SavedWorkspace.ID) -> HerdrAgentPresentation? {
         herdrModel(of: workspaceID)?.agents
@@ -2682,8 +2705,22 @@ final class RemuxRootModel: ObservableObject {
     /// The server's Herdr core link changed: its discovery shows it, and its open sessions attach or say why they can't.
     private func herdrCoreLinkChanged(_ serverID: SavedServer.ID, _ link: HerdrCoreLink) {
         showHerdrCore(of: serverID, from: link)
+        followHerdrCoreNames(on: serverID)
         for case .herdrCore(let model) in terminalRuntimes.values where model.target.server.id == serverID {
             model.linkChanged()
+        }
+    }
+
+    /// The server's open Herdr core sessions take their names as its core lists them now, so a space renamed here or
+    /// on the desktop shows its new name on its row and its screen.
+    private func followHerdrCoreNames(on serverID: SavedServer.ID) {
+        let discovery = sessionDiscovery(for: serverID)
+        for session in activeSessions where session.target.server.id == serverID && session.target.workspace.core != nil {
+            guard let listed = discovery.session(session.target.locator), listed.name != session.target.workspace.sessionName
+            else { continue }
+            var workspace = session.target.workspace
+            workspace.sessionName = listed.name
+            RemuxActiveSessionCollection.refreshWorkspace(workspace, in: &activeSessions)
         }
     }
 

@@ -327,7 +327,25 @@ actor HerdrCoreConnection {
             method != "terminal.attach" && method != "events.subscribe",
             "\(method) opens a channel: use attach() or subscribe(), which take the channel's frames from the first."
         )
-        return try request(method, params, timeout: timeout, decode: { try $0.decode(Value.self, forKey: .result) })
+        return try request(method, payload: encoded(method, params), timeout: timeout, decode: { try $0.decode(Value.self, forKey: .result) })
+    }
+
+    /// As `call(_:_:returning:timeout:)`, with params that go as they are written, such as a document's own JSON,
+    /// which an `Encodable` would reorder and respell.
+    func call<Value: Decodable & Sendable>(
+        _ method: String,
+        json params: HerdrCoreJSON,
+        returning: Value.Type = Value.self,
+        timeout: Duration? = nil
+    ) throws -> HerdrCoreCall<Value> {
+        // As the encoder writes a request: its keys sorted.
+        let envelope = HerdrCoreJSON.object([
+            .init(key: "id", value: .number(String(nextID))),
+            .init(key: "jsonrpc", value: .string("2.0")),
+            .init(key: "method", value: .string(method)),
+            .init(key: "params", value: params),
+        ])
+        return try request(method, payload: envelope.bytes, timeout: timeout, decode: { try $0.decode(Value.self, forKey: .result) })
     }
 
     /// Subscribes to every change, unfiltered, so each event reaches it in order (`HerdrCoreEventReader`). The
@@ -342,7 +360,8 @@ actor HerdrCoreConnection {
         timeout: Duration? = nil
     ) throws -> HerdrCoreCall<HerdrCoreSubscription<Snapshot, Event>> {
         let decode = Self.opening(HerdrCoreSubscribed<Snapshot>.self)
-        return try request("events.subscribe", HerdrCoreNoParams(), timeout: timeout, vital: true, decode: decode, open: { [weak self] value in
+        let payload = try encoded("events.subscribe", HerdrCoreNoParams())
+        return try request("events.subscribe", payload: payload, timeout: timeout, vital: true, decode: decode, open: { [weak self] value in
             let subscribed = value as! HerdrCoreSubscribed<Snapshot>
             let channel = subscribed.channel
             let (base, continuation) = AsyncThrowingStream<(HerdrCoreNotification<Snapshot, Event>, Int), Error>
@@ -370,7 +389,8 @@ actor HerdrCoreConnection {
             framed || ending != nil,
             "attach() must wait for open(): an attach resizes its terminal, and only the hello says which core this is."
         )
-        return try request("terminal.attach", params, timeout: timeout, decode: Self.opening(Reply.self), open: { [weak self] value in
+        let payload = try encoded("terminal.attach", params)
+        return try request("terminal.attach", payload: payload, timeout: timeout, decode: Self.opening(Reply.self), open: { [weak self] value in
             let reply = value as! Reply
             let (events, continuation) = AsyncThrowingStream<HerdrCoreStreamEvent, Error>.makeStream()
             self?.closeWhenAbandoned(continuation, channel: reply.channel)
@@ -415,15 +435,20 @@ actor HerdrCoreConnection {
         }
     }
 
+    /// The next call's request, `method` with `params`.
+    private func encoded(_ method: String, _ params: some Encodable) throws -> [UInt8] {
+        try [UInt8](encoder.encode(HerdrCoreRPC.Request(id: nextID, method: method, params: params)))
+    }
+
+    /// Queues `payload`, the request of the call numbered `nextID`.
     private func request<Value: Sendable>(
         _ method: String,
-        _ params: some Encodable & Sendable,
+        payload: [UInt8],
         timeout: Duration?,
         vital: Bool = false,
         decode: @escaping HerdrCoreRPC.ResultDecoder,
         open: ((any Sendable) -> Opened)? = nil
     ) throws -> HerdrCoreCall<Value> {
-        let payload = try [UInt8](encoder.encode(HerdrCoreRPC.Request(id: nextID, method: method, params: params)))
         // Core ends the connection on a longer frame, so only this call is refused, as core refuses its own
         // (`remote.rs` `call_into`).
         guard payload.count <= HerdrCoreWire.maximumPayload else {
@@ -644,6 +669,8 @@ actor HerdrCoreConnection {
 
     private func decodeReply(_ payload: [UInt8], what: String) throws -> HerdrCoreRPC.Reply {
         decoder.userInfo[HerdrCoreRPC.resultDecoders] = pending.mapValues(\.decode)
+        decoder.userInfo[HerdrCoreRPC.reply] = payload
+        defer { decoder.userInfo[HerdrCoreRPC.reply] = nil }
         do {
             return try decoder.decode(HerdrCoreRPC.Reply.self, from: Data(payload))
         } catch {

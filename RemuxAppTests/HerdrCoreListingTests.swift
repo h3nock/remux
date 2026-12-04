@@ -25,9 +25,9 @@ final class HerdrCoreListingTests: XCTestCase {
         )
         XCTAssertEqual(listing.core, "c0re")
         XCTAssertEqual(listing.spaces, [
-            Listing.Space(id: "s1", name: "work", tabs: [Listing.Tab(id: "a", terminals: ["t1"])]),
-            Listing.Space(id: "s2", name: "work", tabs: [Listing.Tab(id: "b", terminals: ["t2"])]),
-            Listing.Space(id: "s3", name: "empty", tabs: []),
+            Listing.Space(id: "s1", name: "work", automaticName: "/", tabs: [Listing.Tab(id: "a", terminals: ["t1"])]),
+            Listing.Space(id: "s2", name: "work", automaticName: "~", tabs: [Listing.Tab(id: "b", terminals: ["t2"])]),
+            Listing.Space(id: "s3", name: "empty", automaticName: "~", tabs: []),
         ])
         XCTAssertEqual(listing.terminals, [])
         XCTAssertEqual(listing.sessions.map(\.core), [
@@ -53,12 +53,12 @@ final class HerdrCoreListingTests: XCTestCase {
             Self.record("t8", labels: ["herdr.space": ""], foreground: #"{"name":"vim","cwd":"/"}"#),
         ], layout: layout)
         XCTAssertEqual(listing.spaces, [
-            Listing.Space(id: "s1", name: "work", tabs: [
+            Listing.Space(id: "s1", name: "work", automaticName: "/", tabs: [
                 Listing.Tab(id: "a", terminals: ["t1", "t4"]),
                 Listing.Tab(id: nil, terminals: ["t5"]),
             ]),
             // t10 sorts before t6, so the space is made for it, in the folder it started in.
-            Listing.Space(id: "s9", name: "/", tabs: [Listing.Tab(id: "x", terminals: ["t10", "t6"])]),
+            Listing.Space(id: "s9", name: "/", automaticName: "/", tabs: [Listing.Tab(id: "x", terminals: ["t10", "t6"])]),
         ])
         XCTAssertEqual(listing.terminals, [
             Listing.Terminal(address: "t7", name: "Fix the tests"),
@@ -107,7 +107,7 @@ final class HerdrCoreListingTests: XCTestCase {
                 document: nil,
                 documentFailure: failure
             ))
-            XCTAssertEqual(listing.spaces, [Listing.Space(id: "s1", name: "site", tabs: [Listing.Tab(id: "a", terminals: ["t1", "t2"])])])
+            XCTAssertEqual(listing.spaces, [Listing.Space(id: "s1", name: "site", automaticName: "site", tabs: [Listing.Tab(id: "a", terminals: ["t1", "t2"])])])
             XCTAssertEqual(listing.terminals.map(\.address), ["t3"])
         }
     }
@@ -122,7 +122,7 @@ final class HerdrCoreListingTests: XCTestCase {
             Self.record("rohan/t2", name: "deploy", labels: ["herdr.space": "s7"]),
             Self.record("t3"),
         ], layout: layout)
-        XCTAssertEqual(listing.spaces, [Listing.Space(id: "s1", name: "work", tabs: [Listing.Tab(id: "a", terminals: [])])])
+        XCTAssertEqual(listing.spaces, [Listing.Space(id: "s1", name: "work", automaticName: "~", tabs: [Listing.Tab(id: "a", terminals: [])])])
         XCTAssertEqual(listing.terminals.map(\.address), ["t3"])
         XCTAssertNil(listing.terminal(at: .terminal("rohan/t2"), lastShown: nil))
     }
@@ -183,10 +183,7 @@ final class HerdrCoreListingTests: XCTestCase {
     // MARK: - Helpers
 
     private static func listing(_ records: [String], layout: String) throws -> Listing {
-        let document = try JSONDecoder().decode(
-            HerdrCoreLayoutDocument.self,
-            from: Data(#"{"value":\#(layout),"version":1}"#.utf8)
-        )
+        let document = try HerdrCoreLayoutDocumentTests.read(#"{"value":\#(layout),"version":1}"#)
         return Listing(core: "c0re", live: HerdrCoreLive.State(terminals: try terminals(records), document: document))
     }
 
