@@ -130,7 +130,7 @@ private struct RemuxWorkspaceShell: View {
         .background {
             HerdrNotificationBannerWindow(
                 center: model.herdrNotifications,
-                shownWorkspaceID: selectedTerminalID,
+                shownSources: model.herdrAgentSources(shownSession: selectedTerminalID),
                 holdsUnsavedInput: model.connectionSetup != nil,
                 onOpen: openHerdrNotification
             )
@@ -235,7 +235,9 @@ private struct RemuxWorkspaceShell: View {
                 herdrCoreSpaceRenameField: model.herdrCoreSpaceRenameField(in:),
                 onRenameHerdrCoreSpace: model.renameHerdrCoreSpace(to:in:),
                 herdrCoreScreen: model.herdrCoreScreen(of:),
-                herdrAgents: model.herdrAgents(of:)
+                herdrAgents: model.herdrAgents(of:),
+                herdrCoreAgentDot: model.herdrCoreAgentDot(ofSession:),
+                herdrCoreListedAgentDot: model.herdrCoreAgentDot(of:)
             )
             .remuxSheetPresentationBackground()
             .ghosttyTerminalChromePresentation(model.terminalSettings.theme.terminalChromeColorScheme)
@@ -762,8 +764,12 @@ private struct RemuxWorkspaceShell: View {
                 },
                 onDisconnectActiveSession: model.disconnectActiveSession,
                 herdrAgents: model.herdrAgents(of:),
-                onOpenHerdrAgent: { workspaceID, paneID, bootID in
-                    model.openHerdrSession(workspaceID, atPane: paneID, bootID: bootID)
+                herdrCoreAgents: model.herdrCoreAgents,
+                herdrCoreListedAgentDot: model.herdrCoreAgentDot(of:),
+                onOpenHerdrAgent: model.openHerdrAgent,
+                onPinHerdrCoreAgent: { entry, pinned in
+                    guard case .computer(let serverID) = entry.session.id else { return }
+                    model.pinHerdrCoreAgent(entry.agent.paneID, on: serverID, pinned)
                 },
                 onMoveServers: model.moveServers,
                 onDeleteServer: { serverID in
@@ -1101,8 +1107,14 @@ private struct ConnectionLibraryView: View {
     let onDisconnectActiveSession: (SavedWorkspace.ID) -> Void
     /// An open Herdr session's agents, which Home follows as they change.
     let herdrAgents: (SavedWorkspace.ID) -> HerdrAgentPresentation?
-    /// Opens a Herdr session at an agent's pane: the session, the pane and the server boot its id is from.
-    let onOpenHerdrAgent: (SavedWorkspace.ID, String, String?) -> Void
+    /// The agents of each computer whose Herdr core a screen holds, which Home follows as they change.
+    let herdrCoreAgents: HerdrCoreAgentStore
+    /// A Herdr core space's dot, while its computer's agents are followed.
+    let herdrCoreListedAgentDot: (RemoteSessionIdentity) -> HerdrCoreAgentStore.Dot?
+    /// Opens an agent from a list: a Herdr session at its pane, a core agent at its terminal.
+    let onOpenHerdrAgent: (SessionAgentsProjection.Session, HerdrAgentPresentation.Agent) -> Void
+    /// Pins a core agent, or unpins it.
+    let onPinHerdrCoreAgent: (SessionAgentsProjection.Entry, Bool) -> Void
     let onMoveServers: (IndexSet, Int) -> Void
     let onDeleteServer: (SavedServer.ID) -> Void
     let onDeleteWorkspace: (SavedWorkspace.ID) -> Void
@@ -1121,7 +1133,11 @@ private struct ConnectionLibraryView: View {
             selectedSessionID: nil
         )
 
-        let agents = SessionAgentsProjection(activeSessions: sessionProjection.activeSessions, agents: herdrAgents)
+        let agents = SessionAgentsProjection(
+            activeSessions: sessionProjection.activeSessions,
+            agents: herdrAgents,
+            computers: herdrCoreAgents.computers
+        )
 
         Group {
             if snapshot.servers.isEmpty {
@@ -1187,7 +1203,7 @@ private struct ConnectionLibraryView: View {
             }
         }
         .navigationDestination(isPresented: $showsAgents) {
-            SessionAgentsList(projection: agents, onOpen: openAgent)
+            SessionAgentsList(projection: agents, onOpen: openAgent, onPin: onPinHerdrCoreAgent)
         }
         .navigationDestination(isPresented: presentedServerIsActive) {
             if let presentedServerID,
@@ -1234,7 +1250,7 @@ private struct ConnectionLibraryView: View {
     }
 
     private func openAgent(_ session: SessionAgentsProjection.Session, _ agent: HerdrAgentPresentation.Agent) {
-        onOpenHerdrAgent(session.id, agent.paneID, session.bootID)
+        onOpenHerdrAgent(session, agent)
     }
 
     @ViewBuilder
@@ -1293,7 +1309,8 @@ private struct ConnectionLibraryView: View {
                                 workspace: workspace,
                                 runtimeState: nil,
                                 subtitleMode: .serverAndLastOpened,
-                                unavailableReason: unavailableReason
+                                unavailableReason: unavailableReason,
+                                agentDot: herdrCoreListedAgentDot(RemoteSessionIdentity(serverID: server.id, locator: workspace.locator))
                             )
                             .accessibilityIdentifier("library.session.resume")
                         }
@@ -1510,7 +1527,8 @@ private struct ConnectionLibraryView: View {
             onRefreshSessions: onRefreshServerSessions,
             onHoldHerdrCore: onHoldHerdrCore,
             onTrustHostKey: onTrustDiscoveryHostKey,
-            onDeleteWorkspace: onDeleteWorkspace
+            onDeleteWorkspace: onDeleteWorkspace,
+            agentDot: herdrCoreListedAgentDot
         )
     }
 
@@ -1586,6 +1604,8 @@ private struct ServerDetailView: View {
     let onHoldHerdrCore: (SavedServer.ID) async -> Void
     let onTrustHostKey: (SSHHostKeyTrustChallenge) -> Void
     let onDeleteWorkspace: (SavedWorkspace.ID) -> Void
+    /// A Herdr core space's dot: the server's screen holds its core, which knows every space's agents.
+    let agentDot: (RemoteSessionIdentity) -> HerdrCoreAgentStore.Dot?
 
     @State private var isReviewingHostKey = false
     @State private var showsAllWorkspaces = false
@@ -1634,7 +1654,8 @@ private struct ServerDetailView: View {
                             runtimeState: activeSession(for: workspace.id)?.runtimeState,
                             subtitleMode: .lastOpenedOnly,
                             problem: problem,
-                            unavailableReason: unavailableReason
+                            unavailableReason: unavailableReason,
+                            agentDot: agentDot(RemoteSessionIdentity(serverID: server.id, locator: workspace.locator))
                         )
                         .accessibilityIdentifier("library.session.resume")
                     }
@@ -1674,7 +1695,7 @@ private struct ServerDetailView: View {
                     Button {
                         onConnectAvailableSession(server.id, session.id.locator)
                     } label: {
-                        AvailableServerSessionRow(session: session)
+                        AvailableServerSessionRow(session: session, agentDot: agentDot(session.id))
                     }
                     .buttonStyle(.plain)
                     .disabled(session.unavailableReason != nil)
@@ -1715,7 +1736,8 @@ private struct ServerDetailView: View {
                             sessions: availableSessions,
                             onSelect: { locator in
                                 onConnectAvailableSession(server.id, locator)
-                            }
+                            },
+                            agentDot: agentDot
                         )
                         .task(id: server.id) {
                             await onHoldHerdrCore(server.id)
@@ -1847,6 +1869,8 @@ private func sshHostKeyTrustMessage(for challenge: SSHHostKeyTrustChallenge) -> 
 
 private struct AvailableServerSessionRow: View {
     let session: AvailableSessionSwitcherItem
+    /// A Herdr core space's most urgent agent.
+    var agentDot: HerdrCoreAgentStore.Dot?
 
     private var sessionName: String {
         session.name
@@ -1864,10 +1888,16 @@ private struct AvailableServerSessionRow: View {
             SessionBackendLogo(backend: session.id.locator.backend)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(sessionName)
-                    .font(.headline)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                HStack(spacing: 7) {
+                    Text(sessionName)
+                        .font(.headline)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    if let agentDot {
+                        TerminalAgentDot(status: agentDot.status, size: 9, isStale: agentDot.isStale)
+                    }
+                }
                 Text(detail)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -1886,7 +1916,10 @@ private struct AvailableServerSessionRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(sessionName), \(session.id.locator.backend.displayName), \(detail)")
+        .accessibilityLabel(
+            "\(sessionName), \(session.id.locator.backend.displayName), \(detail)"
+                + (agentDot.map { ", agent \($0.status.word)" } ?? "")
+        )
         .accessibilityHint(session.unavailableReason == nil ? "Add this session to Remux" : "")
         .accessibilityAddTraits(session.unavailableReason == nil ? .isButton : [])
     }
@@ -1895,6 +1928,7 @@ private struct AvailableServerSessionRow: View {
 private struct ServerAvailableSessionsView: View {
     let sessions: [AvailableSessionSwitcherItem]
     let onSelect: (SessionLocator) -> Void
+    let agentDot: (RemoteSessionIdentity) -> HerdrCoreAgentStore.Dot?
 
     @State private var query = ""
 
@@ -1905,7 +1939,7 @@ private struct ServerAvailableSessionsView: View {
                     Button {
                         onSelect(session.id.locator)
                     } label: {
-                        AvailableServerSessionRow(session: session)
+                        AvailableServerSessionRow(session: session, agentDot: agentDot(session.id))
                     }
                     .buttonStyle(.plain)
                     .disabled(session.unavailableReason != nil)
@@ -2065,15 +2099,24 @@ private struct SessionLibraryRow: View {
     var problem: BackendProblem?
     /// Why the session can't be opened, as the server's newest list says.
     var unavailableReason: String?
+    /// A Herdr core space's most urgent agent, while its computer's agents are followed.
+    var agentDot: HerdrCoreAgentStore.Dot?
 
     var body: some View {
         HStack(spacing: 12) {
             SessionBackendLogo(backend: workspace.backend)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(workspace.sessionName)
-                    .font(.headline)
-                    .lineLimit(1)
+                HStack(spacing: 7) {
+                    Text(workspace.sessionName)
+                        .font(.headline)
+                        .lineLimit(1)
+
+                    if let agentDot {
+                        TerminalAgentDot(status: agentDot.status, size: 9, isStale: agentDot.isStale)
+                            .accessibilityLabel("agent \(agentDot.status.word)")
+                    }
+                }
 
                 subtitle
             }

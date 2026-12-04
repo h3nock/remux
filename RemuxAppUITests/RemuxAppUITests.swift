@@ -2671,7 +2671,7 @@ final class RemuxAppUITests: XCTestCase {
 
     private struct LiveHerdrCorePaneConfiguration: Decodable {
         struct Step: Decodable {
-            /// capture, server, open, show-all, switcher, disconnect, resume-latest, swipe-resume, keyboard, type, paste, rotate,
+            /// capture, server, open, show-all, switcher, disconnect, resume-latest, swipe-resume, swipe-row, keyboard, type, paste, rotate,
             /// harness, expect, gone, tap, home, background, activate, wait, ready, tabs, panes, pick-tab, pick-pane,
             /// close-sheet, flick, drag-hold.
             let action: String
@@ -2851,6 +2851,12 @@ final class RemuxAppUITests: XCTestCase {
                 XCTAssertTrue(target.waitForExistence(timeout: 10), "No row for \(step.text ?? "")")
                 target.swipeLeft()
                 XCTAssertTrue(app.buttons["Delete"].waitForExistence(timeout: 5), "The row didn't open on its actions.")
+            case "swipe-row":
+                // A row under `id` whose label holds `text` (the `index`th) slides open on its actions; a `tap` then
+                // takes one.
+                let target = row(step.id ?? "agents.agent", step)
+                XCTAssertTrue(target.waitForExistence(timeout: 10), "No row for \(step.text ?? "")")
+                target.swipeLeft()
             case "no-button":
                 XCTAssertFalse(app.buttons[step.text ?? ""].exists, "Shows a button \(step.text ?? "")")
             case "has-button":

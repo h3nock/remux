@@ -441,6 +441,34 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertFalse(Self.navigation(adapter).isPanesEnabled, "the Panes came before the first frame")
     }
 
+    // MARK: - Looking
+
+    /// A person looks at the terminal once it has drawn, live, in the session on screen with the app in front, as the
+    /// desktop counts a terminal in a pane of its active window; not while the app is away or behind Control Center,
+    /// nor once the session leaves the screen, nor once it ends.
+    func testTheTerminalIsLookedAtOnceDrawnOnScreenWithTheAppInFront() async throws {
+        let harness = try await makeHarness()
+        XCTAssertNil(harness.model.lookedAt)
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        XCTAssertEqual(harness.model.lookedAt, "t1")
+
+        harness.model.handleAppLifecyclePhase(.inactive)
+        XCTAssertNil(harness.model.lookedAt)
+        harness.model.handleAppLifecyclePhase(.active)
+        XCTAssertEqual(harness.model.lookedAt, "t1")
+        harness.model.setSelected(false)
+        XCTAssertNil(harness.model.lookedAt)
+        XCTAssertEqual(harness.log.looks, ["t1", nil, "t1", nil])
+    }
+
+    /// A session that ends while a person looks at its terminal says it looks at nothing.
+    func testASessionThatEndsLooksAtNothing() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        await harness.model.stop()
+        XCTAssertEqual(harness.log.looks, ["t1", nil])
+    }
+
     // MARK: - One terminal, two clients
 
     /// Another client took the size: the terminal on screen takes core's grid, which the screen shows at the phone's
@@ -686,6 +714,8 @@ final class HerdrCoreScreenModelTests: XCTestCase {
     @MainActor
     private final class StateLog {
         var states: [TerminalRuntimeState] = []
+        /// What the session said a person looks at, each time it changed.
+        var looks: [String?] = []
     }
 
     /// What the toolbar's Tabs and Panes do with the session's interaction.
@@ -758,6 +788,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
             links: links,
             remembered: nil,
             onShown: { _ in },
+            onLooking: { log.looks.append($0) },
             onRuntimeStateChange: { log.states.append($0.state) }
         )
         box.models.append(model)

@@ -516,12 +516,12 @@ final class SessionSwitcherProjectionTests: XCTestCase {
         )
         XCTAssertEqual(
             projection.entries.map(\.session.id),
-            [devbox.id, training.id, laptop.id, devbox.id, devbox.id, laptop.id]
+            [devbox.id, training.id, laptop.id, devbox.id, devbox.id, laptop.id].map(HerdrAgentSource.session)
         )
         XCTAssertEqual(panes(projection.entries), ["w1:p3", "w1:p1", "w1:p1", "w1:p1", "w1:p2", "w1:p2"])
         XCTAssertEqual(projection.entries.first?.session.serverName, "devbox")
         XCTAssertNil(projection.entries.first?.session.sessionName, "Herdr's default session isn't named.")
-        let reconnecting = try XCTUnwrap(projection.entries.first { $0.session.id == training.id })
+        let reconnecting = try XCTUnwrap(projection.entries.first { $0.session.id == .session(training.id) })
         XCTAssertEqual(reconnecting.session.serverName, "gpu-box")
         XCTAssertEqual(reconnecting.session.sessionName, "train")
         XCTAssertTrue(reconnecting.session.isStale)
@@ -541,7 +541,7 @@ final class SessionSwitcherProjectionTests: XCTestCase {
         let devboxAgents = HerdrAgentPresentation()
         let trainingAgents = HerdrAgentPresentation()
         let agents = [devbox.id: devboxAgents, training.id: trainingAgents]
-        func sessions() -> [SavedWorkspace.ID] {
+        func sessions() -> [HerdrAgentSource] {
             SessionAgentsProjection(activeSessions: [devbox, training], agents: { agents[$0] }).entries.map(\.session.id)
         }
 
@@ -551,21 +551,21 @@ final class SessionSwitcherProjectionTests: XCTestCase {
             completions: nil,
             now: start + .seconds(1)
         )
-        XCTAssertEqual(sessions(), [training.id, devbox.id])
+        XCTAssertEqual(sessions(), [.session(training.id), .session(devbox.id)])
 
         devboxAgents.project(
             try HerdrSnapshotJSON.twoWorkspaces(revision: 2, agents: [working("w1:p1", stateChange: 2)]),
             completions: nil,
             now: start + .seconds(2)
         )
-        XCTAssertEqual(sessions(), [devbox.id, training.id], "a newer change, though its number is lower")
+        XCTAssertEqual(sessions(), [.session(devbox.id), .session(training.id)], "a newer change, though its number is lower")
 
         trainingAgents.project(
             try HerdrSnapshotJSON.twoWorkspaces(revision: 2, agents: [working("w1:p1", stateChange: 5)]),
             completions: nil,
             now: start + .seconds(3)
         )
-        XCTAssertEqual(sessions(), [devbox.id, training.id], "a snapshot with the same change")
+        XCTAssertEqual(sessions(), [.session(devbox.id), .session(training.id)], "a snapshot with the same change")
 
         let oneSnapshot = HerdrAgentPresentation()
         oneSnapshot.project(
@@ -638,7 +638,7 @@ final class SessionSwitcherProjectionTests: XCTestCase {
         ]
         let projection = SessionAgentsProjection(activeSessions: [devbox, training], agents: { agents[$0] })
         XCTAssertEqual(panes(projection.homeEntries), ["w1:p3", "w1:p1", "w1:p5"])
-        XCTAssertEqual(projection.homeEntries.map(\.session.id), [devbox.id, training.id, devbox.id])
+        XCTAssertEqual(projection.homeEntries.map(\.session.id), [devbox.id, training.id, devbox.id].map(HerdrAgentSource.session))
         XCTAssertTrue(projection.hasMoreThanHomeShows)
         XCTAssertEqual(projection.summaries, [
             "2 blocked · 1 done · 1 working · 2 idle",

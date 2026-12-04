@@ -1,15 +1,25 @@
 import Combine
 import Foundation
 
-/// What Herdr's notification rules read of one open Herdr session when a notification falls due.
+/// Where Herdr's agents reach Remux from: an open Herdr TUI session, whose server reports its own, or a computer's
+/// Herdr core, whose link holds the agents of all its spaces.
+enum HerdrAgentSource: Hashable, Sendable {
+    case session(SavedWorkspace.ID)
+    case computer(SavedServer.ID)
+}
+
+/// What Herdr's notification rules read of one source of agents when a notification falls due.
 struct HerdrNotificationSessionState: Equatable {
     /// The session the app shows, as Herdr's client's active machine: a sheet over it or the app's
-    /// background doesn't change it.
+    /// background doesn't change it. For a computer's core, a terminal of it is looked at.
     var isShown: Bool
     var focusedWorkspaceID: String?
     var focusedTabID: String?
-    /// Each agent pane's status as this phone shows it (`HerdrAgentPresentation`).
+    /// Each agent pane's status as this phone shows it (`HerdrAgentPresentation`), or each core terminal's.
     var agentStatuses: [String: TerminalAgentStatus]
+    /// The terminals a person is looking at, for a computer's core, whose desktop alerts on screen for an agent
+    /// unless a person is looking at it (app `window.rs` `alert`), whatever else of its tab is shown.
+    var lookedAt: Set<String> = []
 }
 
 /// The workspace and tab a notification is about, by the names Herdr gives them in the session's snapshot
@@ -32,7 +42,8 @@ struct HerdrNotificationPlace: Equatable, Sendable {
 }
 
 /// Herdr's client's rules for its in-app notifications (`client/shell/notification_policy.rs`), across
-/// every open Herdr session as Herdr's client applies them across its machines.
+/// every open Herdr session as Herdr's client applies them across its machines, and for the alerts of each
+/// computer's Herdr core, which Remux works out as Herdr's desktop does (`HerdrCoreAgents`).
 ///
 /// One notification is on screen at a time, for a time set by its kind, and up to eight wait behind it,
 /// the oldest dropped first. An agent's notification waits Herdr's default toast delay. A notification
@@ -46,8 +57,9 @@ struct HerdrNotificationPlace: Equatable, Sendable {
 struct HerdrNotificationPolicy {
     /// Where a notification came from, as the banner names it and its tap needs it.
     struct Origin: Equatable, Sendable {
-        let workspaceID: SavedWorkspace.ID
-        let sessionName: String
+        let source: HerdrAgentSource
+        /// The Herdr TUI session's name; nil for a computer's core, whose spaces are its places.
+        let sessionName: String?
         let serverName: String
         /// The server boot the session was on, whose pane ids the notification uses.
         let bootID: String?
@@ -73,7 +85,7 @@ struct HerdrNotificationPolicy {
         }
     }
 
-    typealias Sessions = (SavedWorkspace.ID) -> HerdrNotificationSessionState?
+    typealias Sessions = (HerdrAgentSource) -> HerdrNotificationSessionState?
 
     /// Herdr's default `toast.delay_seconds`.
     static let delay: Duration = .seconds(1)
@@ -123,7 +135,7 @@ struct HerdrNotificationPolicy {
         let delay: Duration = notification.kind == .custom ? .zero : Self.delay
         if let paneID = notification.paneID {
             let samePane = { (banner: Banner) in
-                banner.origin.workspaceID == origin.workspaceID && banner.notification.paneID == paneID
+                banner.origin.source == origin.source && banner.notification.paneID == paneID
             }
             pending.removeAll { samePane($0.banner) }
             queued.removeAll(where: samePane)
@@ -170,7 +182,7 @@ struct HerdrNotificationPolicy {
                 continue
             }
             let notification = entry.banner.notification
-            let session = sessions(entry.banner.origin.workspaceID)
+            let session = sessions(entry.banner.origin.source)
             // Herdr's word that an agent finished is a hint: one that still reads as working gets a moment
             // for the snapshot that says otherwise.
             if now < entry.expires, Self.validation(of: notification, in: session) == .awaitingSnapshot {
@@ -191,11 +203,12 @@ struct HerdrNotificationPolicy {
         promoteQueued(at: now, sessions: sessions)
     }
 
-    /// Drops every notification of a session that closed or whose server restarted: its panes are gone.
-    mutating func retire(_ workspaceID: SavedWorkspace.ID, at now: ContinuousClock.Instant, sessions: Sessions) {
-        pending.removeAll { $0.banner.origin.workspaceID == workspaceID }
-        queued.removeAll { $0.origin.workspaceID == workspaceID }
-        if visible?.banner.origin.workspaceID == workspaceID {
+    /// Drops every notification of a session that closed or whose server restarted, or of a computer whose agents
+    /// aren't followed any more: its panes are gone.
+    mutating func retire(_ source: HerdrAgentSource, at now: ContinuousClock.Instant, sessions: Sessions) {
+        pending.removeAll { $0.banner.origin.source == source }
+        queued.removeAll { $0.origin.source == source }
+        if visible?.banner.origin.source == source {
             visible = nil
             promoteQueued(at: now, sessions: sessions)
         }
@@ -214,7 +227,7 @@ struct HerdrNotificationPolicy {
     private mutating func promoteQueued(at now: ContinuousClock.Instant, sessions: Sessions) {
         while !queued.isEmpty {
             let banner = queued.removeFirst()
-            guard Self.mayShow(banner.notification, in: sessions(banner.origin.workspaceID)) else { continue }
+            guard Self.mayShow(banner.notification, in: sessions(banner.origin.source)) else { continue }
             visible = (banner, now + Self.displayTime(of: banner.notification.kind))
             return
         }
@@ -255,12 +268,14 @@ struct HerdrNotificationPolicy {
         }
     }
 
-    /// The tab the notification is about is the one on screen; with no tab, its workspace.
+    /// The tab the notification is about is the one on screen; with no tab, its workspace; a core terminal's
+    /// agent, while a person looks at it.
     private static func targetIsShown(
         _ notification: HerdrSemanticNotification,
         in session: HerdrNotificationSessionState?
     ) -> Bool {
         guard let session, session.isShown else { return false }
+        if let paneID = notification.paneID, session.lookedAt.contains(paneID) { return true }
         if let tabID = notification.tabID { return session.focusedTabID == tabID }
         guard let workspaceID = notification.workspaceID else { return false }
         return session.focusedWorkspaceID == workspaceID
@@ -274,8 +289,8 @@ struct HerdrNotificationPolicy {
 final class HerdrNotificationCenter: ObservableObject {
     @Published private(set) var banner: HerdrNotificationPolicy.Banner?
 
-    /// Reads an open Herdr session's state; set by whoever owns the sessions.
-    var sessions: @MainActor (SavedWorkspace.ID) -> HerdrNotificationSessionState? = { _ in nil }
+    /// Reads an open Herdr session's state, or a computer's core's; set by whoever owns them.
+    var sessions: @MainActor (HerdrAgentSource) -> HerdrNotificationSessionState? = { _ in nil }
     /// Plays an alert's vibration, as the user's Haptics settings allow.
     var vibrate: @MainActor (HapticAlert) -> Void = { Haptic.alert($0) }
 
@@ -316,8 +331,8 @@ final class HerdrNotificationCenter: ObservableObject {
         update()
     }
 
-    func retire(_ workspaceID: SavedWorkspace.ID) {
-        policy.retire(workspaceID, at: now()) { self.sessions($0) }
+    func retire(_ source: HerdrAgentSource) {
+        policy.retire(source, at: now()) { self.sessions($0) }
         update()
     }
 

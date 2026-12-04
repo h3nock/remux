@@ -36,6 +36,8 @@ final class HerdrCoreLinks {
     private final class Entry {
         var link: HerdrCoreLink
         var uses = 0
+        /// Of `uses`, the refreshes, which show no screen.
+        var refreshes = 0
         /// Refreshes waiting for the link to list or fail.
         var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
         /// A connection of the link worked since its uses began, so a failure is one to come back from.
@@ -59,21 +61,25 @@ final class HerdrCoreLinks {
 
     private let open: Opener
     private let onChange: @MainActor (SavedServer.ID, HerdrCoreLink) -> Void
+    private let onAlert: @MainActor (SavedServer.ID, [HerdrCoreAgentAlert]) -> Void
     private let timing: RetryTiming
     private let now: @Sendable () -> ContinuousClock.Instant
     private let sleep: @Sendable (ContinuousClock.Instant) async throws -> Void
     private var entries: [SavedServer.ID: Entry] = [:]
     private var isActive = true
 
-    /// `open` runs `herdr-core connect` on the server; `onChange` hears a link after each change of it.
+    /// `open` runs `herdr-core connect` on the server; `onChange` hears a link after each change of it, and `onAlert`
+    /// its alerts (`HerdrCoreLink.onAlert`), whichever link the server has by then.
     init<C: Clock>(
         open: @escaping Opener,
         timing: RetryTiming = RetryTiming(),
         clock: C = ContinuousClock(),
-        onChange: @escaping @MainActor (SavedServer.ID, HerdrCoreLink) -> Void
+        onChange: @escaping @MainActor (SavedServer.ID, HerdrCoreLink) -> Void,
+        onAlert: @escaping @MainActor (SavedServer.ID, [HerdrCoreAgentAlert]) -> Void = { _, _ in }
     ) where C.Instant == ContinuousClock.Instant {
         self.open = open
         self.onChange = onChange
+        self.onAlert = onAlert
         self.timing = timing
         now = { clock.now }
         sleep = { try await clock.sleep(until: $0, tolerance: nil) }
@@ -104,6 +110,11 @@ final class HerdrCoreLinks {
     /// The server's link now, while something uses it.
     func link(_ serverID: SavedServer.ID) -> HerdrCoreLink? {
         entries[serverID]?.link
+    }
+
+    /// Something other than a refresh uses the server's link: a screen that shows its sessions, or an open session.
+    func isHeld(_ serverID: SavedServer.ID) -> Bool {
+        entries[serverID].map { $0.uses > $0.refreshes } ?? false
     }
 
     /// Opens the server's link again after a failure, or a closed one that is used, as a tap on a session asks, and the
@@ -146,7 +157,11 @@ final class HerdrCoreLinks {
     /// while the app isn't in front, or when the calling task is cancelled.
     func list(_ serverID: SavedServer.ID) async {
         let entry = take(serverID)
-        defer { give(serverID) }
+        entry.refreshes += 1
+        defer {
+            give(serverID)
+            entry.refreshes -= 1
+        }
         guard isActive else { return }
         switch entry.link.state {
         case .idle: entry.link.open()
@@ -234,6 +249,10 @@ final class HerdrCoreLinks {
         link.onChange = { [weak self, weak link] in
             guard let self, let link else { return }
             self.changed(serverID, link)
+        }
+        link.onAlert = { [weak self, weak link] alerts in
+            guard let self, let link, self.entries[serverID]?.link === link else { return }
+            self.onAlert(serverID, alerts)
         }
         return link
     }
