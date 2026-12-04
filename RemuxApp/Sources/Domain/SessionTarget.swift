@@ -189,18 +189,6 @@ struct HerdrCoreSessionID: Hashable, Codable, Sendable {
     let core: String
     let place: Place
 
-    /// A terminal on a machine this core added, which runs on another computer than the server's. A space's
-    /// terminals are this core's own (`HerdrCoreListing`).
-    var isOnAddedMachine: Bool {
-        guard case .terminal(let address) = place else { return false }
-        return Self.isOnAddedMachine(address: address)
-    }
-
-    /// Addresses on a machine core added have its name before a slash, `rohan/t7` (core `remote.rs`).
-    static func isOnAddedMachine(address: String) -> Bool {
-        address.contains("/")
-    }
-
     private enum CodingKeys: String, CodingKey {
         case core, space, terminal
     }

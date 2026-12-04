@@ -112,19 +112,19 @@ final class HerdrCoreListingTests: XCTestCase {
         }
     }
 
-    /// A machine core added has its own layout, which Remux doesn't read: its terminals are listed under the
-    /// computer as they are, whatever they're labelled and wherever this core's layout names them.
-    func testAnotherMachinesTerminalsAreListedUnderTheComputer() throws {
+    /// Only what runs on the saved computer is listed. A machine core added is another computer, which a person
+    /// saves by their own choice: its terminals are left out, whatever they're labelled and wherever this core's
+    /// layout names them.
+    func testAnotherMachinesTerminalsAreLeftOut() throws {
         let layout = #"{"spaces":[{"id":"s1","name":"work","tabs":[{"id":"a","root":{"id":"p1","type":"block","content":{"terminal":"rohan/t1"}}}]}]}"#
         let listing = try Self.listing([
             Self.record("rohan/t1", labels: ["herdr.space": "s1"]),
             Self.record("rohan/t2", name: "deploy", labels: ["herdr.space": "s7"]),
+            Self.record("t3"),
         ], layout: layout)
         XCTAssertEqual(listing.spaces, [Listing.Space(id: "s1", name: "work", tabs: [Listing.Tab(id: "a", terminals: [])])])
-        XCTAssertEqual(listing.terminals, [
-            Listing.Terminal(address: "rohan/t1", name: "rohan/t1"),
-            Listing.Terminal(address: "rohan/t2", name: "deploy"),
-        ])
+        XCTAssertEqual(listing.terminals.map(\.address), ["t3"])
+        XCTAssertNil(listing.terminal(at: .terminal("rohan/t2"), lastShown: nil))
     }
 
     /// An unnamed space is called after its first terminal's folder, else its own, as the desktop calls it.
