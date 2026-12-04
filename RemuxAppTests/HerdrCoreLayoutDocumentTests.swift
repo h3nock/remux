@@ -185,6 +185,14 @@ final class HerdrCoreLayoutDocumentTests: XCTestCase {
         XCTAssertEqual(HerdrCoreLayoutDocument.trimmed("build"), "build")
     }
 
+    /// A rename to the name the desktop reads there already, one left out being empty, leaves the document as it is.
+    func testARenameToTheNameAPlaceHasChangesNothing() throws {
+        let document = try Self.read(#"{"value":\#(Self.stored),"version":7}"#)
+        XCTAssertEqual(try Self.text(document.applying(.renameSpace(id: "s", name: " work"))), Self.stored)
+        XCTAssertEqual(try Self.text(document.applying(.renameTab(id: "t", name: ""))), Self.stored)
+        XCTAssertEqual(try Self.text(document.applying(.renameSpace(id: "s2", name: " "))), Self.stored, "a name left out")
+    }
+
     /// What the edit names must be in the document, as what it is.
     func testAnEditOfWhatIsntThereIsNone() throws {
         let document = try Self.read(#"{"value":\#(Self.stored),"version":7}"#)

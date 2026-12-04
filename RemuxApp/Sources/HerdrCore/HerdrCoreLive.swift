@@ -21,10 +21,11 @@ enum HerdrCoreLive {
         let states: AsyncThrowingStream<State, Error>
         fileprivate let keeper: Keeper
 
-        /// Makes `edit` in the layout as last read or written, and writes it at that version, after the read or write
-        /// running now; the states follow what came of it. Returns once core has answered, or the connection ended.
-        func write(_ edit: HerdrCoreLayoutDocument.Edit) async -> HerdrCoreLayoutWrite {
-            await keeper.write(edit)
+        /// Writes `edit`, made in `layout`, after the read or write running now: in the layout as last read or
+        /// written, at its version, unless a read since brought another screen's. The states follow what came of it.
+        /// Returns once core has answered, or the connection ended.
+        func write(_ edit: HerdrCoreLayoutDocument.Edit, in layout: HerdrCoreLayoutDocument) async -> HerdrCoreLayoutWrite {
+            await keeper.write(edit, in: layout)
         }
     }
 
@@ -56,13 +57,17 @@ enum HerdrCoreLive {
 enum HerdrCoreLayoutWrite: Equatable, Sendable {
     /// Core holds it.
     case written
-    /// Core holds a layout without it, changed elsewhere since it was read; that layout is shown.
+    /// It changes nothing in the layout, so nothing was written, as the desktop writes only a layout that differs from
+    /// the one stored (app `window.rs` `flush_documents`).
+    case unchanged
+    /// Core holds a layout without it, changed elsewhere since it was made; that layout is shown.
     case changedElsewhere
     /// What it names isn't in the layout, or the layout wasn't read.
     case notFound
     /// Core refused it for another reason than a newer layout, and holds the one shown.
     case refused(HerdrCoreCallError)
-    /// Neither the write nor the read after it was answered: core's next change of the layout says whether it holds it.
+    /// The write wasn't answered, and the read after it found the layout as it was, or wasn't answered either: nothing
+    /// is known to have changed, and core's next change of the layout says whether it took the write late.
     case unanswered
     /// The connection ended first: the next connection's read says whether core holds it.
     case ended
@@ -73,6 +78,8 @@ enum HerdrCoreLayoutWrite: Equatable, Sendable {
 private actor Keeper {
     private struct Pending {
         let edit: HerdrCoreLayoutDocument.Edit
+        /// The layout it was made in.
+        let layout: HerdrCoreLayoutDocument
         let answer: CheckedContinuation<HerdrCoreLayoutWrite, Never>
     }
 
@@ -80,6 +87,9 @@ private actor Keeper {
     private let continuation: AsyncThrowingStream<HerdrCoreLive.State, Error>.Continuation
     /// Nil until the subscription's snapshot.
     private var state: HerdrCoreLive.State?
+    /// The version of the layout a read last brought, the newest not this connection's own write: an edit made in an
+    /// older layout was overtaken by another screen's.
+    private var readVersion: UInt64 = 0
     /// One read or write of the document runs at a time, as the desktop's one request per machine does (app
     /// `mirror_sync.rs`, `Slot::pending`). The asks for a read that come while one runs make one more read after it
     /// (app `window.rs` `flush_documents`, `Slot::ready`); edits go in order, each before a read asked, as the
@@ -122,7 +132,7 @@ private actor Keeper {
                         case .write(let pending):
                             let outcome: HerdrCoreLayoutWrite
                             do {
-                                outcome = try await self.perform(pending.edit)
+                                outcome = try await self.perform(pending.edit, in: pending.layout)
                             } catch {
                                 pending.answer.resume(returning: .ended)
                                 throw error
@@ -153,10 +163,10 @@ private actor Keeper {
         edits.removeAll()
     }
 
-    func write(_ edit: HerdrCoreLayoutDocument.Edit) async -> HerdrCoreLayoutWrite {
+    func write(_ edit: HerdrCoreLayoutDocument.Edit, in layout: HerdrCoreLayoutDocument) async -> HerdrCoreLayoutWrite {
         guard !isEnded else { return .ended }
         return await withCheckedContinuation { answer in
-            edits.append(Pending(edit: edit, answer: answer))
+            edits.append(Pending(edit: edit, layout: layout, answer: answer))
             wake.yield()
         }
     }
@@ -203,6 +213,7 @@ private actor Keeper {
             guard document.version != state?.document?.version || state?.documentFailure != nil else { return }
             state?.document = document
             state?.documentFailure = nil
+            readVersion = document.version
         case .failure(let failure):
             state?.documentFailure = failure
             // An unanswered read is asked again at once, where the desktop asks on its next round. A refusal waits for
@@ -214,30 +225,55 @@ private actor Keeper {
         yield()
     }
 
-    /// Writes `edit` made in the document held, at its version, as the desktop writes its own (app `mirror_sync.rs`
-    /// `round`). What core holds then is what's shown: the written document at once, as the desktop takes its own
-    /// write (`Outcome::Written`); after a conflict, or a write whose fate isn't known, what core holds now, read
-    /// straight away, as the desktop's next read takes it. Throws only what ended the connection.
-    private func perform(_ edit: HerdrCoreLayoutDocument.Edit) async throws -> HerdrCoreLayoutWrite {
-        // An edit that leaves a document Remux can't read isn't written.
-        guard state?.documentFailure == nil, let document = state?.document, let value = document.applying(edit),
-              let edited = try? HerdrCoreLayoutDocument(value: value, version: document.version)
+    /// Takes a layout this connection wrote, or read back as it wrote it, which overtakes no edit made before it.
+    private func wrote(_ document: HerdrCoreLayoutDocument) {
+        state?.document = document
+        yield()
+    }
+
+    /// Writes `edit`, made in `layout`, as the desktop writes its own (app `mirror_sync.rs` `round`): in the layout as
+    /// last read or written, at its version. What core holds then is what's shown: the written layout at once, as the
+    /// desktop takes its own write (`Outcome::Written`); after a conflict, or a write whose fate isn't known, what core
+    /// holds now, read straight away, as the desktop's next read takes it. Throws only what ended the connection.
+    private func perform(_ edit: HerdrCoreLayoutDocument.Edit, in layout: HerdrCoreLayoutDocument) async throws -> HerdrCoreLayoutWrite {
+        // The desktop writes only a layout it has read (app `window.rs` `flush_documents`, `Slot::available`).
+        guard state?.documentFailure == nil, let stored = state?.document else { return .notFound }
+        // A read since the edit was made brought another screen's layout: the edit is dropped, as the desktop drops
+        // what it hasn't sent when a read replaces its layout, and says so unless that layout is what the edit meant
+        // (app `window.rs` `documents_updated`). This connection's own writes since don't overtake it.
+        if layout.version < readVersion {
+            guard let meant = layout.applying(edit) else { return .notFound }
+            if meant == layout.value { return .unchanged }
+            return stored.value == meant ? .written : .changedElsewhere
+        }
+        // An edit that leaves a layout Remux can't read isn't written.
+        guard let value = stored.applying(edit), let edited = try? HerdrCoreLayoutDocument(value: value, version: stored.version)
         else { return .notFound }
-        let call = try await HerdrCoreLayoutDocument.write(value, at: document.version, on: connection)
+        guard value != stored.value else { return .unchanged }
+        let call = try await HerdrCoreLayoutDocument.write(value, at: stored.version, on: connection)
         do {
-            took(.success(edited.at(try await call.value.version)))
+            wrote(edited.at(try await call.value.version))
             return .written
         } catch let refusal as HerdrCoreCallError where refusal.kind != "conflict" {
-            // Core left the document as it was, which is the one shown.
+            // Core left the layout as it was, which is the one shown.
             return .refused(refusal)
         } catch is HerdrCoreCallError, is HerdrCoreNoReply, is DecodingError {
             let read = try await HerdrCoreLayoutDocument.read(on: connection)
-            let stored = try await read.result
-            took(stored)
-            guard case .success(let stored) = stored else { return .unanswered }
+            let result = try await read.result
+            // Still at the version written at: the write hasn't changed it, and nothing else has. A conflict always
+            // finds another version.
+            guard case .success(let now) = result, now.version != stored.version else {
+                took(result)
+                return .unanswered
+            }
             // The desktop says the layout changed elsewhere only when what core holds isn't what it meant to write
             // (app `window.rs` `documents_updated`).
-            return stored.value == value ? .written : .changedElsewhere
+            guard now.value != value else {
+                wrote(now)
+                return .written
+            }
+            took(result)
+            return .changedElsewhere
         }
     }
 }

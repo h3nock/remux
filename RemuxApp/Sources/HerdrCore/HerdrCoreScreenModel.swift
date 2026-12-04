@@ -451,11 +451,11 @@ final class HerdrCoreScreenModel {
         return link?.editableLayout?.spaces.first { $0.id == id }
     }
 
-    /// The link writes the edit; the screen says what kept it from the layout.
+    /// The link writes the edit, made in the layout shown; the screen says what kept it from the layout.
     private func write(_ edit: HerdrCoreLayoutDocument.Edit) {
-        guard let link else { return }
+        guard let link, let layout = link.editableLayout else { return }
         Task { [weak self] in
-            let outcome = await link.write(edit)
+            let outcome = await link.write(edit, in: layout)
             GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "layoutWrite", fields: ["outcome": "\(outcome)"])
             guard let self, !self.stopped, let message = Self.message(outcome) else { return }
             self.terminalScreenAdapter.presentFailure(message)
@@ -463,14 +463,14 @@ final class HerdrCoreScreenModel {
     }
 
     /// What the screen says of an edit that didn't reach the layout: a layout changed elsewhere in the desktop's words
-    /// (app `window.rs` `documents_updated`), and core's refusal in its own. Nothing for the rest: an unanswered write
-    /// shows in the layout once core's next change brings it, an ended connection says so itself, and a place gone is
-    /// gone from the screen.
-    static func message(_ outcome: HerdrCoreLayoutWrite) -> String? {
+    /// (app `window.rs` `documents_updated`), and core's refusal in its own. Nothing for the rest: an edit that changes
+    /// nothing has nothing to say, an unanswered write shows in the layout once core's next change brings it, an ended
+    /// connection says so itself, and a place gone is gone from the screen.
+    nonisolated static func message(_ outcome: HerdrCoreLayoutWrite) -> String? {
         switch outcome {
         case .changedElsewhere: "Layout changed elsewhere. The other screen's layout is shown."
         case .refused(let refusal): "Herdr core didn't save the layout: \(refusal.message)"
-        case .written, .notFound, .unanswered, .ended: nil
+        case .written, .unchanged, .notFound, .unanswered, .ended: nil
         }
     }
 

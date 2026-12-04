@@ -270,17 +270,22 @@ struct HerdrCoreLayoutDocument: Equatable, Sendable {
     }
 
     /// The document's own JSON with `edit` made and everything else as it was; nil when what `edit` names isn't in the
-    /// document. A rename changes a name alone, so nothing under a tab's root moves.
+    /// document. A rename changes a name alone, so nothing under a tab's root moves, and one to the name the place has
+    /// changes nothing.
     func applying(_ edit: Edit) -> HerdrCoreJSON? {
         guard case .array(var spaces)? = value["spaces"] else { return nil }
-        // An id left out is the empty one the desktop gives it (`mirror.rs`, `#[serde(default)]`).
+        // An id or a name left out is the empty one the desktop reads there (`mirror.rs`, `#[serde(default)]`).
         func named(_ id: String) -> (HerdrCoreJSON) -> Bool {
             { ($0["id"] ?? .string("")) == .string(id) }
+        }
+        func rename(_ place: inout HerdrCoreJSON, _ name: String) {
+            let name = HerdrCoreJSON.string(Self.trimmed(name))
+            if (place["name"] ?? .string("")) != name { place.set("name", to: name) }
         }
         switch edit {
         case .renameSpace(let id, let name):
             guard let index = spaces.firstIndex(where: named(id)) else { return nil }
-            spaces[index].set("name", to: .string(Self.trimmed(name)))
+            rename(&spaces[index], name)
         case .renameTab(let id, let name):
             // The first tab of that id in the spaces' order, as the desktop finds it (`model.rs` `tab_mut`).
             let found = spaces.indices.lazy.compactMap { index -> (Int, [HerdrCoreJSON], Int)? in
@@ -288,7 +293,7 @@ struct HerdrCoreLayoutDocument: Equatable, Sendable {
                 return (index, tabs, tab)
             }.first
             guard var (space, tabs, tab) = found else { return nil }
-            tabs[tab].set("name", to: .string(Self.trimmed(name)))
+            rename(&tabs[tab], name)
             spaces[space].set("tabs", to: .array(tabs))
         }
         var edited = value

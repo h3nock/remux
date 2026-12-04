@@ -190,13 +190,16 @@ final class HerdrCoreLiveTests: XCTestCase {
     /// A tab without a name, and a float that would read back as an integer through Foundation.
     private static let tabbed = #"{"spaces":[{"id":"s","name":"work","tabs":[{"id":"t","root":{"children":[],"id":"r","type":"row"}}]}],"view":1.0}"#
     private static let renamedTab = #"{"spaces":[{"id":"s","name":"work","tabs":[{"id":"t","root":{"children":[],"id":"r","type":"row"},"name":"build"}]}],"view":1.0}"#
+    /// Another screen's: the space renamed.
+    private static let elsewhere = #"{"spaces":[{"id":"s","name":"play","tabs":[{"id":"t","root":{"children":[],"id":"r","type":"row"}}]}],"view":1.0}"#
     private static let renamedBoth = #"{"spaces":[{"id":"s","name":"mine","tabs":[{"id":"t","root":{"children":[],"id":"r","type":"row"},"name":"build"}]}],"view":1.0}"#
 
     /// An edit goes as the document read, edited, at the version read, in a request as every other is written; core's
     /// answer is taken at once, with no read.
     func testAnEditIsWrittenAtTheVersionReadAndTakenAtOnce() async throws {
         let (transport, watcher, live) = try await following(version: 7, Self.tabbed)
-        async let outcome = live.write(.renameTab(id: "t", name: " build "))
+        let layout = try Self.layout(7, Self.tabbed)
+        async let outcome = live.write(.renameTab(id: "t", name: " build "), in: layout)
         try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set"])
         let requests = try await CoreTest.writtenFrames(transport).filter { $0.channel == 0 && $0.kind == .data }
         XCTAssertEqual(
@@ -219,7 +222,8 @@ final class HerdrCoreLiveTests: XCTestCase {
     /// and shown, and the edit isn't written again.
     func testAConflictDropsTheEditAndShowsTheStoredLayout() async throws {
         let (transport, watcher, live) = try await following(version: 7, Self.tabbed)
-        async let outcome = live.write(.renameSpace(id: "s", name: "mine"))
+        let layout = try Self.layout(7, Self.tabbed)
+        async let outcome = live.write(.renameSpace(id: "s", name: "mine"), in: layout)
         try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set"])
         await transport.serve(CoreTest.frame(0, Self.conflict(4)))
         try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set", "doc.get"])
@@ -237,7 +241,8 @@ final class HerdrCoreLiveTests: XCTestCase {
     /// desktop compares what it meant to write with what core holds.
     func testAConflictWithTheEditAlreadyStoredIsWritten() async throws {
         let (transport, watcher, live) = try await following(version: 7, Self.tabbed)
-        async let outcome = live.write(.renameTab(id: "t", name: "build"))
+        let layout = try Self.layout(7, Self.tabbed)
+        async let outcome = live.write(.renameTab(id: "t", name: "build"), in: layout)
         try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set"])
         await transport.serve(CoreTest.frame(0, Self.conflict(4)))
         try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set", "doc.get"])
@@ -251,7 +256,8 @@ final class HerdrCoreLiveTests: XCTestCase {
     /// Another refusal leaves the layout as core holds it, which is the one shown, and isn't written again.
     func testARefusedEditIsDropped() async throws {
         let (transport, watcher, live) = try await following(version: 7, Self.tabbed)
-        async let outcome = live.write(.renameTab(id: "t", name: "build"))
+        let layout = try Self.layout(7, Self.tabbed)
+        async let outcome = live.write(.renameTab(id: "t", name: "build"), in: layout)
         try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set"])
         await transport.serve(CoreTest.frame(0, #"{"error":{"code":-32602,"data":{"hint":"","kind":"invalid_params"},"message":"too large"},"id":4,"jsonrpc":"2.0"}"#))
         let refused = await outcome
@@ -269,7 +275,8 @@ final class HerdrCoreLiveTests: XCTestCase {
     func testAnUnansweredWriteIsntRepeated() async throws {
         let clock = ManualClock()
         let (transport, watcher, live) = try await following(version: 7, Self.tabbed, clock: clock)
-        async let outcome = live.write(.renameTab(id: "t", name: "build"))
+        let layout = try Self.layout(7, Self.tabbed)
+        async let outcome = live.write(.renameTab(id: "t", name: "build"), in: layout)
         try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set"])
         clock.advance(by: .seconds(11))
         try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set", "doc.get"])
@@ -289,12 +296,14 @@ final class HerdrCoreLiveTests: XCTestCase {
         XCTAssertEqual(state.document?.spaces.first?.tabs.first?.name, "build")
     }
 
-    /// One write at a time, each made in the document the one before left, at the version it left.
+    /// One write at a time. An edit made before the one ahead of it was written goes in the layout that write left, at
+    /// the version it left: a connection's own writes overtake nothing.
     func testEditsGoOneAtATimeEachAtTheVersionBefore() async throws {
         let (transport, watcher, live) = try await following(version: 7, Self.tabbed)
-        async let first = live.write(.renameTab(id: "t", name: "build"))
+        let layout = try Self.layout(7, Self.tabbed)
+        async let first = live.write(.renameTab(id: "t", name: "build"), in: layout)
         try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set"])
-        async let second = live.write(.renameSpace(id: "s", name: "mine"))
+        async let second = live.write(.renameSpace(id: "s", name: "mine"), in: layout)
         try await Task.sleep(for: .milliseconds(100))
         let waiting = try await Self.calls(transport)
         XCTAssertEqual(waiting.map(\.method), Self.reads(2) + ["doc.set"])
@@ -309,10 +318,91 @@ final class HerdrCoreLiveTests: XCTestCase {
         XCTAssertEqual(state.document?.spaces.map(\.name), ["mine"])
     }
 
+    /// A write core doesn't answer, after which core holds the layout as it was, changed nothing anywhere: no notice,
+    /// and core's next change of the layout says whether it took the write late.
+    func testAnUnansweredWriteWithTheLayoutAsItWasIsUnanswered() async throws {
+        let clock = ManualClock()
+        let (transport, watcher, live) = try await following(version: 7, Self.tabbed, clock: clock)
+        let layout = try Self.layout(7, Self.tabbed)
+        async let outcome = live.write(.renameTab(id: "t", name: "build"), in: layout)
+        try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set"])
+        clock.advance(by: .seconds(11))
+        try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set", "doc.get"])
+        await transport.serve(CoreTest.reply(5, Self.result(version: 7, Self.tabbed)))
+        let unanswered = await outcome
+        XCTAssertEqual(unanswered, .unanswered)
+        XCTAssertNil(HerdrCoreScreenModel.message(unanswered))
+        let state = try await watcher.state { _ in true }
+        XCTAssertEqual(state.document?.version, 7)
+        XCTAssertEqual(state.document?.spaces.first?.tabs.first?.name, "")
+    }
+
+    /// An edit waiting while a read brings another screen's layout is dropped unwritten, as the desktop drops what it
+    /// hasn't sent when a read replaces its layout, and says the layout changed elsewhere.
+    func testAnEditOvertakenByAnotherScreensLayoutIsntWritten() async throws {
+        let (transport, watcher, live) = try await following(version: 7, Self.tabbed)
+        await transport.serve(CoreTest.frame(3, Self.docEvent(8)))
+        try await Self.waitForCalls(transport, Self.reads(3))
+        let layout = try Self.layout(7, Self.tabbed)
+        async let outcome = live.write(.renameTab(id: "t", name: "build"), in: layout)
+        await transport.serve(CoreTest.reply(4, Self.result(version: 8, Self.elsewhere)))
+        let dropped = await outcome
+        XCTAssertEqual(dropped, .changedElsewhere)
+        let state = try await watcher.state { $0.document?.version == 8 }
+        XCTAssertEqual(state.document?.spaces.map(\.name), ["play"])
+        try await Task.sleep(for: .milliseconds(100))
+        let calls = try await Self.calls(transport)
+        XCTAssertEqual(calls.map(\.method), Self.reads(3))
+    }
+
+    /// An edit overtaken by a layout that holds it already says nothing, and writes nothing.
+    func testAnEditOvertakenByALayoutHoldingItIsWritten() async throws {
+        let (transport, _, live) = try await following(version: 7, Self.tabbed)
+        await transport.serve(CoreTest.frame(3, Self.docEvent(8)))
+        try await Self.waitForCalls(transport, Self.reads(3))
+        await transport.serve(CoreTest.reply(4, Self.result(version: 8, Self.renamedTab)))
+        let layout = try Self.layout(7, Self.tabbed)
+        let outcome = await live.write(.renameTab(id: "t", name: "build"), in: layout)
+        XCTAssertEqual(outcome, .written)
+        try await Task.sleep(for: .milliseconds(100))
+        let calls = try await Self.calls(transport)
+        XCTAssertEqual(calls.map(\.method), Self.reads(3))
+    }
+
+    /// A read that finds the version the edit was made in overtakes nothing: the edit is written at that version.
+    func testAnEditWaitingBehindAReadOfItsOwnVersionIsWritten() async throws {
+        let (transport, _, live) = try await following(version: 7, Self.tabbed)
+        await transport.serve(CoreTest.frame(3, Self.docEvent(8)))
+        try await Self.waitForCalls(transport, Self.reads(3))
+        let layout = try Self.layout(7, Self.tabbed)
+        async let outcome = live.write(.renameTab(id: "t", name: "build"), in: layout)
+        await transport.serve(CoreTest.reply(4, Self.result(version: 7, Self.tabbed)))
+        let calls = try await Self.waitForCalls(transport, Self.reads(3) + ["doc.set"])
+        XCTAssertEqual(calls.last?.params, #"{"name":"herdr-app","value":\#(Self.renamedTab),"version":7}"#)
+        await transport.serve(CoreTest.reply(5, #"{"version":8}"#))
+        let written = await outcome
+        XCTAssertEqual(written, .written)
+    }
+
+    /// An edit that leaves the layout as it is isn't written, as the desktop writes only a layout that differs from the
+    /// one stored, and says nothing.
+    func testAnEditThatChangesNothingIsntWritten() async throws {
+        let (transport, _, live) = try await following(version: 7, Self.tabbed)
+        let layout = try Self.layout(7, Self.tabbed)
+        let unnamed = await live.write(.renameTab(id: "t", name: " "), in: layout)
+        let same = await live.write(.renameSpace(id: "s", name: "work "), in: layout)
+        XCTAssertEqual([unnamed, same], [.unchanged, .unchanged])
+        XCTAssertNil(HerdrCoreScreenModel.message(.unchanged))
+        try await Task.sleep(for: .milliseconds(100))
+        let calls = try await Self.calls(transport)
+        XCTAssertEqual(calls.map(\.method), Self.reads(2))
+    }
+
     /// An edit of what isn't in the layout isn't written.
     func testAnEditOfWhatIsntThereIsntWritten() async throws {
         let (transport, _, live) = try await following(version: 7, Self.tabbed)
-        let outcome = await live.write(.renameTab(id: "gone", name: "x"))
+        let layout = try Self.layout(7, Self.tabbed)
+        let outcome = await live.write(.renameTab(id: "gone", name: "x"), in: layout)
         XCTAssertEqual(outcome, .notFound)
         try await Task.sleep(for: .milliseconds(100))
         let calls = try await Self.calls(transport)
@@ -322,13 +412,14 @@ final class HerdrCoreLiveTests: XCTestCase {
     /// A write the connection ends under, or one asked after, is ended: the next connection's read says what core holds.
     func testAWriteTheConnectionEndsUnderIsEnded() async throws {
         let (transport, watcher, live) = try await following(version: 7, Self.tabbed)
-        async let outcome = live.write(.renameTab(id: "t", name: "build"))
+        let layout = try Self.layout(7, Self.tabbed)
+        async let outcome = live.write(.renameTab(id: "t", name: "build"), in: layout)
         try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set"])
         await transport.finishServing()
         let ended = await outcome
         XCTAssertEqual(ended, .ended)
         _ = try await watcher.end()
-        let after = await live.write(.renameTab(id: "t", name: "x"))
+        let after = await live.write(.renameTab(id: "t", name: "x"), in: layout)
         XCTAssertEqual(after, .ended)
     }
 
@@ -388,6 +479,10 @@ final class HerdrCoreLiveTests: XCTestCase {
         try await Self.waitForCalls(transport, Self.reads(2))
         await transport.serve(CoreTest.reply(3, Self.result(version: version, document)))
         return (transport, watcher, live)
+    }
+
+    private static func layout(_ version: UInt64, _ value: String) throws -> HerdrCoreLayoutDocument {
+        try HerdrCoreLayoutDocument(value: HerdrCoreJSON(parsing: Array(value.utf8)), version: version)
     }
 
     /// The methods called: the subscription, then `count` reads of the document.

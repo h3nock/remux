@@ -77,14 +77,15 @@ final class HerdrCoreLink {
         return live.document
     }
 
-    /// Makes `edit` in the current connection's layout and writes it at the version read; `live` follows what came of
-    /// it. Returns once core has answered, or the connection ended. Never repeated: a connection that ends first is
-    /// `.ended`, and the next connection's read says whether core holds it.
-    func write(_ edit: HerdrCoreLayoutDocument.Edit) async -> HerdrCoreLayoutWrite {
+    /// Writes `edit`, made in `layout`, on the current connection, in the layout it holds unless another screen's has
+    /// overtaken `layout`; `live` follows what came of it. Returns once core has answered, or the connection ended.
+    /// Never repeated: a connection that ends first is `.ended`, and the next connection's read says whether core
+    /// holds it.
+    func write(_ edit: HerdrCoreLayoutDocument.Edit, in layout: HerdrCoreLayoutDocument) async -> HerdrCoreLayoutWrite {
         guard case .connected(let connected) = state, let following, following.generation == connected.generation else {
             return .ended
         }
-        return await following.live.write(edit)
+        return await following.live.write(edit, in: layout)
     }
 
     /// Opens core, once, from idle.
