@@ -92,14 +92,16 @@ final class HerdrCoreTerminalScreenAdapter: ObservableObject {
     }
 
     /// The terminal on screen fills the terminal area; the other terminals of its tab are placed for the pane map
-    /// only, from the layout's tree (`mapFrames`).
+    /// only, from the layout's tree (`mapFrames`). A map tile gives a terminal's folder and, as a Herdr TUI tile gives
+    /// a pane's name, the name a person gave its pane on the desktop, else what runs in it.
     private var viewportProjection: GhosttyTerminalViewportPresentationProjection {
         guard let model, let drawn = model.surface?.address, let grid = model.grid else { return .empty }
         let full = GhosttyTerminalGridRect(x: 0, y: 0, columns: UInt32(grid.columns), rows: UInt32(grid.rows))
         let view = model.view
         let tab = view.index(of: drawn).map { view.tabs[$0] }
         let terminals = tab?.terminals ?? [drawn]
-        let map = tab.map { Self.mapFrames(root: model.layoutRoot(ofTab: $0.id), terminals: $0.terminals) } ?? [:]
+        let root = tab.flatMap { model.layoutRoot(ofTab: $0.id) }
+        let map = tab.map { Self.mapFrames(root: root, terminals: $0.terminals) } ?? [:]
         let panes = terminals.map { address in
             let record = model.record(address)
             return GhosttyTerminalViewportPresentationProjection.Pane(
@@ -107,7 +109,7 @@ final class HerdrCoreTerminalScreenAdapter: ObservableObject {
                 normalFrame: map[address] ?? full,
                 visibleFrame: address == drawn ? full : nil,
                 isFocused: address == drawn,
-                currentCommand: record?.foreground?.name ?? "",
+                currentCommand: Self.paneName(of: address, in: root) ?? record?.foreground?.name ?? "",
                 currentPath: record.map(Self.folder) ?? ""
             )
         }
@@ -125,6 +127,11 @@ final class HerdrCoreTerminalScreenAdapter: ObservableObject {
     /// Where a terminal is now: what runs there, else where it started.
     private static func folder(_ terminal: HerdrCoreTerminal) -> String {
         terminal.foreground.flatMap { $0.cwd.isEmpty ? nil : $0.cwd } ?? terminal.cwd
+    }
+
+    /// The name a person gave a terminal's pane on the desktop, which the layout keeps; nil for none.
+    private static func paneName(of address: String, in root: HerdrCoreLayoutDocument.Node?) -> String? {
+        root?.title(of: address).flatMap { $0.isEmpty ? nil : $0 }
     }
 
     /// The side of the square grid the pane map's places are on: fine enough to keep apart any tree a person makes.
@@ -478,10 +485,8 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
     private func contents(of tab: HerdrCoreSpaceView.Tab) -> GhosttyWindowSelectionSheetRenderProjection.Contents {
         let focused = (tab.terminals.first { $0 == model?.surface?.address } ?? model?.view.focused(in: tab))
         let record = focused.flatMap { model?.record($0) }
-        let title = focused.flatMap { model?.layoutRoot(ofTab: tab.id)?.title(of: $0) }
-        let activity = record.map { terminal in
-            title.flatMap { $0.isEmpty ? nil : $0 } ?? HerdrCoreListing.folderName(Self.folder(terminal))
-        }
+        let name = focused.flatMap { Self.paneName(of: $0, in: model?.layoutRoot(ofTab: tab.id)) }
+        let activity = record.map { terminal in name ?? HerdrCoreListing.folderName(Self.folder(terminal)) }
         return GhosttyWindowSelectionSheetRenderProjection.Contents(
             name: tab.name,
             programs: Array(repeating: .terminal, count: min(tab.terminals.count, 3)),
