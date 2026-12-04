@@ -126,6 +126,11 @@ struct HerdrCoreTerminalSnapshot: HerdrCoreSequenced, Equatable {
         terminals = try container.decode([Record].self, forKey: .terminals).compactMap(\.terminal)
     }
 
+    /// Every terminal's grid now, as a `missed` gives it after events that may have resized any of them.
+    var sizes: [HerdrCoreTerminalSize] {
+        terminals.map { HerdrCoreTerminalSize(terminal: $0.address, columns: $0.columns, rows: $0.rows) }
+    }
+
     private struct Record: Decodable {
         let terminal: HerdrCoreTerminal?
 
@@ -192,6 +197,11 @@ struct HerdrCoreEvent: HerdrCoreSequenced, Equatable {
     /// The terminal's address; nil on a document's event.
     let terminal: String?
     let change: Change
+
+    var sizes: [HerdrCoreTerminalSize] {
+        guard let terminal, case .size(let columns, let rows) = change else { return [] }
+        return [HerdrCoreTerminalSize(terminal: terminal, columns: columns, rows: rows)]
+    }
 
     private enum CodingKeys: String, CodingKey {
         case seq, type, terminal, data, machine

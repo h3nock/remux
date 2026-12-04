@@ -107,9 +107,11 @@ final class HerdrCoreTerminalScreenAdapter: ObservableObject {
         return GhosttyRuntimeSurfaceTopologySnapshot(topLevels: topLevels, selectedTopLevelID: selected.map { topLevels[$0].id })
     }
 
-    /// The terminal on screen fills the terminal area; the other terminals of its tab are placed for the pane map
-    /// only, from the layout's tree (`mapFrames`). A map tile gives a terminal's folder and, as a Herdr TUI tile gives
-    /// a pane's name, the name a person gave its pane on the desktop, else what runs in it.
+    /// The terminal on screen takes the terminal area at the grid core holds it at, the phone's unless another client
+    /// took the size, shown as a tmux window another client sized is: at the phone's cell, centred when narrower, cut
+    /// at the right when wider. The other terminals of its tab are placed for the pane map only, from the layout's
+    /// tree (`mapFrames`). A map tile gives a terminal's folder and, as a Herdr TUI tile gives a pane's name, the name
+    /// a person gave its pane on the desktop, else what runs in it.
     private var viewportProjection: GhosttyTerminalViewportPresentationProjection {
         guard let model, let shown = shownAddress, let grid = model.grid else { return .empty }
         let full = GhosttyTerminalGridRect(x: 0, y: 0, columns: UInt32(grid.columns), rows: UInt32(grid.rows))
@@ -365,13 +367,15 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
 
     // MARK: Topology actions
 
+    /// A core session takes the size each time it comes on screen or to the front, by attaching or by telling core it
+    /// has the keys, so these have nothing to add; opening the Tabs or the Panes touches no terminal.
     func reclaimActiveTmuxViewport() {}
 
     func claimActiveTmuxViewportIfNeeded() {}
 
     func refreshPaneMetadata(inTopLevel id: UUID) {}
 
-    /// A tile of the pane map: its terminal.
+    /// A tile of the pane map, or a tap on the terminal: its terminal.
     func focusPane(_ id: UUID) -> GhosttyTerminalActionOutcome {
         guard let model, let address = addressesBySurfaceID[id], model.view.index(of: address) != nil else {
             return .missingTarget(.pane(id))

@@ -56,8 +56,10 @@ struct HerdrCoreCall<Value: Sendable>: Sendable {
 enum HerdrCoreStreamEvent: Equatable, Sendable {
     /// Terminal bytes, which the reader credits once consumed (`HerdrCoreConnection.credit(_:bytes:)`).
     case data([UInt8])
-    /// The terminal's grid, for an observer whose attach confirmed `resize_notifications`: it applies before the
-    /// data after it.
+    /// The terminal's grid changed: it applies before the data after it. Core sends it on the stream to an observer
+    /// whose attach confirmed `resize_notifications`, and a typing viewer hears it only from a subscription's `size`
+    /// event (`viewers.rs` `apply_size`), which the connection puts here where it reads it, between the bytes read
+    /// before it and those after.
     case resize(columns: UInt16, rows: UInt16)
     /// Core ended the stream; nothing follows. Nil when it gave no reason it could read.
     case closed(HerdrCoreStreamEnd?)
@@ -166,7 +168,8 @@ actor HerdrCoreConnection {
     }
 
     private enum Receiver {
-        case stream(AsyncThrowingStream<HerdrCoreStreamEvent, Error>.Continuation)
+        /// An attach stream, and the address of its terminal.
+        case stream(AsyncThrowingStream<HerdrCoreStreamEvent, Error>.Continuation, terminal: String)
         case events(any EventReceiver)
 
         var isEvents: Bool {
@@ -176,7 +179,7 @@ actor HerdrCoreConnection {
 
         func finish(throwing error: Error?) {
             switch self {
-            case .stream(let continuation): continuation.finish(throwing: error)
+            case .stream(let continuation, _): continuation.finish(throwing: error)
             case .events(let receiver): receiver.finish(throwing: error)
             }
         }
@@ -377,8 +380,9 @@ actor HerdrCoreConnection {
     }
 
     /// Attaches to a terminal, once `open()` has returned. Its stream gets no credit but what its reader gives
-    /// (`credit(_:bytes:)`), so a stream nobody draws stops at core's window.
-    func attach<Reply: HerdrCoreChannelReply>(
+    /// (`credit(_:bytes:)`), so a stream nobody draws stops at core's window. It carries the terminal's grid as this
+    /// connection's subscription tells it, from the reply on.
+    func attach<Reply: HerdrCoreAttachReply>(
         _ params: some Encodable & Sendable,
         returning: Reply.Type,
         timeout: Duration? = nil
@@ -396,7 +400,7 @@ actor HerdrCoreConnection {
             self?.closeWhenAbandoned(continuation, channel: reply.channel)
             return Opened(
                 channel: reply.channel,
-                receiver: .stream(continuation),
+                receiver: .stream(continuation, terminal: reply.address),
                 result: HerdrCoreAttachment(reply: reply, events: events)
             )
         })
@@ -605,11 +609,14 @@ actor HerdrCoreConnection {
         }
         switch (receiver, frame.kind) {
         case (.events(let events), .data):
-            let unread = try events.receive(frame.payload, using: decoder)
-            credit(frame.channel, bytes: unread)
-        case (.stream(let stream), .data):
+            let read = try events.receive(frame.payload, using: decoder)
+            credit(frame.channel, bytes: read.unread)
+            for size in read.sizes {
+                deliver(size)
+            }
+        case (.stream(let stream, _), .data):
             stream.yield(.data(frame.payload))
-        case (.stream(let stream), .resize) where frame.payload.count == 4:
+        case (.stream(let stream, _), .resize) where frame.payload.count == 4:
             let payload = frame.payload
             stream.yield(.resize(
                 columns: UInt16(payload[0]) | UInt16(payload[1]) << 8,
@@ -618,7 +625,7 @@ actor HerdrCoreConnection {
         case (_, .close):
             receivers[frame.channel] = nil
             outbox.withLock { _ = $0.owed.removeValue(forKey: frame.channel) }
-            if case .stream(let stream) = receiver {
+            if case .stream(let stream, _) = receiver {
                 // The stream is over whatever its reason says.
                 let end = frame.payload.isEmpty ? nil : try? decoder.decode(HerdrCoreStreamEnd.self, from: Data(frame.payload))
                 stream.yield(.closed(end))
@@ -627,6 +634,15 @@ actor HerdrCoreConnection {
             updateDeadline()
         default:
             break
+        }
+    }
+
+    /// A grid core gave a terminal reaches each of its attach streams before the bytes read after it, so a typing
+    /// viewer's terminal changes grid where core's own screen did, as closely as core's turns between channels allow
+    /// (`wire.rs` `Outbox::next_frame`). A stream opened later starts from its attach's grid.
+    private func deliver(_ size: HerdrCoreTerminalSize) {
+        for case .stream(let stream, let terminal) in receivers.values where terminal == size.terminal {
+            stream.yield(.resize(columns: size.columns, rows: size.rows))
         }
     }
 
@@ -823,8 +839,8 @@ actor HerdrCoreConnection {
 /// An events channel's reader and its subscriber, as the connection holds them whatever their types.
 private protocol EventReceiver: AnyObject {
     /// Delivers what `payload` completes. Returns the bytes no notification carries to its reader, which are
-    /// credited now.
-    func receive(_ payload: [UInt8], using decoder: JSONDecoder) throws -> Int
+    /// credited now, and the grids the notifications give terminals, in order.
+    func receive(_ payload: [UInt8], using decoder: JSONDecoder) throws -> (unread: Int, sizes: [HerdrCoreTerminalSize])
     func finish(throwing error: Error?)
 }
 
@@ -844,14 +860,16 @@ private final class EventChannel<Snapshot: HerdrCoreSequenced, Event: HerdrCoreS
     /// them all, as Herdr's desktop credits a frame after applying it (`window.rs`). A frame that completes none,
     /// the start of a long line or heartbeats, is credited without waiting for the reader, so a line longer than the
     /// window can finish.
-    func receive(_ payload: [UInt8], using decoder: JSONDecoder) throws -> Int {
+    func receive(_ payload: [UInt8], using decoder: JSONDecoder) throws -> (unread: Int, sizes: [HerdrCoreTerminalSize]) {
         var held: HerdrCoreNotification<Snapshot, Event>?
+        var sizes: [HerdrCoreTerminalSize] = []
         defer { if let held { continuation.yield((held, payload.count)) } }
         try reader.take(payload, using: decoder) { notification in
             if let held { continuation.yield((held, 0)) }
             held = notification
+            sizes += notification.sizes
         }
-        return held == nil ? payload.count : 0
+        return (held == nil ? payload.count : 0, sizes)
     }
 
     func finish(throwing error: Error?) {

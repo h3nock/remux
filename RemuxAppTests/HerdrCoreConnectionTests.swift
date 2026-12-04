@@ -320,6 +320,40 @@ final class HerdrCoreConnectionTests: XCTestCase {
         XCTAssertNil(finish)
     }
 
+    /// A typing viewer hears its terminal's new grid only in the subscription's `size` event (`viewers.rs`
+    /// `apply_size`): it reaches each stream of that terminal between the bytes read before it and those after, and
+    /// no other terminal's.
+    func testASizeEventReachesItsTerminalsStreamsBetweenTheBytesAroundIt() async throws {
+        let (transport, connection) = try await opened()
+        let subscribing = try await connection.subscribe(snapshot: HerdrCoreTerminalSnapshot.self, event: HerdrCoreEvent.self)
+        await transport.serve(CoreTest.reply(1, #"{"channel":3,"seq":5,"terminals":[]}"#))
+        let subscription = try await subscribing.value
+        let first = try await connection.attach(CoreTestAttachParams(terminal: "t1", cols: 60, rows: 12), returning: CoreTestAttachReply.self)
+        await transport.serve(CoreTest.reply(2, Self.attachResult(channel: 4)))
+        let second = try await connection.attach(CoreTestAttachParams(terminal: "t1", cols: 60, rows: 12), returning: CoreTestAttachReply.self)
+        await transport.serve(CoreTest.reply(3, Self.attachResult(channel: 5)))
+        let other = try await connection.attach(CoreTestAttachParams(terminal: "t2", cols: 60, rows: 12), returning: CoreTestAttachReply.self)
+        await transport.serve(CoreTest.reply(4, #"{"automatic_input":true,"channel":6,"resize_notifications":false,"terminal":{"address":"t2","cols":60,"rows":12}}"#))
+        let streams = [try await first.value, try await second.value, try await other.value].map(\.events)
+
+        let sized = CoreTest.event(6, type: "size", terminal: "t1", data: #"{"cols":132,"rows":40}"#)
+        await transport.serve(CoreTest.frame(4, "before") + CoreTest.frame(6, "t2 before")
+            + CoreTest.frame(3, sized)
+            + CoreTest.frame(4, "after") + CoreTest.frame(5, "after") + CoreTest.frame(6, "t2 after")
+            + [4, 5, 6].flatMap { HerdrCoreFrame(channel: $0, kind: .close, payload: []).bytes })
+        var heard: [[HerdrCoreStreamEvent]] = []
+        for stream in streams {
+            heard.append(try await Self.drain(stream).0)
+        }
+
+        withExtendedLifetime(subscription) {}
+        XCTAssertEqual(heard, [
+            [.data(Array("before".utf8)), .resize(columns: 132, rows: 40), .data(Array("after".utf8)), .closed(nil)],
+            [.resize(columns: 132, rows: 40), .data(Array("after".utf8)), .closed(nil)],
+            [.data(Array("t2 before".utf8)), .data(Array("t2 after".utf8)), .closed(nil)],
+        ])
+    }
+
     /// A stream its reader lets go of closes its channel at once, with nothing more from core needed.
     func testAStreamItsReaderDropsIsClosedAtOnce() async throws {
         let (transport, connection) = try await opened()

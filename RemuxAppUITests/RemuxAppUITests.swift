@@ -2990,6 +2990,12 @@ final class RemuxAppUITests: XCTestCase {
                     )
                     if let gap = step.seconds { RunLoop.current.run(until: Date().addingTimeInterval(gap)) }
                 }
+            case "tap-screen":
+                // A tap on the terminal, a third of the way down its middle.
+                let screen = app.otherElements["terminal.screen"].firstMatch
+                XCTAssertTrue(screen.waitForExistence(timeout: 5))
+                mark("tap")
+                screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
             case "drag-hold":
                 // A slow swipe toward `text` that holds still with the finger down for `seconds`, for a frame mid-way.
                 let screen = app.otherElements["terminal.screen"].firstMatch

@@ -38,7 +38,8 @@ final class HerdrCorePaneTests: XCTestCase {
     }
 
     /// Chunks go into the terminal in the order core sent them; core hears "send more" once 64 KiB are in; the
-    /// terminal is handed over once, after the first chunk, at the grid core drew it for.
+    /// terminal is handed over once, after the first chunk, at the grid core drew it for: the grid the attach asked,
+    /// which core applies before it paints (`viewers.rs` `attach`), whatever the record it read after.
     func testFeedsInOrderCreditsIn64KiBStepsAndHandsTheTerminalOverOnce() async throws {
         let (transport, connection) = try await opened()
         let producers = CorePaneProducers()
@@ -57,11 +58,106 @@ final class HerdrCorePaneTests: XCTestCase {
         let written = try await CoreTest.waitForWritten(transport) { $0.contains { $0.kind == .credit } }
         XCTAssertEqual(written.filter { $0.kind == .credit }, [.credit(4, count: 80_005)])
         XCTAssertEqual(producers.fed, [Array("paint".utf8), big, big])
-        // The phone's grid is a row taller than the one core answered at: the terminal is made at core's, then takes
-        // the phone's, which core hears.
-        XCTAssertEqual(producers.sizes, [[50, 40], [50, 41]])
-        XCTAssertTrue(written.contains(.resize(4, columns: 50, rows: 41)))
+        XCTAssertEqual(producers.sizes, [[50, 41]])
+        XCTAssertFalse(written.contains { $0.kind == .resize }, "core heard the grid it was asked for again")
         XCTAssertEqual([columns, rows], [50, 41])
+    }
+
+    /// Core gave the terminal another grid (a `size` event): the phone's terminal takes it between the bytes core sent
+    /// before it and those after, says so, and core hears nothing back.
+    func testASizeEventResizesTheTerminalBetweenTheBytesAroundItAndTellsCoreNothing() async throws {
+        let (transport, connection) = try await opened()
+        let subscription = try await Self.subscribed(transport, connection)
+        let producers = CorePaneProducers()
+        let pane = HerdrCorePane(
+            connection: connection, address: "t1", geometry: Self.phone, display: Self.display, makeProducer: producers.factory
+        )
+        let running = Task { await pane.run() }
+        defer { running.cancel() }
+        let attach = try await Self.waitForTheAttach(transport)
+        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 4, columns: 50, rows: 41)) + CoreTest.frame(4, "paint"))
+        _ = await Self.next(pane.updates)
+
+        await transport.serve(CoreTest.frame(4, "before") + CoreTest.frame(3, Self.sized(6, columns: 132, rows: 40))
+            + CoreTest.frame(4, "after"))
+        let resized = await Self.next(pane.updates)
+        guard case .resized(132, 40) = resized else { return XCTFail("got \(String(describing: resized))") }
+        try await Self.waitUntil { producers.log.count == 5 }
+        try await Task.sleep(for: .milliseconds(100))
+
+        withExtendedLifetime(subscription) {}
+        XCTAssertEqual(producers.log, [
+            .size(50, 41), .feed(Array("paint".utf8)), .feed(Array("before".utf8)), .size(132, 40), .feed(Array("after".utf8)),
+        ])
+        let sent = try await CoreTest.writtenFrames(transport).filter { $0.channel == 4 && $0.kind != .credit }
+        XCTAssertEqual(sent, [], "the phone answered core's size")
+    }
+
+    /// A tap sends the phone's grid once on the open stream, changed or not, as the desktop does on each click in a
+    /// pane (`terminal.rs` `on_mouse_down`), and not FOCUS; the terminal keeps core's grid until core gives it the
+    /// phone's. A grid the phone already sent isn't sent again for a size event.
+    func testATapSendsThePhonesGridOnceEvenUnchanged() async throws {
+        let (transport, connection) = try await opened()
+        let subscription = try await Self.subscribed(transport, connection)
+        let producers = CorePaneProducers()
+        let pane = HerdrCorePane(
+            connection: connection, address: "t1", geometry: Self.phone, display: Self.display, makeProducer: producers.factory
+        )
+        let running = Task { await pane.run() }
+        defer { running.cancel() }
+        let attach = try await Self.waitForTheAttach(transport)
+        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 4, columns: 50, rows: 41)) + CoreTest.frame(4, "paint"))
+        _ = await Self.next(pane.updates)
+        await transport.serve(CoreTest.frame(3, Self.sized(6, columns: 132, rows: 40)))
+        _ = await Self.next(pane.updates)
+        pane.update(geometry: Self.phone, display: Self.display, focused: false)
+
+        pane.touched()
+        _ = try await CoreTest.waitForWritten(transport) { $0.contains(.resize(4, columns: 50, rows: 41)) }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(producers.sizes, [[50, 41], [132, 40]], "the terminal took the size before core gave it")
+        await transport.serve(CoreTest.frame(3, Self.sized(7, columns: 50, rows: 41)))
+        let back = await Self.next(pane.updates)
+        guard case .resized(50, 41) = back else { return XCTFail("got \(String(describing: back))") }
+        pane.update(geometry: Self.phone, display: Self.display, focused: false)
+        pane.touched()
+        let written = try await CoreTest.waitForWritten(transport) { $0.filter { $0.kind == .resize }.count == 2 }
+        try await Task.sleep(for: .milliseconds(100))
+
+        withExtendedLifetime(subscription) {}
+        XCTAssertEqual(producers.sizes, [[50, 41], [132, 40], [50, 41]])
+        let sent = try await CoreTest.writtenFrames(transport).filter { $0.channel == 4 && $0.kind != .credit }
+        XCTAssertEqual(sent, [.resize(4, columns: 50, rows: 41), .resize(4, columns: 50, rows: 41)])
+        XCTAssertEqual(written.filter { $0.kind == .focus }, [])
+    }
+
+    /// The phone's grid moved while core answered: the stream painted for the old grid is closed unread and the attach
+    /// asked again at the new grid, as the desktop does (app `terminal.rs` `attached`).
+    func testAGridThatMovesWhileAttachingDropsThatStreamAndAttachesAgain() async throws {
+        let (transport, connection) = try await opened()
+        let producers = CorePaneProducers()
+        let pane = HerdrCorePane(
+            connection: connection, address: "t1", geometry: Self.phone, display: Self.display, makeProducer: producers.factory
+        )
+        let running = Task { await pane.run() }
+        defer { running.cancel() }
+        let first = try await Self.waitForTheAttach(transport)
+        let landscape = HerdrCorePane.Geometry(columns: 93, rows: 18, cell: Self.cell)
+        pane.update(geometry: landscape, display: Self.display, focused: false)
+        await transport.serve(CoreTest.reply(first, Self.attached(channel: 4, columns: 50, rows: 41)) + CoreTest.frame(4, "old paint"))
+
+        let second = try await Self.waitForTheAttach(transport, count: 2)
+        let calls = try await Self.attachCalls(transport)
+        XCTAssertEqual(calls.map { [$0["cols"] as? Int, $0["rows"] as? Int] }, [[50, 41], [93, 18]])
+        await transport.serve(CoreTest.reply(second, Self.attached(channel: 5, columns: 93, rows: 18)) + CoreTest.frame(5, "new paint"))
+        let shown = await Self.next(pane.updates)
+        guard case .terminal(_, 93, 18) = shown else { return XCTFail("got \(String(describing: shown))") }
+        try await Task.sleep(for: .milliseconds(100))
+
+        XCTAssertEqual(producers.fed, [Array("new paint".utf8)])
+        XCTAssertEqual(producers.sizes, [[93, 18]])
+        let sent = try await CoreTest.writtenFrames(transport).filter { $0.channel != 0 && $0.kind != .credit }
+        XCTAssertEqual(sent, [.close(4)], "core heard the new grid other than by the attach")
     }
 
     /// Each chunk, once in the terminal, is told as a change, so the screen reads what the program shows now, as a
@@ -108,7 +204,7 @@ final class HerdrCorePaneTests: XCTestCase {
     }
 
     /// Core hears the size, the display and the keys only when they change, the display whole; the phone's terminal
-    /// takes the new size.
+    /// keeps core's grid until core gives it the new one.
     func testSizeFocusAndDisplayGoOnlyWhenTheyChange() async throws {
         let (transport, connection) = try await opened()
         let producers = CorePaneProducers()
@@ -139,7 +235,7 @@ final class HerdrCorePaneTests: XCTestCase {
             .facts(4, Array(##"{"bg":"#000000","cell":[24,53],"fg":"#ffffff"}"##.utf8)),
             .focus(4, focused: false),
         ])
-        XCTAssertEqual(producers.sizes.last, [93, 18])
+        XCTAssertEqual(producers.sizes, [[50, 41]])
     }
 
     func testARefusedAttachEndsWithCoresError() async throws {
@@ -183,10 +279,50 @@ final class HerdrCorePaneTests: XCTestCase {
         return (transport, connection)
     }
 
-    /// The attach call, once written: core's answers to it can't come before.
+    /// The `count`th attach call's id, once written: core's answers to it can't come before.
     @discardableResult
-    private static func waitForTheAttach(_ transport: FakeBridgeTransport) async throws -> [HerdrCoreFrame] {
-        try await CoreTest.waitForWritten(transport) { !$0.isEmpty }
+    private static func waitForTheAttach(_ transport: FakeBridgeTransport, count: Int = 1) async throws -> UInt64 {
+        try await CoreTest.waitForWritten(transport) { ((try? attaches($0)) ?? []).count >= count }
+        let written = try await CoreTest.writtenFrames(transport)
+        return try attaches(written)[count - 1].id
+    }
+
+    private static func attachCalls(_ transport: FakeBridgeTransport) async throws -> [[String: Any]] {
+        try attaches(try await CoreTest.writtenFrames(transport)).map(\.params)
+    }
+
+    private static func attaches(_ frames: [HerdrCoreFrame]) throws -> [(id: UInt64, params: [String: Any])] {
+        try frames.compactMap { frame in
+            guard frame.channel == 0, frame.kind == .data,
+                  let call = try JSONSerialization.jsonObject(with: Data(frame.payload)) as? [String: Any],
+                  call["method"] as? String == "terminal.attach", let id = call["id"] as? Int
+            else { return nil }
+            return (UInt64(id), call["params"] as? [String: Any] ?? [:])
+        }
+    }
+
+    /// The terminals' events on channel 3, as the app's link subscribes for them on the pane's connection.
+    private static func subscribed(
+        _ transport: FakeBridgeTransport,
+        _ connection: HerdrCoreConnection
+    ) async throws -> HerdrCoreSubscription<HerdrCoreTerminalSnapshot, HerdrCoreEvent> {
+        let subscribing = try await connection.subscribe(snapshot: HerdrCoreTerminalSnapshot.self, event: HerdrCoreEvent.self)
+        await transport.serve(CoreTest.reply(1, #"{"channel":3,"seq":5,"terminals":[]}"#))
+        return try await subscribing.value
+    }
+
+    private static func sized(_ seq: UInt64, columns: Int, rows: Int) -> String {
+        CoreTest.event(seq, type: "size", terminal: "t1", data: #"{"cols":\#(columns),"rows":\#(rows)}"#)
+    }
+
+    private struct Late: Error {}
+
+    private static func waitUntil(_ done: () -> Bool) async throws {
+        for _ in 0..<500 {
+            if done() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        throw Late()
     }
 
     private static func attached(channel: UInt32, columns: Int, rows: Int) -> String {
@@ -222,12 +358,22 @@ final class HerdrCorePaneTests: XCTestCase {
     }
 }
 
-/// Real producers that record what they're fed and the sizes they take.
+/// Real producers that record what they're fed and the sizes they take, in order.
 private final class CorePaneProducers: Sendable {
-    private let state = Mutex<(feeds: [[UInt8]], sizes: [[UInt16]])>(([], []))
+    enum Step: Equatable {
+        case feed([UInt8])
+        case size(UInt16, UInt16)
+    }
 
-    var fed: [[UInt8]] { state.withLock { $0.feeds } }
-    var sizes: [[UInt16]] { state.withLock { $0.sizes } }
+    private let state = Mutex<[Step]>([])
+
+    var log: [Step] { state.withLock { $0 } }
+    var fed: [[UInt8]] {
+        log.compactMap { if case .feed(let bytes) = $0 { bytes } else { nil } }
+    }
+    var sizes: [[UInt16]] {
+        log.compactMap { if case .size(let columns, let rows) = $0 { [columns, rows] } else { nil } }
+    }
 
     var factory: HerdrCorePane.ProducerFactory {
         { [self] columns, rows in
@@ -235,8 +381,8 @@ private final class CorePaneProducers: Sendable {
         }
     }
 
-    fileprivate func record(feed bytes: [UInt8]) { state.withLock { $0.feeds.append(bytes) } }
-    fileprivate func record(size columns: UInt16, _ rows: UInt16) { state.withLock { $0.sizes.append([columns, rows]) } }
+    fileprivate func record(feed bytes: [UInt8]) { state.withLock { $0.append(.feed(bytes)) } }
+    fileprivate func record(size columns: UInt16, _ rows: UInt16) { state.withLock { $0.append(.size(columns, rows)) } }
 
     private final class Recording: HerdrPaneProducing {
         let producer: HerdrPaneProducer
