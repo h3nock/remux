@@ -1,7 +1,9 @@
 import Foundation
+import Synchronization
 
 /// A core's terminals and its layout document, kept current over one connection as Herdr's desktop keeps its own (app
-/// `window.rs`, its events loop; `mirror_sync.rs`), and the layout's edits, written on it.
+/// `window.rs`, its events loop; `mirror_sync.rs`), and the layout's edits and the seen turns of what a person looks
+/// at, written on it.
 enum HerdrCoreLive {
     struct State: Equatable, Sendable {
         var terminals: HerdrCoreTerminals
@@ -10,9 +12,16 @@ enum HerdrCoreLive {
         var document: HerdrCoreLayoutDocument?
         /// Why the latest read of the document failed; nil while none has finished, and once one succeeds.
         var documentFailure: HerdrCoreDocumentFailure?
+        /// The turns this connection wrote as `herdr.seen` and core hasn't sent back yet, by terminal: they count as
+        /// seen from the moment they are written, as the desktop's own do (app `window.rs` `share_seen`,
+        /// `written_seen`).
+        var seenWrites: [String: UInt64] = [:]
+        /// How many times a `missed` replaced the terminals on this connection: what changed between two states that
+        /// differ in it is lost.
+        var misses: UInt64 = 0
     }
 
-    /// One connection's states, and where its layout edits go.
+    /// One connection's states, and where its layout edits and what a person looks at go.
     struct Following: Sendable {
         /// The state from the subscription's snapshot on, again whenever it changes. Each state is whole, and an
         /// iteration that falls behind gets only the newest. It throws what ended the connection, or why the
@@ -26,6 +35,13 @@ enum HerdrCoreLive {
         /// Returns once core has answered, or the connection ended.
         func write(_ edit: HerdrCoreLayoutDocument.Edit, in layout: HerdrCoreLayoutDocument) async -> HerdrCoreLayoutWrite {
             await keeper.write(edit, in: layout)
+        }
+
+        /// The terminals a person is looking at now, in place of those before; the latest call counts, from the next
+        /// state on, the snapshot's included. Each agent among them has its turn shared as seen.
+        func look(at terminals: Set<String>) {
+            keeper.sight.withLock { $0 = terminals }
+            keeper.lookAt.yield()
         }
     }
 
@@ -73,7 +89,8 @@ enum HerdrCoreLayoutWrite: Equatable, Sendable {
 }
 
 /// The one owner of a stream's state: it applies each notification as it is taken, while the document's reads and
-/// writes run beside them.
+/// writes run beside them. Seen writes are decided here too, with each notification: one for a turn on screen goes
+/// out in the state that brings the turn, and core's answers are told apart from later labels before states merge.
 private actor Keeper {
     private struct Pending {
         let edit: HerdrCoreLayoutDocument.Edit
@@ -98,11 +115,23 @@ private actor Keeper {
     private var isEnded = false
     private nonisolated let work: AsyncStream<Void>
     private nonisolated let wake: AsyncStream<Void>.Continuation
+    /// The terminals a person is looking at, as last said: each share reads it, so the newest counts even before
+    /// the keeper takes the wake that came with it.
+    nonisolated let sight = Mutex<Set<String>>([])
+    /// Wakes the keeper to share for what a person looks at now; only the newest waits.
+    nonisolated let lookAt: AsyncStream<Void>.Continuation
+    private nonisolated let looks: AsyncStream<Void>
+    /// The terminals the last share went by.
+    private var looking: Set<String> = []
+    /// The agents among them whose turn was shared as seen, and that turn, as the desktop keeps them (app `window.rs`
+    /// `looked`): once per turn while one stays looked at.
+    private var looked: [String: UInt64] = [:]
 
     init(connection: HerdrCoreConnection, continuation: AsyncThrowingStream<HerdrCoreLive.State, Error>.Continuation) {
         self.connection = connection
         self.continuation = continuation
         (work, wake) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
+        (looks, lookAt) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
     }
 
     /// Throws what ended the notifications, or `CancellationError`. `early`, a read asked with the subscription, is
@@ -112,6 +141,7 @@ private actor Keeper {
         early: HerdrCoreLayoutDocument.Read
     ) async throws {
         state = HerdrCoreLive.State(terminals: HerdrCoreTerminals(subscription.snapshot))
+        share()
         yield()
         // The read that counts goes once the subscription has answered, as the desktop's does (app `window.rs`,
         // `subscribe()` and then the read): core runs calls side by side, so the early read could miss a change the
@@ -148,10 +178,16 @@ private actor Keeper {
                 // Core closes an events channel only when its subscriber does.
                 throw HerdrCoreConnectionError.closed
             }
+            group.addTask {
+                // Never finished while the keeper lives, so only a cancellation ends it.
+                for await _ in self.looks {
+                    await self.lookChanged()
+                }
+            }
             defer { group.cancelAll() }
             try await group.next()
         }
-        // Only a cancelled read loop ends without throwing.
+        // Only a cancelled loop ends without throwing.
         throw CancellationError()
     }
 
@@ -192,16 +228,76 @@ private actor Keeper {
     }
 
     private func take(_ notification: HerdrCoreTerminalNotification) {
-        if state?.terminals.apply(notification) == true { yield() }
+        var changed = state?.terminals.apply(notification) == true
         // A snapshot holds no documents, and a document's event carries no value, so `missed` and a change to the
         // layout mean reading it again. The desktop reads again for any document on any machine, each of which it
         // mirrors (app `hc.rs` `EventLines::push`); Remux holds this core's layout alone.
         switch notification {
         case .missed:
             askRead()
+            state?.misses += 1
+            // A snapshot can't tell whether it holds this connection's seen writes: its labels decide again, as the
+            // desktop's do after one (app `window.rs`, `take_seen`'s `resynced`).
+            state?.seenWrites.removeAll()
+            changed = true
         case .event(let event):
             if case .document(HerdrCoreLayoutDocument.name, nil) = event.change { askRead() }
+            if let terminal = event.terminal, let written = state?.seenWrites[terminal], event.settles(seenWrite: written) {
+                state?.seenWrites[terminal] = nil
+                changed = true
+            }
         }
+        if share() { changed = true }
+        if changed { yield() }
+    }
+
+    private func lookChanged() {
+        if share() { yield() }
+    }
+
+    /// Shares the turn of each agent a person is looking at as `herdr.seen`, as the desktop shares it (app `window.rs`
+    /// `share_seen`; docs/labels.md): once per turn while it stays looked at, so a client that marks it unread isn't
+    /// overruled by a screen nobody watches, and only to raise it, or to set it where no client has. It counts as
+    /// seen at once, before core answers. Whether the state changed.
+    @discardableResult
+    private func share() -> Bool {
+        guard let terminals = state?.terminals else { return false }
+        let sight = sight.withLock { $0 }
+        if sight != looking {
+            looking = sight
+            // Looked away from, a terminal is shared again when it is looked at again.
+            looked = looked.filter { sight.contains($0.key) }
+        }
+        var changed = false
+        for address in looking {
+            guard let terminal = terminals[address], terminal.isLive, terminal.agentWord != nil,
+                  looked[address] != terminal.turn
+            else { continue }
+            looked[address] = terminal.turn
+            if let seen = state?.seenTurn(of: terminal), seen >= terminal.turn { continue }
+            state?.seenWrites[address] = terminal.turn
+            changed = true
+            let turn = terminal.turn
+            let connection = connection
+            Task {
+                do {
+                    try await HerdrCoreLabel.write([HerdrCoreLabel.seen: String(turn)], on: address, over: connection)
+                } catch {
+                    self.seenFailed(address, turn)
+                }
+            }
+        }
+        return changed
+    }
+
+    /// A seen write core didn't take, or didn't answer in time, is taken back, unless a label core sent back since
+    /// has settled it. Unlike the desktop, which tries again on its next half-second round while the agent is in
+    /// sight, it is written again only at the agent's next turn, or once it is looked at again: Remux has no round,
+    /// and a write per change of the terminal could be one per frame of its title.
+    private func seenFailed(_ terminal: String, _ turn: UInt64) {
+        guard state?.seenWrites[terminal] == turn else { return }
+        state?.seenWrites[terminal] = nil
+        yield()
     }
 
     private func took(_ read: Result<HerdrCoreLayoutDocument, HerdrCoreDocumentFailure>) {
