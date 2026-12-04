@@ -158,10 +158,23 @@ final class TerminalPaneRenderer {
                 guard !Task.isCancelled, let self else { return }
                 self.firstFrameDeadline = nil
                 guard self.isAwaitingFrame else { return }
+                GhosttyRuntimeTrace.diagnostics("terminalPane.firstFrameMissing \(self.diagnosticName) \(self.firstFrameWait)")
                 self.failPresentation(message: "Terminal did not publish its first frame. Reconnect to try again.")
             }
         }
         onPresentationChange?()
+    }
+
+    /// Where the wait for the first frame stood, for the trace: what the view's layers hold, against the size the
+    /// pane needs.
+    private var firstFrameWait: String {
+        let drawn = GhosttyIOSurfaceFrame.rendererLayer(in: view.layer).map { layer in
+            GhosttyIOSurfaceFrame.dimensions(in: layer).map { "\($0.width)x\($0.height)" } ?? "nothing"
+        } ?? "noLayer"
+        return "preparing=\(isPreparing) presented=\(presented) attached=\(view.window != nil) "
+            + "layers=\(view.layer.sublayers?.count ?? 0) drawn=\(drawn) "
+            + "wanted=\(canonicalViewportMetrics.pixelWidth)x\(canonicalViewportMetrics.pixelHeight) "
+            + "applied=\(appliedDisplayMetrics == canonicalViewportMetrics)"
     }
 
     func failPresentation(message: String) {
