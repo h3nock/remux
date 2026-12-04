@@ -222,21 +222,15 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
         interaction
     }
 
+    /// The session takes input, and with it the Tabs and Panes, once a terminal has drawn, as a Herdr TUI session's
+    /// does: a switch, or a kept terminal's wait for its next program, keeps both, so a person can go elsewhere, and
+    /// the keys typed meanwhile are dropped (`HerdrCoreScreenModel.isInputAvailable`).
     private var interaction: GhosttyTerminalInteractionProjection {
-        let projection = GhosttyTerminalPresentationProjector.terminalInteractionProjection(
+        GhosttyTerminalPresentationProjector.terminalInteractionProjection(
             phase: runtimePhase,
             presentedSurfaceID: surfaceID,
             snapshot: topologySnapshot,
             selectedPanePresentation: model?.presentation ?? .pending
-        )
-        return GhosttyTerminalInteractionProjection(
-            isInputAvailable: projection.isInputAvailable && model?.isInputAvailable == true,
-            hasFocusedSurface: projection.hasFocusedSurface,
-            selectedActiveLeafID: projection.selectedActiveLeafID,
-            selectedWindowIndex: projection.selectedWindowIndex,
-            windowCount: projection.windowCount,
-            paneCount: projection.paneCount,
-            isWaitingForPanes: projection.isWaitingForPanes
         )
     }
 

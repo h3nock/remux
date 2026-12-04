@@ -320,7 +320,7 @@ final class HerdrCoreLinkTests: XCTestCase {
 
 /// Hands each opening the next bridge or failure it was given, counting the openings. While held, an opening waits
 /// until released.
-private actor FakeOpener {
+actor FakeOpener {
     private enum Outcome {
         case bridge(FakeBridgeTransport)
         case failure(any Error)
