@@ -62,7 +62,7 @@ final class HerdrCorePaneSurface: TerminalPaneInputSink {
 /// at once, closing its stream as the desktop closes a pane that goes, and its picture stays until the next terminal
 /// has drawn. Only the session on screen, with the app not in the background, has a terminal attached: going Home or
 /// to another session leaves it the same way, and so does the app going away, while its link is paused
-/// (`HerdrCoreLinks`); coming back attaches again, once the link lists again.
+/// (`HerdrCoreLinks`); coming back attaches again on the connection kept, at once, while the link subscribes again.
 ///
 /// A program that exits or is killed on screen moves the screen to its neighbour, as the desktop removes its pane; a
 /// session with no terminal left says why. A stream that ended otherwise waits for core's listing, as the desktop's
@@ -267,11 +267,12 @@ final class HerdrCoreScreenModel {
         }
     }
 
-    /// Attaches the terminal the screen wants, after leaving any other: on a new connection, when another is picked,
-    /// when the session comes on screen, or when a kept terminal it waits on has its new program. A session with no
-    /// terminal left has ended.
+    /// Attaches the terminal the screen wants, after leaving any other: on a new connection once it lists, when another
+    /// is picked, when the session comes on screen, the app back in front included, or when a kept terminal it waits on
+    /// has its new program. A session with no terminal left has ended.
     private func reconcileAttach(on connected: HerdrCoreLink.Connected) {
-        guard failure == nil, runtime != nil, let listed = link?.listed else { return }
+        // Back from the background, at once from what the connection listed before, while the link subscribes again.
+        guard failure == nil, runtime != nil, let listed = link?.lastListed else { return }
         guard let wanted = view.shown else {
             failure = lastEnd ?? TerminalDisconnectReason(kind: .sessionEnded, message: "Herdr core lists no terminal of this session")
             if let attempt { leave(attempt) }
@@ -556,7 +557,7 @@ final class HerdrCoreScreenModel {
     }
 
     /// In the background the session leaves its attach while its link is paused (`HerdrCoreLinks.setActive`), and on
-    /// return attaches again the ordinary way, taking the size, once the link lists on its new subscription.
+    /// return attaches again the ordinary way, taking the size, while the link subscribes again on the same connection.
     func handleAppLifecyclePhase(_ phase: GhosttyAppLifecyclePhase) {
         guard !stopped else { return }
         appPhase = phase

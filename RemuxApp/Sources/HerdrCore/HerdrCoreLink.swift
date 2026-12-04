@@ -56,8 +56,9 @@ final class HerdrCoreLink {
     @ObservationIgnored private var task: Task<Void, Never>?
     /// The core `live` came from.
     @ObservationIgnored private var liveCoreID: String?
-    /// The subscription `live` came from.
+    /// The subscription `live` came from, and its connection's generation.
     @ObservationIgnored private var liveSubscription: UInt64?
+    @ObservationIgnored private var liveGeneration: UInt64?
     /// The current connection's subscription while the link follows core on it: where layout edits and what a person
     /// looks at go, that connection's generation, and the subscription's number. Nil while paused.
     @ObservationIgnored private var following: (generation: UInt64, number: UInt64, live: HerdrCoreLive.Following)?
@@ -88,6 +89,17 @@ final class HerdrCoreLink {
     var listed: (core: String, live: HerdrCoreLive.State)? {
         guard case .connected(let connected) = state, let following, following.generation == connected.generation,
               liveSubscription == following.number, let live,
+              live.document != nil || live.documentFailure != nil else { return nil }
+        return (connected.hello.core.id, live)
+    }
+
+    /// What the current connection listed last: `listed`, and while the link is paused and until the subscription it
+    /// makes on return has an answer, the listing before, from which the screen was drawn. A terminal can be attached
+    /// from it at once on return, as the desktop reattaches its panes while it subscribes again (app `window.rs`
+    /// `reconnected`); core takes the subscription's snapshot and an attach's size each whole, so the subscription
+    /// misses none of the attach's changes, whichever core takes first.
+    var lastListed: (core: String, live: HerdrCoreLive.State)? {
+        guard case .connected(let connected) = state, liveGeneration == connected.generation, let live,
               live.document != nil || live.documentFailure != nil else { return nil }
         return (connected.hello.core.id, live)
     }
@@ -258,6 +270,7 @@ final class HerdrCoreLink {
             live = state
             liveCoreID = hello.core.id
             liveSubscription = followed.number
+            liveGeneration = attempt
             var agents = agents
             let alerts = agents.take(state, core: hello.core, subscription: followed.number)
             // Set only when it changes, so what follows the agents isn't told of every title.

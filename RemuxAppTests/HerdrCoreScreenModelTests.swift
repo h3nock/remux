@@ -80,8 +80,8 @@ final class HerdrCoreScreenModelTests: XCTestCase {
     // MARK: - The app away
 
     /// Behind the app the session leaves its attach, as its link ends the subscription on the connection it keeps, and
-    /// the last picture stays; back in front, once the link lists on its new subscription, the terminal on screen
-    /// attaches the ordinary way on that connection, at the phone's grid, so it takes the size.
+    /// the last picture stays; back in front the terminal on screen attaches again on that connection at once, beside
+    /// the link's new subscription, the ordinary way, at the phone's grid, so it takes the size.
     func testTheAppAwayLeavesTheAttachAndOnReturnItAttachesAgainOnTheSameConnection() async throws {
         let harness = try await makeHarness()
         let shown = try await shownTerminal(harness, "t1", channel: 4)
@@ -97,28 +97,51 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertNil(harness.model.failure)
 
         Self.appReturns(harness)
+        // Neither waits for the other's answer.
         _ = try await Self.call(harness.transport, "events.subscribe", index: 1)
-        try await Task.sleep(for: .milliseconds(100))
-        let early = try await Self.calls(harness.transport, "terminal.attach")
-        XCTAssertEqual(early.count, 1, "attached again before the link listed")
-        XCTAssertFalse(harness.model.isReconnecting)
-        try await Self.serveSubscription(harness.transport, index: 1, channel: 5)
         let attach = try await Self.call(harness.transport, "terminal.attach", index: 1)
         XCTAssertEqual(attach.params["terminal"] as? String, "t1")
         XCTAssertEqual(attach.params["cols"] as? Int, Int(phone.columns))
         XCTAssertEqual(attach.params["rows"] as? Int, Int(phone.rows))
+        XCTAssertFalse(harness.model.isReconnecting)
         XCTAssertTrue(harness.model.surface?.renderer === shown, "the picture went before the new attach drew")
 
         await Self.answer(attach, on: harness.transport, channel: 9, "$ back")
         try await Self.waitUntil("the terminal didn't come back") {
             harness.model.isInputAvailable && harness.model.surface?.renderer !== shown
         }
+        try await Self.serveSubscription(harness.transport, index: 1, channel: 5)
+        try await Self.waitUntil("the link didn't list again") { harness.links.link(harness.server)?.listed != nil }
+        try await Task.sleep(for: .milliseconds(100))
+        let attaches = try await Self.calls(harness.transport, "terminal.attach")
+        XCTAssertEqual(attaches.count, 2, "the listing attached again")
         let opened = await harness.opener.opened
         XCTAssertEqual(opened, 1, "coming back opened a new connection")
     }
 
+    /// A terminal that went while the app was away is refused on return, and once the link lists again the screen
+    /// moves to its neighbour, as it does when one goes between being listed and being attached.
+    func testATerminalThatWentWhileAwayGivesWayToItsNeighbourOnReturn() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+
+        Self.appLeaves(harness)
+        Self.appReturns(harness)
+        let refused = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        XCTAssertEqual(refused.params["terminal"] as? String, "t1")
+        let refusal = #"{"code":-32000,"data":{"kind":"not_found"},"message":"no terminal t1"}"#
+        await harness.transport.serve(CoreTest.frame(0, #"{"error":\#(refusal),"id":\#(refused.id),"jsonrpc":"2.0"}"#))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNil(harness.model.failure)
+
+        try await Self.serveSubscription(harness.transport, index: 1, channel: 5, records: [HerdrCoreTerminalsTests.record("t2", pid: 12)])
+        let attach = try await Self.call(harness.transport, "terminal.attach", index: 2)
+        XCTAssertEqual(attach.params["terminal"] as? String, "t2")
+        XCTAssertNil(harness.model.failure)
+    }
+
     /// Quick flips between behind and in front, with core's answers on their way, leave one viewer and one
-    /// subscription on core: every attach and subscription left is closed, one core answers after it was left
+    /// subscription on core: every attach and subscription left is closed, those core answers after they were left
     /// included.
     func testQuickFlipsLeaveOneViewerAndOneSubscription() async throws {
         let harness = try await makeHarness()
@@ -126,16 +149,19 @@ final class HerdrCoreScreenModelTests: XCTestCase {
 
         Self.appLeaves(harness)
         Self.appReturns(harness)
-        try await Self.serveSubscription(harness.transport, index: 1, channel: 5)
         let left = try await Self.call(harness.transport, "terminal.attach", index: 1)
-        // Away and back before core answers that attach: it is closed once answered.
+        _ = try await Self.call(harness.transport, "events.subscribe", index: 1)
+        // Away and back before core answers either: each is closed once answered.
         Self.appLeaves(harness)
         Self.appReturns(harness)
-        await Self.answer(left, on: harness.transport, channel: 9, "$ left")
-        try await Self.serveSubscription(harness.transport, index: 2, channel: 7)
         let attach = try await Self.call(harness.transport, "terminal.attach", index: 2)
+        _ = try await Self.call(harness.transport, "events.subscribe", index: 2)
+        await Self.answer(left, on: harness.transport, channel: 9, "$ left")
+        try await Self.serveSubscription(harness.transport, index: 1, channel: 5)
+        try await Self.serveSubscription(harness.transport, index: 2, channel: 7)
         await Self.answer(attach, on: harness.transport, channel: 11, "$ back")
         try await Self.waitUntil("the terminal didn't come back") { harness.model.isInputAvailable }
+        try await Self.waitUntil("the link didn't list again") { harness.links.link(harness.server)?.listed != nil }
 
         try await Task.sleep(for: .milliseconds(100))
         let closed = Set(try await CoreTest.writtenFrames(harness.transport).filter { $0.kind == .close }.map(\.channel))
@@ -621,13 +647,24 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         harness.model.handleAppLifecyclePhase(.active)
     }
 
-    /// Answers the `index`th subscription with t1 and t2 on `channel`, and the read of the layout asked with it, the
-    /// call after it.
-    private static func serveSubscription(_ transport: FakeBridgeTransport, index: Int, channel: UInt32) async throws {
+    /// Answers the `index`th subscription with `records` (t1 and t2) on `channel`, and the read of the layout asked with
+    /// it.
+    private static func serveSubscription(
+        _ transport: FakeBridgeTransport,
+        index: Int,
+        channel: UInt32,
+        records: [String] = [HerdrCoreTerminalsTests.record("t1", pid: 11), HerdrCoreTerminalsTests.record("t2", pid: 12)]
+    ) async throws {
         let subscribe = try await call(transport, "events.subscribe", index: index)
-        let records = [HerdrCoreTerminalsTests.record("t1", pid: 11), HerdrCoreTerminalsTests.record("t2", pid: 12)]
+        // The read asked with it: the first after it, an attach maybe between.
+        var reads: [Call] = []
+        try await waitUntil("no read of the layout after subscription #\(index)") {
+            reads = ((try? await calls(transport, "doc.get")) ?? []).filter { $0.id > subscribe.id }
+            return !reads.isEmpty
+        }
+        let read = reads[0]
         await transport.serve(CoreTest.reply(subscribe.id, #"{"channel":\#(channel),"seq":9,"terminals":[\#(records.joined(separator: ","))]}"#)
-            + CoreTest.reply(subscribe.id + 1, #"{"value":\#(layout),"version":1}"#))
+            + CoreTest.reply(read.id, #"{"value":\#(layout),"version":1}"#))
     }
 
     /// Core answers `attach` of t1, at the grid it asked, on `channel`, with `text` first on it.
