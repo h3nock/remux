@@ -46,7 +46,7 @@ enum TerminalSelectionSheetLayout {
     static func fixedChromeHeight(
         navigationBarHeight: CGFloat,
         headerHeight: CGFloat = contextHeight,
-        hasActions: Bool = true
+        hasActions: Bool
     ) -> CGFloat {
         max(0, navigationBarHeight)
             + navigationToContextSpacing + headerHeight + contextToContentSpacing
@@ -57,7 +57,7 @@ enum TerminalSelectionSheetLayout {
         availableHeight: CGFloat,
         navigationBarHeight: CGFloat,
         headerHeight: CGFloat = contextHeight,
-        hasActions: Bool = true
+        hasActions: Bool
     ) -> CGFloat {
         guard availableHeight.isFinite else { return 0 }
         return max(
@@ -74,7 +74,7 @@ enum TerminalSelectionSheetLayout {
         contentHeight: CGFloat,
         navigationBarHeight: CGFloat,
         headerHeight: CGFloat = contextHeight,
-        hasActions: Bool = true
+        hasActions: Bool
     ) -> CGFloat {
         fixedChromeHeight(navigationBarHeight: navigationBarHeight, headerHeight: headerHeight, hasActions: hasActions)
             + max(0, contentHeight)
@@ -112,7 +112,7 @@ struct TerminalSelectionSheetContent<Header: View, Content: View, Actions: View>
     let hasActions: Bool
 
     init(
-        hasActions: Bool = true,
+        hasActions: Bool,
         @ViewBuilder header: () -> Header,
         @ViewBuilder content: () -> Content,
         @ViewBuilder actions: () -> Actions
@@ -158,7 +158,7 @@ struct TerminalSelectionSheetContent<Header: View, Content: View, Actions: View>
 extension TerminalSelectionSheetContent where Header == TerminalSelectionSheetContextLabel {
     init(
         context: String,
-        hasActions: Bool = true,
+        hasActions: Bool,
         @ViewBuilder content: () -> Content,
         @ViewBuilder actions: () -> Actions
     ) {

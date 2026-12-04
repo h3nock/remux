@@ -44,6 +44,9 @@ struct GhosttyWindowSelectionSheet: View {
     let commandFailureMessage: String?
     /// The close the backend's server asked about, which the sheet asks while it is open.
     let askedCloseQuestion: GhosttyCloseQuestion?
+    /// Whether the session makes windows: a sheet for one that doesn't has no row of actions, and gives its room to
+    /// the windows.
+    let hasActions: Bool
     /// Nil when the session can't make one, and left out.
     let onCreateWindow: (() -> Void)?
     let onSelect: (UUID) -> Void
@@ -56,7 +59,7 @@ struct GhosttyWindowSelectionSheet: View {
 
     var body: some View {
         NavigationStack {
-            TerminalSelectionSheetContent {
+            TerminalSelectionSheetContent(hasActions: hasActions) {
                 if let grouping = projection.grouping {
                     GhosttyWindowGroupPicker(grouping: grouping, onShow: onShowGroup, onCreate: onCreateGroup)
                 } else {
@@ -148,7 +151,7 @@ struct GhosttyWindowSelectionSheet: View {
             if let commandFailureMessage {
                 GhosttySelectionSheetFailureBanner(message: commandFailureMessage)
                     .padding(.horizontal, 24)
-                    .padding(.bottom, TerminalSelectionSheetLayout.actionBarHeight + 20)
+                    .padding(.bottom, (hasActions ? TerminalSelectionSheetLayout.actionBarHeight : 0) + 20)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }

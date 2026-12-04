@@ -2484,10 +2484,13 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
         }
     }
 
-    /// Whether the sheet has its row of actions: the Panes sheet of a session that neither splits nor zooms has none.
+    /// Whether the sheet has its row of actions: the Tabs sheet of a session that makes no tabs has none, nor the Panes
+    /// sheet of one that neither splits nor zooms.
     private func selectionSheetHasActions(_ sheet: GhosttySurfaceSelectionSheet) -> Bool {
-        guard case .panes = sheet else { return true }
-        return model.canSplitPane || model.canZoomPane
+        switch sheet {
+        case .windows: model.canCreateTopLevel
+        case .panes: model.canSplitPane || model.canZoomPane
+        }
     }
 
     @ViewBuilder
@@ -2513,6 +2516,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                     contentHeight: contentHeight,
                     commandFailureMessage: selectionSheetCommandFailureMessage,
                     askedCloseQuestion: askedCloseQuestion,
+                    hasActions: hasActions,
                     onCreateWindow: createTopLevelAction,
                     onSelect: selectTopLevelFromSelectionSheet,
                     onRemoveWindow: closeTopLevelAction,
