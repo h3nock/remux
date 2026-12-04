@@ -103,7 +103,7 @@ final class HerdrScreenModel {
         /// The zoom button's zoom of the focused pane's tab.
         case zoom(String, zoomed: Bool)
         /// The pane sheet's question for a zoomed tab's layout, through a zoom of `paneID` that changes
-        /// nothing (`fillTabMapIfNeeded`).
+        /// nothing (`askTabMap`).
         case askLayout(String)
         /// Any other command, through the engine's lane after everything asked before it.
         case command(
@@ -392,9 +392,11 @@ final class HerdrScreenModel {
     private(set) var focusedPaneID: String?
     /// Tabs the user unzoomed with the pane sheet's button, which the setting leaves alone after.
     private var tabsUnzoomedByUser: Set<HerdrTabKey> = []
-    private var tabMap: HerdrTabMap?
-    /// The zoomed tab's panes the map had no place for when Remux last asked Herdr for its layout.
-    private var askedTabMapGap: HerdrTabMapGap?
+    /// Where each pane sits, from the newest full layout Herdr reported for the tab on screen and for each
+    /// tab still zoomed off screen: a frame that drew every pane, or the answer to a zoom. A zoomed tab's
+    /// frame draws one pane, so the pane sheet's map takes the others from here; it shows the arrangement
+    /// only, which either source gives.
+    private var tabMaps: [HerdrTabKey: [String: HerdrSurfaceRect]] = [:]
     private var terminals: [String: HerdrRetainedTerminal] = [:]
     private var surfaces: [String: HerdrPaneSurface] = [:]
     private var paneScrolls: [String: HerdrPaneScroll] = [:]
@@ -1421,30 +1423,26 @@ final class HerdrScreenModel {
         return true
     }
 
-    /// The pane sheet is opening. A zoomed tab's map places the panes its frame doesn't draw from the
-    /// newest full layout Herdr reported, and a tab zoomed before Remux saw it, as by another client
-    /// while the setting is off, has none. Herdr's endpoint has no layout query, so Remux asks for the
-    /// zoom the tab already has: Herdr changes nothing and answers with the tab's full layout, which
-    /// fills the map as any zoom's answer does. It asks once for each set of missing panes, through the
-    /// engine's lane, which lets it go only while no request is in progress, since the zoom focuses its
-    /// pane; one that doesn't go is asked again at the next opening.
-    func fillTabMapIfNeeded() {
+    /// The pane sheet is opening over a zoomed tab. Herdr tells this connection nothing about a zoomed
+    /// tab's layout: its frame draws one pane, and a snapshot has no geometry, so the map Remux holds may
+    /// be none, as for a tab zoomed before Remux saw it, or an arrangement another client has changed
+    /// since, as a swap does without unzooming (`app/api/panes.rs` `handle_pane_swap`). Herdr's endpoint
+    /// has no layout query (`server/client_commands.rs` `CLIENT_SHELL_METHODS`), so every opening asks for
+    /// the zoom the tab already has: Herdr changes nothing and answers with the tab's full layout, which
+    /// replaces the map as any zoom's answer does. Until the answer the sheet shows the map held. The
+    /// question goes through the engine's lane, which lets it go only while no request is in progress,
+    /// since the zoom focuses its pane.
+    func askTabMap() {
         guard let attempt, isCurrent(attempt), attempt.isSettled, showsHerdrsFocus,
               let layout, let tab = layout.tab, tab.zoomed, let snapshot, snapshot.bootID == layout.bootID,
               snapshot.focusedTabID == tab.tabID, let paneID = snapshot.focusedPaneID
         else { return }
-        let gap = HerdrTabMapGap(
-            tab: HerdrTabKey(bootID: layout.bootID, tabID: tab.tabID),
-            paneIDs: Set(layout.panes.lazy.map(\.paneID).filter { self.mapRect(ofPane: $0) == nil })
-        )
-        guard !gap.paneIDs.isEmpty, gap != askedTabMapGap else { return }
-        askedTabMapGap = gap
         attempt.ask(.askLayout(paneID))
     }
 
-    /// Herdr answered a zoom Remux sent: the zoom button's outcome is reported, and any zoom's layout fills
-    /// the tab's map. One that didn't go, as the pane sheet's question while a request was in progress, is
-    /// asked again at the next opening. An answer that comes after the stop changes nothing.
+    /// Herdr answered a zoom Remux sent: the zoom button's outcome is reported, and any zoom's layout
+    /// becomes the tab's map. A failed answer leaves the map as it is. An answer that comes after the stop
+    /// changes nothing.
     private func zoomAnswered(
         _ zoom: HerdrPaneZoomResult?,
         bootID: String,
@@ -1453,29 +1451,21 @@ final class HerdrScreenModel {
     ) {
         guard !stopped else { return }
         if let failure {
-            if reportsFailure {
-                presentFailure(of: Self.paneZoomMethod, label: Self.zoomFailureLabel, failure)
-            } else if failure == .notSent {
-                askedTabMapGap = nil
-            }
+            if reportsFailure { presentFailure(of: Self.paneZoomMethod, label: Self.zoomFailureLabel, failure) }
             return
         }
         guard let zoom else { return }
         if reportsFailure { notices.succeeded(Self.paneZoomMethod, bootID: bootID) }
-        tabMap = HerdrTabMap(
-            bootID: bootID,
-            tabID: zoom.layout.tabID,
-            rects: Dictionary(zoom.layout.panes.map { ($0.paneID, $0.rect) }) { first, _ in first }
-        )
+        tabMaps[HerdrTabKey(bootID: bootID, tabID: zoom.layout.tabID)] =
+            Dictionary(zoom.layout.panes.map { ($0.paneID, $0.rect) }) { first, _ in first }
         didChange()
     }
 
     /// Where `paneID` sits in the tab on screen, for the pane sheet's map: from the newest full layout of
     /// the tab Herdr reported.
     func mapRect(ofPane paneID: String) -> HerdrSurfaceRect? {
-        guard let layout, let tab = layout.tab, let tabMap, tabMap.bootID == layout.bootID, tabMap.tabID == tab.tabID
-        else { return nil }
-        return tabMap.rects[paneID]
+        guard let layout, let tab = layout.tab else { return nil }
+        return tabMaps[HerdrTabKey(bootID: layout.bootID, tabID: tab.tabID)]?[paneID]
     }
 
     nonisolated static func zoomParams(_ paneID: String, zoomed: Bool) -> [String: String] {
@@ -2096,6 +2086,11 @@ final class HerdrScreenModel {
         }
         let rows = terminalScreenAdapter.tabRowContents
         let panes = self.snapshot?.panes
+        if self.snapshot?.tabs != snapshot.tabs || self.snapshot?.bootID != snapshot.bootID {
+            let retained = Set(snapshot.tabs.lazy.filter { $0.zoomed || $0.tabID == snapshot.focusedTabID }
+                .map { HerdrTabKey(bootID: snapshot.bootID, tabID: $0.tabID) })
+            tabMaps = tabMaps.filter { retained.contains($0.key) }
+        }
         self.snapshot = snapshot
         if agents.project(snapshot, completions: completions) { didChange() }
         acknowledgeShownAgents()
@@ -2526,11 +2521,7 @@ final class HerdrScreenModel {
         self.layout = layout
         if let tab = layout.tab, !tab.zoomed {
             let drawn = layout.panes.compactMap { pane in pane.hasTextArea ? pane.innerRect.map { (pane.paneID, $0) } : nil }
-            tabMap = HerdrTabMap(
-                bootID: layout.bootID,
-                tabID: tab.tabID,
-                rects: Dictionary(drawn) { first, _ in first }
-            )
+            tabMaps[HerdrTabKey(bootID: layout.bootID, tabID: tab.tabID)] = Dictionary(drawn) { first, _ in first }
         }
         let shown = layout.textPaneIDs
         presentationFailures = presentationFailures.filter { shown.contains($0.key) }

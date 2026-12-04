@@ -1486,6 +1486,25 @@ final class HerdrTerminalEngineTests: XCTestCase {
         XCTAssertEqual(updates.zoomAnswers.last?.reportsFailure, false)
     }
 
+    /// The question doesn't go either while the zoom button's unzoom is answered and no snapshot shows it yet,
+    /// as when the pane sheet is opened again right after: the newest snapshot still has the tab zoomed, and
+    /// the question would zoom it again.
+    func testALayoutQuestionDoesNotGoWhileTheUsersUnzoomIsStillToShow() async throws {
+        let engine = makeEngine()
+        let updates = UpdateLog(engine)
+        let (feed, outbox) = await connect(engine)
+        try await shownZoomed(feed, updates, outbox)
+
+        await feed.setZoom(false, ofPane: "P")
+        await feed.askLayout(ofPane: "P")
+        try await answerZoom(feed, outbox, zoomed: false)
+        await feed.askLayout(ofPane: "P")
+        XCTAssertEqual(try outbox.commands(), ["zoom P on", "zoom P off"], "the question zoomed the tab again")
+        await engine.stop()
+        _ = await updates.drain()
+        XCTAssertEqual(updates.zoomAnswers.suffix(2).map(\.failure), [.notSent, .notSent])
+    }
+
     /// A command's caller hears when the connection ends, whether its command was in flight or waiting.
     func testACommandsCallerHearsTheConnectionEnd() async throws {
         let engine = makeEngine()
