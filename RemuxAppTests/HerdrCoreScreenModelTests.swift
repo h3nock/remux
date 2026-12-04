@@ -228,6 +228,150 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(after.count, 1, "the phone answered core's size")
     }
 
+    // MARK: - Coming back by itself
+
+    /// A dropped connection keeps the last picture, without input, and the session says it is reconnecting; on the
+    /// link's new connection the terminal on screen attaches the ordinary way, at the phone's grid, so it takes the
+    /// size as the desktop's panes do, and is live again once that attach has drawn.
+    func testADroppedConnectionKeepsThePictureAndTheTerminalAttachesAgainOnTheNextOne() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4)
+        let phone = try XCTUnwrap(harness.model.grid)
+        let second = await harness.opener.bridge()
+        let reported = harness.log.states.count
+
+        await harness.transport.finishServing()
+        try await Self.waitUntil("the session didn't say it reconnects") { harness.model.isReconnecting }
+        XCTAssertNil(harness.model.failure)
+        XCTAssertNil(harness.model.linkFailure)
+        XCTAssertEqual(harness.model.runtimePhase, .running)
+        XCTAssertTrue(harness.model.surface?.renderer === shown, "the last picture went")
+        XCTAssertFalse(shown.isClosing)
+        XCTAssertFalse(harness.model.isInputAvailable)
+        XCTAssertEqual(harness.model.stateTraceLabel, "reconnecting")
+        XCTAssertEqual(harness.log.states.last, .reconnecting(.transportLoss))
+
+        try await Self.serveCore(second)
+        let attach = try await Self.call(second, "terminal.attach")
+        XCTAssertEqual(attach.params["terminal"] as? String, "t1")
+        XCTAssertEqual(attach.params["cols"] as? Int, Int(phone.columns))
+        XCTAssertEqual(attach.params["rows"] as? Int, Int(phone.rows))
+        XCTAssertNil(attach.params["resumed"], "the desktop attaches again as any viewer, which takes the size")
+        XCTAssertTrue(harness.model.isReconnecting, "live again before the terminal on screen was attached")
+        XCTAssertEqual(harness.log.states.last, .reconnecting(.transportLoss))
+
+        let attached = #"{"automatic_input":true,"channel":9,"resize_notifications":false,"terminal":{"address":"t1","cols":\#(phone.columns),"rows":\#(phone.rows)}}"#
+        await second.serve(CoreTest.reply(attach.id, attached) + CoreTest.frame(9, "$ again"))
+        try await Self.waitUntil("the terminal didn't come back") {
+            harness.model.isInputAvailable && harness.model.surface?.renderer !== shown
+        }
+        XCTAssertFalse(harness.model.isReconnecting)
+        // Reconnecting from the drop until the terminal is live again: never opening, between the hello and the
+        // listing either.
+        let since = harness.log.states[reported...].reduce(into: [TerminalRuntimeState]()) { states, state in
+            if states.last != state { states.append(state) }
+        }
+        XCTAssertEqual(since, [.reconnecting(.transportLoss), .connected])
+        let opened = await harness.opener.opened
+        XCTAssertEqual(opened, 2)
+    }
+
+    /// Keys typed and messages sent while the session reconnects go nowhere, and never arrive once it is back.
+    func testKeysTypedWhileReconnectingNeverArriveLater() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        let adapter = harness.model.terminalScreenAdapter
+        let left = try XCTUnwrap(adapter.surfaceID)
+        let phone = try XCTUnwrap(harness.model.grid)
+        let second = await harness.opener.bridge()
+        await harness.transport.finishServing()
+        try await Self.waitUntil("the session didn't say it reconnects") { harness.model.isReconnecting }
+
+        XCTAssertEqual(adapter.sendInputToFocusedSurface("a"), .transportUnavailable)
+        let composed = await adapter.sendPasteAwaitingCommandCompletion("b", to: left)
+        XCTAssertFalse(composed, "the composer's message went while reconnecting")
+        try await Self.serveCore(second)
+        let attach = try await Self.call(second, "terminal.attach")
+        XCTAssertEqual(adapter.sendInputToFocusedSurface("c"), .transportUnavailable, "typed before the attach drew")
+
+        let attached = #"{"automatic_input":true,"channel":9,"resize_notifications":false,"terminal":{"address":"t1","cols":\#(phone.columns),"rows":\#(phone.rows)}}"#
+        await second.serve(CoreTest.reply(attach.id, attached) + CoreTest.frame(9, "$ "))
+        try await Self.waitUntil("the terminal didn't come back") { harness.model.isInputAvailable }
+        try await Self.assertNoInput(second)
+        try await Self.assertNoInput(harness.transport)
+    }
+
+    /// A hello from another core at the address attaches nothing there: the session has ended, and the list shows
+    /// what that core has.
+    func testAHelloFromAnotherCoreAttachesNothingAndTheSessionEnds() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        let second = await harness.opener.bridge()
+        await harness.transport.finishServing()
+        try await Self.waitUntil("the session didn't say it reconnects") { harness.model.isReconnecting }
+
+        try await Self.serveCore(second, core: "core-2")
+        try await Self.waitUntil("the session didn't end") { harness.model.failure != nil }
+        XCTAssertEqual(harness.model.failure?.kind, .sessionEnded)
+        XCTAssertFalse(harness.model.isReconnecting)
+        XCTAssertFalse(harness.model.isInputAvailable)
+        try await Task.sleep(for: .milliseconds(200))
+        let attaches = try await Self.calls(second, "terminal.attach")
+        XCTAssertEqual(attaches.count, 0, "a terminal of another core was attached")
+        try await Self.assertNoInput(second)
+    }
+
+    /// Two sessions of one computer: one reconnect serves both, and only the one on screen attaches on it. The one
+    /// off screen, which never drew, reconnects too rather than opening.
+    func testOneReconnectServesBothSessionsAndOnlyTheOneOnScreenAttaches() async throws {
+        let harness = try await makeHarness()
+        let other = anotherSession(of: harness)
+        other.model.prepareViewport(size: Self.screen, scale: 3)
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        let second = await harness.opener.bridge()
+
+        await harness.transport.finishServing()
+        try await Self.waitUntil("the sessions didn't say they reconnect") {
+            harness.model.isReconnecting && other.model.isReconnecting
+        }
+        XCTAssertEqual(other.log.states.last, .reconnecting(.transportLoss))
+        try await Self.serveCore(second)
+        let attach = try await Self.call(second, "terminal.attach")
+        XCTAssertEqual(attach.params["terminal"] as? String, "t1")
+        try await Self.waitUntil("the session off screen didn't come back") { !other.model.isReconnecting }
+        try await Task.sleep(for: .milliseconds(200))
+        let attaches = try await Self.calls(second, "terminal.attach")
+        XCTAssertEqual(attaches.count, 1, "the session off screen attached")
+        let subscriptions = try await Self.calls(second, "events.subscribe")
+        XCTAssertEqual(subscriptions.count, 1)
+        let opened = await harness.opener.opened
+        XCTAssertEqual(opened, 2, "one reconnect for both")
+    }
+
+    /// A link that fails with what the person must fix says why on the session; once the link connects again, here
+    /// for a refresh of Home, the session attaches without a tap.
+    func testALinkThatComesBackForARefreshTakesTheSessionBackWithoutATap() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        await harness.opener.fail(TrustedHostStoreError.staleHostKeyTrust(host: "lab"))
+        let third = await harness.opener.bridge()
+
+        await harness.transport.finishServing()
+        try await Self.waitUntil("the session didn't say why") { harness.model.linkFailure != nil }
+        XCTAssertEqual(harness.model.linkFailure?.kind, .hostKey)
+        XCTAssertFalse(harness.model.isReconnecting)
+        guard case .failed = harness.model.runtimePhase else { return XCTFail("\(harness.model.runtimePhase)") }
+        XCTAssertEqual(harness.log.states.last?.disconnectedReason?.kind, .hostKey)
+
+        let refresh = Task { await harness.links.list(harness.server) }
+        try await Self.serveCore(third)
+        await refresh.value
+        let attach = try await Self.call(third, "terminal.attach")
+        XCTAssertEqual(attach.params["terminal"] as? String, "t1")
+        XCTAssertNil(harness.model.linkFailure)
+        XCTAssertNil(harness.model.failure)
+    }
+
     // MARK: - Harness
 
     private static let screen = CGSize(width: 390, height: 600)
@@ -248,11 +392,20 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         let opener: FakeOpener
         let transport: FakeBridgeTransport
         let server: SavedServer.ID
+        let log: StateLog
+        /// Every session on the link, which hears each change of it.
+        let box: ModelBox
     }
 
     @MainActor
     private final class ModelBox {
-        weak var model: HerdrCoreScreenModel?
+        var models: [HerdrCoreScreenModel] = []
+    }
+
+    /// The states a session reported to the root.
+    @MainActor
+    private final class StateLog {
+        var states: [TerminalRuntimeState] = []
     }
 
     /// What the toolbar's Tabs and Panes do with the session's interaction.
@@ -286,14 +439,38 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         let opener = FakeOpener()
         let transport = await opener.bridge()
         let box = ModelBox()
-        let links = HerdrCoreLinks(open: { _ in try await opener.open() }) { _, _ in box.model?.linkChanged() }
+        let links = HerdrCoreLinks(open: { _ in try await opener.open() }) { _, _ in
+            for model in box.models { model.linkChanged() }
+        }
         let server = SavedServer(displayName: "Lab", host: "lab.example.test", username: "builder")
+        let harness = makeSession(on: server, links: links, opener: opener, transport: transport, box: box)
+        try await Self.serveCore(transport, t1: t1)
+        try await Self.waitUntil("the session didn't list its tabs") { harness.model.view.tabs.count == 2 }
+        return harness
+    }
+
+    /// Another session of space `s` on the harness's computer, on its link.
+    private func anotherSession(of harness: Harness) -> Harness {
+        makeSession(
+            on: harness.model.target.server, links: harness.links, opener: harness.opener, transport: harness.transport,
+            box: harness.box
+        )
+    }
+
+    private func makeSession(
+        on server: SavedServer,
+        links: HerdrCoreLinks,
+        opener: FakeOpener,
+        transport: FakeBridgeTransport,
+        box: ModelBox
+    ) -> Harness {
         let target = SessionTarget(
             server: server,
             workspace: SavedWorkspace(serverID: server.id, sessionName: "work"),
             sshAuth: .password(username: server.username, password: "secret", identityID: server.identityID, displayLabel: server.displayName),
             terminalSettings: .default
         )
+        let log = StateLog()
         let model = HerdrCoreScreenModel(
             target: target,
             sessionInstanceID: UUID(),
@@ -301,13 +478,13 @@ final class HerdrCoreScreenModelTests: XCTestCase {
             links: links,
             remembered: nil,
             onShown: { _ in },
-            onRuntimeStateChange: { _ in }
+            onRuntimeStateChange: { log.states.append($0.state) }
         )
-        box.model = model
-        let harness = Harness(model: model, links: links, opener: opener, transport: transport, server: server.id)
+        box.models.append(model)
+        let harness = Harness(
+            model: model, links: links, opener: opener, transport: transport, server: server.id, log: log, box: box
+        )
         harnesses.append(harness)
-        try await Self.serveCore(transport, t1: t1)
-        try await Self.waitUntil("the session didn't list its tabs") { model.view.tabs.count == 2 }
         return harness
     }
 
@@ -332,10 +509,11 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         return renderer
     }
 
-    /// Answers the hello, the subscription with t1 and t2, and the layout's first read.
+    /// Answers the hello of `core`, the subscription with t1 and t2, and the layout's first read.
     private static func serveCore(
         _ transport: FakeBridgeTransport,
-        t1: String = HerdrCoreTerminalsTests.record("t1", pid: 11)
+        t1: String = HerdrCoreTerminalsTests.record("t1", pid: 11),
+        core: String = core
     ) async throws {
         let hello = try CoreTest.hello { $0["core"] = ["id": core, "name": "lab"] }
         let records = [t1, HerdrCoreTerminalsTests.record("t2", pid: 12)]

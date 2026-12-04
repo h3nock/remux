@@ -1,3 +1,4 @@
+@preconcurrency import Citadel
 import Foundation
 import XCTest
 @testable import Remux
@@ -422,17 +423,21 @@ final class HerdrCoreLinksTests: XCTestCase {
         try await Self.waitUntil { await transport.closes == [.finished] }
     }
 
-    /// A failed link stays failed while a screen uses it, and isn't opened again by itself; a refresh retries it.
-    func testAFailedLinkWaitsForARefreshToRetryIt() async throws {
+    /// A link that never connected stays failed while a screen uses it, so a first open says why; a refresh retries it.
+    func testALinkThatNeverConnectedWaitsForARefreshToRetryIt() async throws {
         let opener = FakeOpener()
         await opener.fail(HerdrBridgeError.channel("refused"))
         let transport = await opener.bridge()
-        let links = Self.links(opener)
+        let clock = ManualClock()
+        let links = Self.links(opener, clock: clock)
         let screen = Task { await links.hold(server) }
         try await opener.waitForOpenings(1)
+        try await Self.waitUntil { Self.isFailed(links.link(server)) }
+        clock.advance(by: .seconds(600))
         try await Task.sleep(for: .milliseconds(100))
         var opened = await opener.opened
-        XCTAssertEqual(opened, 1, "the screen doesn't retry")
+        XCTAssertEqual(opened, 1, "a link that never connected opened again by itself")
+        XCTAssertFalse(links.isReconnecting(server))
 
         let refresh = Task { await links.list(server) }
         try await opener.waitForOpenings(2)
@@ -499,6 +504,241 @@ final class HerdrCoreLinksTests: XCTestCase {
         try await Self.waitUntil { await second.isClosed }
     }
 
+    // MARK: - Coming back by itself
+
+    /// A connection that stayed up and ends is dialled again at once, as core dials another machine again at once after
+    /// a line that worked ("most drops are a restart there").
+    func testAConnectionThatStayedUpIsOpenedAgainAtOnce() async throws {
+        let opener = FakeOpener()
+        let first = await opener.bridge()
+        let second = await opener.bridge()
+        let clock = ManualClock()
+        let links = Self.links(opener, clock: clock)
+        let screen = try await connectedScreen(links, on: first)
+        clock.advance(by: HerdrCoreLinks.RetryTiming().stable)
+
+        await first.finishServing()
+        try await opener.waitForOpenings(2)
+        XCTAssertTrue(links.isReconnecting(server))
+        await second.serve(try CoreTest.hello() + HerdrCoreLinkTests.subscribed(terminals: []))
+        try await Self.waitUntil { Self.generation(links.link(server)) == 2 }
+        XCTAssertFalse(links.isReconnecting(server))
+        screen.cancel()
+        await screen.value
+    }
+
+    /// After a failed try the link waits 250 ms, doubling with each failed try in a row up to 30 s, as core waits to
+    /// dial another machine again.
+    func testFailedTriesWaitLongerEachTimeUpToThirtySeconds() async throws {
+        let opener = FakeOpener()
+        let first = await opener.bridge()
+        let waits: [Duration] = [.milliseconds(250), .milliseconds(500), .seconds(1), .seconds(2), .seconds(4),
+                                 .seconds(8), .seconds(16), .seconds(30), .seconds(30)]
+        for _ in 0...waits.count {
+            await opener.fail(RemuxSSHConnectError.unreachable(underlying: POSIXError(.EHOSTUNREACH)))
+        }
+        let clock = ManualClock()
+        let links = Self.links(opener, clock: clock)
+        let screen = try await connectedScreen(links, on: first)
+        clock.advance(by: HerdrCoreLinks.RetryTiming().stable)
+        await first.finishServing()
+        try await opener.waitForOpenings(2)
+
+        var opened = 2
+        for wait in waits {
+            try await Self.waitUntil { Self.isFailed(links.link(server)) && links.isReconnecting(server) }
+            clock.advance(by: wait - .milliseconds(1))
+            try await Task.sleep(for: .milliseconds(30))
+            let early = await opener.opened
+            XCTAssertEqual(early, opened, "opened again before \(wait)")
+            clock.advance(by: .milliseconds(1))
+            opened += 1
+            try await opener.waitForOpenings(opened)
+        }
+        screen.cancel()
+        await screen.value
+    }
+
+    /// A computer that connects and drops straight away isn't dialled again in a tight loop: a connection that didn't
+    /// stay up counts as a failed try.
+    func testAConnectionThatDropsStraightAwayWaitsAsAFailedTry() async throws {
+        let opener = FakeOpener()
+        let first = await opener.bridge()
+        let second = await opener.bridge()
+        let third = await opener.bridge()
+        let clock = ManualClock()
+        let links = Self.links(opener, clock: clock)
+        let screen = try await connectedScreen(links, on: first)
+
+        await first.finishServing()
+        try await Self.waitUntil { Self.isFailed(links.link(server)) }
+        clock.advance(by: .milliseconds(249))
+        try await Task.sleep(for: .milliseconds(30))
+        var opened = await opener.opened
+        XCTAssertEqual(opened, 1, "a connection that dropped straight away was dialled again at once")
+        clock.advance(by: .milliseconds(1))
+        try await opener.waitForOpenings(2)
+
+        await second.serve(try CoreTest.hello() + HerdrCoreLinkTests.subscribed(terminals: []))
+        try await Self.waitUntil { Self.generation(links.link(server)) == 2 }
+        await second.finishServing()
+        try await Self.waitUntil { Self.isFailed(links.link(server)) }
+        clock.advance(by: .milliseconds(499))
+        try await Task.sleep(for: .milliseconds(30))
+        opened = await opener.opened
+        XCTAssertEqual(opened, 2, "the second drop in a row waited no longer than the first")
+        clock.advance(by: .milliseconds(1))
+        try await opener.waitForOpenings(3)
+        _ = third
+        screen.cancel()
+        await screen.value
+    }
+
+    /// What the person must fix isn't tried again, after a connection that worked too: the link says why until a tap
+    /// or a refresh.
+    func testWhatThePersonMustFixIsNotTriedAgain() async throws {
+        let failures: [any Error] = [
+            SSHClientError.allAuthenticationOptionsFailed,
+            TrustedHostStoreError.staleHostKeyTrust(host: "lab"),
+            HerdrCoreConnectionError.bridge(.program(.notFound)),
+            HerdrCoreConnectionError.incompatible("its protocol is newer"),
+        ]
+        for failure in failures {
+            let opener = FakeOpener()
+            let first = await opener.bridge()
+            await opener.fail(failure)
+            let clock = ManualClock()
+            let links = Self.links(opener, clock: clock)
+            let screen = try await connectedScreen(links, on: first)
+            clock.advance(by: HerdrCoreLinks.RetryTiming().stable)
+            await first.finishServing()
+            try await opener.waitForOpenings(2)
+            try await Self.waitUntil { Self.isFailed(links.link(server)) }
+            XCTAssertFalse(links.isReconnecting(server), "\(failure)")
+            clock.advance(by: .seconds(600))
+            try await Task.sleep(for: .milliseconds(50))
+            let opened = await opener.opened
+            XCTAssertEqual(opened, 2, "\(failure) was tried again")
+            screen.cancel()
+            await screen.value
+        }
+    }
+
+    /// A waiting retry runs now when the app comes back to the front, when the network becomes usable again, and when
+    /// the person taps Reconnect; each starts the waits over.
+    func testAWaitingRetryRunsNowOnReturnOnANetworkChangeAndOnATap() async throws {
+        let opener = FakeOpener()
+        let first = await opener.bridge()
+        for _ in 0..<8 {
+            await opener.fail(RemuxSSHConnectError.unreachable(underlying: POSIXError(.EHOSTUNREACH)))
+        }
+        let clock = ManualClock()
+        let links = Self.links(opener, clock: clock)
+        let screen = try await connectedScreen(links, on: first)
+        await first.finishServing()
+        // Two failed tries in a row: the next waits 500 ms.
+        try await Self.waitUntil { Self.isFailed(links.link(server)) }
+        clock.advance(by: .milliseconds(250))
+        try await opener.waitForOpenings(2)
+        try await Self.waitUntil { Self.isFailed(links.link(server)) && links.isReconnecting(server) }
+
+        for kick in [{ links.setActive(true) }, { links.retryWaiting() }, { links.retry(self.server) }] {
+            let before = await opener.opened
+            kick()
+            try await opener.waitForOpenings(before + 1)
+            // Started over: the try after this one waits 250 ms again.
+            try await Self.waitUntil { Self.isFailed(links.link(server)) && links.isReconnecting(server) }
+            clock.advance(by: .milliseconds(250))
+            try await opener.waitForOpenings(before + 2)
+            try await Self.waitUntil { Self.isFailed(links.link(server)) && links.isReconnecting(server) }
+        }
+        screen.cancel()
+        await screen.value
+    }
+
+    /// Behind, a waiting retry is dropped and the link closes; back in front it opens at once.
+    func testLeavingTheFrontDropsAWaitingRetry() async throws {
+        let opener = FakeOpener()
+        let first = await opener.bridge()
+        let second = await opener.bridge()
+        let clock = ManualClock()
+        let links = Self.links(opener, clock: clock)
+        let screen = try await connectedScreen(links, on: first)
+        await first.finishServing()
+        try await Self.waitUntil { Self.isFailed(links.link(server)) && links.isReconnecting(server) }
+
+        links.setActive(false)
+        XCTAssertTrue(links.isReconnecting(server), "a link closed behind the app comes back with it")
+        clock.advance(by: .seconds(600))
+        try await Task.sleep(for: .milliseconds(50))
+        var opened = await opener.opened
+        XCTAssertEqual(opened, 1, "a retry ran behind the app")
+        links.setActive(true)
+        try await opener.waitForOpenings(2)
+        await second.serve(try CoreTest.hello() + HerdrCoreLinkTests.subscribed(terminals: []))
+        try await Self.waitUntil { Self.generation(links.link(server)) == 2 }
+        opened = await opener.opened
+        XCTAssertEqual(opened, 2)
+        screen.cancel()
+        await screen.value
+    }
+
+    /// A refresh's use ends with the failure: a link only a refresh uses isn't dialled again.
+    func testALinkOnlyARefreshUsesIsNotTriedAgain() async throws {
+        let opener = FakeOpener()
+        let transport = await opener.bridge()
+        let clock = ManualClock()
+        let links = Self.links(opener, clock: clock)
+        let refresh = Task { await links.list(server) }
+        // Connected, the layout not read yet: the refresh still waits.
+        await transport.serve(try CoreTest.hello() + HerdrCoreLinkTests.subscribed(terminals: []))
+        try await Self.waitUntil { Self.generation(links.link(server)) == 1 }
+        await transport.finishServing()
+        await refresh.value
+        clock.advance(by: .seconds(600))
+        try await Task.sleep(for: .milliseconds(50))
+        let opened = await opener.opened
+        XCTAssertEqual(opened, 1)
+    }
+
+    /// Every failure is sorted as the session's screen tells it: what the person must fix isn't tried again; a
+    /// connection that broke, a computer not reached, and `connect` failing on a core stopping or starting are.
+    func testFailuresAreRetriedAsTheScreenSortsThem() {
+        let server = SavedServer(displayName: "Lab", host: "lab.example.test", username: "builder")
+        let refusal = HerdrCoreCallError(code: -32000, kind: "internal", message: "no", hint: "")
+        let cases: [(any Error, Bool)] = [
+            (HerdrCoreConnectionError.closed, true),
+            (HerdrCoreConnectionError.unresponsive, true),
+            (HerdrCoreConnectionError.transport("reset"), true),
+            (HerdrCoreConnectionError.wire(.truncated), true),
+            (HerdrCoreConnectionError.bridge(.channel("closed")), true),
+            (HerdrCoreConnectionError.bridge(.remoteExit(status: 255, stderr: "")), true),
+            (HerdrCoreProgramFailure.connect(kind: "unavailable", message: "the core is stopping", hint: ""), true),
+            (HerdrCoreProgramFailure.failed("Killed"), true),
+            (refusal, true),
+            (HerdrBridgeError.channel("refused"), true),
+            (RemuxSSHConnectError.unreachable(underlying: POSIXError(.EHOSTUNREACH)), true),
+            (RemuxSSHConnectError.noSSHResponse, true),
+            (SecureEnclaveSSHError.unavailableWhileLocked, true),
+            (HerdrCoreProgramFailure.notFound, false),
+            (HerdrCoreProgramFailure.couldNotStart("permission denied"), false),
+            (HerdrCoreConnectionError.incompatible("its protocol is newer"), false),
+            (HerdrCoreConnectionError.refused(refusal), false),
+            (SSHClientError.allAuthenticationOptionsFailed, false),
+            (TrustedHostStoreError.staleHostKeyTrust(host: "lab"), false),
+            (TrustedHostStoreError.invalidHostKey, false),
+            (TailscaleSSHCheckError.verificationTimedOut, false),
+            (RemuxSSHConfigurationError.invalidPort(0), false),
+            (CancellationError(), false),
+        ]
+        let retriedKinds: Set<String> = ["transport_io", "server_unreachable", "remote_exit", "runtime", "unknown"]
+        for (error, retried) in cases {
+            XCTAssertEqual(HerdrCoreLinks.retries(after: error), retried, "\(error)")
+            let kind = HerdrCoreScreenModel.reason(linkFailedWith: error, on: server).kind
+            XCTAssertEqual(retriedKinds.contains(kind.traceLabel), retried, "\(error) shows as \(kind)")
+        }
+    }
+
     /// A refresh cancelled while it waits lets go at once.
     func testACancelledListLetsGo() async throws {
         let opener = FakeOpener()
@@ -516,6 +756,27 @@ final class HerdrCoreLinksTests: XCTestCase {
 
     private static func links(_ opener: FakeOpener) -> HerdrCoreLinks {
         HerdrCoreLinks(open: { _ in try await opener.open() }) { _, _ in }
+    }
+
+    private static func links(_ opener: FakeOpener, clock: ManualClock) -> HerdrCoreLinks {
+        HerdrCoreLinks(open: { _ in try await opener.open() }, clock: clock) { _, _ in }
+    }
+
+    /// A screen holding the server's link, once the link has connected on `transport`.
+    private func connectedScreen(_ links: HerdrCoreLinks, on transport: FakeBridgeTransport) async throws -> Task<Void, Never> {
+        let server = server
+        let screen = Task { await links.hold(server) }
+        await transport.serve(try CoreTest.hello() + HerdrCoreLinkTests.subscribed(terminals: []))
+        try await Self.waitUntil { Self.generation(links.link(server)) == 1 }
+        return screen
+    }
+
+    private static func isFailed(_ link: HerdrCoreLink?) -> Bool {
+        if case .failed? = link?.state { true } else { false }
+    }
+
+    private static func generation(_ link: HerdrCoreLink?) -> UInt64? {
+        if case .connected(let connected)? = link?.state { connected.generation } else { nil }
     }
 
     private static func subscriptions(_ transport: FakeBridgeTransport) async throws -> Int {

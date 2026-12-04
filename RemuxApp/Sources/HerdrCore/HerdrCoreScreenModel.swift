@@ -8,6 +8,8 @@ final class HerdrCorePaneSurface: TerminalPaneInputSink {
     let address: String
     let terminal: HerdrRetainedTerminal
     let renderer: TerminalPaneRenderer
+    /// The link connection the attach was on (`HerdrCoreLink.Connected.generation`).
+    let generation: UInt64
     /// The terminal's grid, core's, which the renderer draws at the phone's cell.
     var grid: (columns: UInt16, rows: UInt16)
     /// Its first frame is in.
@@ -15,10 +17,17 @@ final class HerdrCorePaneSurface: TerminalPaneInputSink {
     /// Logs each frame the renderer publishes, while latency is traced.
     private var frameTrace: NSKeyValueObservation?
 
-    init(address: String, terminal: HerdrRetainedTerminal, renderer: TerminalPaneRenderer, grid: (columns: UInt16, rows: UInt16)) {
+    init(
+        address: String,
+        terminal: HerdrRetainedTerminal,
+        renderer: TerminalPaneRenderer,
+        generation: UInt64,
+        grid: (columns: UInt16, rows: UInt16)
+    ) {
         self.address = address
         self.terminal = terminal
         self.renderer = renderer
+        self.generation = generation
         self.grid = grid
         if GhosttyRuntimeTrace.latencyEnabled, let layer = GhosttyIOSurfaceFrame.rendererLayer(in: renderer.view.layer) {
             frameTrace = layer.observe(\.contents, options: [.new]) { _, _ in
@@ -57,8 +66,11 @@ final class HerdrCorePaneSurface: TerminalPaneInputSink {
 /// A program that exits or is killed on screen moves the screen to its neighbour, as the desktop removes its pane; a
 /// session with no terminal left says why. A stream that ended otherwise waits for core's listing, as the desktop's
 /// does: a kept terminal keeps its last picture, without input, until core lists its new program, and attaches again
-/// then. Anything else that ends an attach (the connection dropped, core refused it) keeps the last picture and says
-/// why until the person taps Reconnect.
+/// then. A connection that drops is the link's: while the link comes back by itself (`HerdrCoreLinks`), the last
+/// picture stays without input and the session says it is reconnecting, and the terminal on screen attaches the
+/// ordinary way on the new connection, taking the size, as the desktop's panes reattach (app `window.rs`
+/// `reconnected`); a link that waits for the person says why. Anything else that ends an attach (core refused it, the
+/// renderer failed) keeps the last picture and says why until the person taps Reconnect.
 @MainActor
 final class HerdrCoreScreenModel {
     let target: SessionTarget
@@ -145,7 +157,8 @@ final class HerdrCoreScreenModel {
     private var retired: [HerdrCorePaneSurface] = []
     /// The terminal whose renderer is being made.
     private var creating: ObjectIdentifier?
-    /// Why the session isn't live, until Reconnect.
+    /// Why the session itself isn't live, until Reconnect: its terminals are gone, an attach failed, or the renderer
+    /// did. Why its link isn't is the link's (`linkFailure`).
     private(set) var failure: TerminalDisconnectReason?
 
     /// Takes a use of the server's link now, so the link stays open from the tap on.
@@ -193,20 +206,37 @@ final class HerdrCoreScreenModel {
         if case .connected? = link?.state { true } else { false }
     }
 
+    /// The link is connected, and the terminal on screen, if any, is attached on its connection or isn't being
+    /// attached there, so what the screen shows is live as far as it goes.
+    var isConnectionReady: Bool {
+        isConnected && !isReconnecting
+    }
+
+    /// Why the link failed, while it waits for the person: it never connected, or what failed is theirs to fix. Nil
+    /// while it comes back by itself, and once it connects again, however it was opened.
+    var linkFailure: TerminalDisconnectReason? {
+        guard case .failed(let error)? = link?.state, !links.isReconnecting(target.server.id) else { return nil }
+        return Self.reason(linkFailedWith: error, on: target.server)
+    }
+
+    /// The session lost the connection its picture came from and is coming back: the link is coming back by itself
+    /// (`HerdrCoreLinks.isReconnecting`), or it is back and the terminal on screen attaches on the new connection, once
+    /// that lists, until it has drawn. The last picture stays meanwhile, without input.
+    var isReconnecting: Bool {
+        guard failure == nil else { return false }
+        guard case .connected(let connected)? = link?.state else { return links.isReconnecting(target.server.id) }
+        guard isSelected, let surface, surface.generation != connected.generation else { return false }
+        guard let attempt, attempt.generation == connected.generation else { return true }
+        return attempt.ending == nil
+    }
+
     // MARK: - The link
 
-    /// The server's link changed: its listing moves the screen where the session's terminals now are, a connection
-    /// attaches, and one that failed says why.
+    /// The server's link changed: its listing moves the screen where the session's terminals now are, and a connection
+    /// attaches. A failure is the link's to say (`linkFailure`), or to come back from.
     func linkChanged() {
         guard !stopped else { return }
-        switch link?.state {
-        case .connected?:
-            follow()
-        case .failed(let error)?:
-            if failure == nil { failure = Self.reason(linkFailedWith: error, on: target.server) }
-        case .idle?, .connecting?, nil:
-            break
-        }
+        if case .connected? = link?.state { follow() }
         reconcile()
     }
 
@@ -613,7 +643,7 @@ final class HerdrCoreScreenModel {
     }
 
     /// Clears what ended the session and attaches again: now on a link that is connected, else once the link,
-    /// opened again, connects.
+    /// opened again at once, connects.
     @discardableResult
     func reconnect() -> Bool {
         guard !stopped, runtime != nil else { return false }
@@ -646,10 +676,10 @@ final class HerdrCoreScreenModel {
 
     // MARK: - What the screen reads
 
-    /// Running from the first picture on: a switch, or a kept terminal's wait for its next program, keeps the picture
-    /// before on screen without input.
+    /// Running from the first picture on: a switch, a kept terminal's wait for its next program, or a reconnect keeps
+    /// the picture before on screen without input.
     var runtimePhase: GhosttyTerminalRuntimePhase {
-        if let failure { return .failed(message: failure.message, reason: failure) }
+        if let failure = failure ?? linkFailure { return .failed(message: failure.message, reason: failure) }
         return surface == nil ? .starting : .running
     }
 
@@ -676,7 +706,8 @@ final class HerdrCoreScreenModel {
 
     var stateTraceLabel: String {
         if stopped { return "released" }
-        if failure != nil { return "ended" }
+        if failure != nil || linkFailure != nil { return "ended" }
+        if isReconnecting { return "reconnecting" }
         if isSwitching { return "switching" }
         guard let attempt else { return "waiting" }
         if attempt.ending != nil { return "lost" }
@@ -783,7 +814,13 @@ final class HerdrCoreScreenModel {
             GhosttyRuntimeTrace.diagnostics("herdrCore.createFailed terminal=\(attempt.address) error=\(error)")
             failure = TerminalDisconnectReason(kind: .runtime, message: "Terminal renderer could not be created. Reconnect to try again.")
         case .success(let renderer):
-            let made = HerdrCorePaneSurface(address: attempt.address, terminal: terminal, renderer: renderer, grid: attempt.grid)
+            let made = HerdrCorePaneSurface(
+                address: attempt.address,
+                terminal: terminal,
+                renderer: renderer,
+                generation: attempt.generation,
+                grid: attempt.grid
+            )
             terminalScreenAdapter.makeScreenSurface(for: made)
             renderer.onPresentationChange = { [weak self] in self?.rendererChanged() }
             if !renderer.applyTerminalConfiguration(theme: settings.theme) {
@@ -870,7 +907,10 @@ final class HerdrCoreScreenModel {
         guard !stopped else { return }
         terminalScreenAdapter.objectWillChange.send()
         let readiness = terminalScreenAdapter.terminalScreenPresentationProjection.readiness
-        let state = TerminalReadinessProjector.runtimeState(readiness)
+        var state = TerminalReadinessProjector.runtimeState(readiness)
+        // Coming back by itself, the session keeps its last picture and says so until it is back, as a Herdr TUI
+        // session does.
+        if isReconnecting, state == .connecting { state = .reconnecting(.transportLoss) }
         let source: TerminalRuntimeStateUpdateSource = readiness.phase == .running ? .readiness : .runtime
         guard reportTracker.shouldReport(state: state, source: source) else { return }
         onRuntimeStateChange(TerminalRuntimeStateUpdate(
