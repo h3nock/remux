@@ -2833,6 +2833,8 @@ final class RemuxAppUITests: XCTestCase {
                 XCTAssertTrue(app.buttons["Delete"].waitForExistence(timeout: 5), "The row didn't open on its actions.")
             case "no-button":
                 XCTAssertFalse(app.buttons[step.text ?? ""].exists, "Shows a button \(step.text ?? "")")
+            case "has-button":
+                XCTAssertTrue(app.buttons[step.text ?? ""].waitForExistence(timeout: 5), "No button \(step.text ?? "")")
             case "swipe-resume":
                 server.swipeLeft()
                 let resume = app.buttons["Resume"]
@@ -2923,16 +2925,32 @@ final class RemuxAppUITests: XCTestCase {
                 hittable.tap()
                 let sheet = step.action == "tabs" ? "terminal.windows.sheet" : "terminal.panes.sheet"
                 XCTAssertTrue(app.descendants(matching: .any)[sheet].waitForExistence(timeout: 5), "No \(sheet)")
-            case "pick-tab", "pick-pane":
-                // A tab's row or a terminal's tile whose label or description holds `text` (the `index`th).
-                let prefix = step.action == "pick-tab" ? "terminal.window.tile." : "terminal.pane.tile."
+            case "pick-tab", "pick-pane", "drag-tab", "hold-tab", "hold-pane":
+                // A tab's row or a terminal's tile whose label or description holds `text` (the `index`th): picked, slid
+                // left and held there for `seconds` as a person opens a row's actions, or held as a person opens its
+                // menu.
+                let prefix = step.action.hasSuffix("tab") ? "terminal.window.tile." : "terminal.pane.tile."
                 let target = app.buttons.matching(NSPredicate(
                     format: "identifier BEGINSWITH %@ AND (label CONTAINS %@ OR value CONTAINS %@)",
                     prefix, step.text ?? "", step.text ?? ""
                 )).element(boundBy: step.index ?? 0)
                 XCTAssertTrue(target.waitForExistence(timeout: 10), "No \(prefix) for \(step.text ?? "")")
-                mark("tap")
-                target.tap()
+                switch step.action {
+                case "drag-tab":
+                    mark("drag")
+                    target.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5)).press(
+                        forDuration: 0.05,
+                        thenDragTo: target.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)),
+                        withVelocity: .slow,
+                        thenHoldForDuration: step.seconds ?? 2
+                    )
+                case "hold-tab", "hold-pane":
+                    mark("hold")
+                    target.press(forDuration: step.seconds ?? 1.2)
+                default:
+                    mark("tap")
+                    target.tap()
+                }
             case "close-sheet":
                 for close in ["terminal.windows.close", "terminal.panes.close"] where app.buttons[close].exists {
                     app.buttons[close].tap()
