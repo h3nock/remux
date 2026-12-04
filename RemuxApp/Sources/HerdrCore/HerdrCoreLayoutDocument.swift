@@ -172,21 +172,33 @@ struct HerdrCoreLayoutDocument: Decodable, Equatable, Sendable {
         spaces = try container.decodeIfPresent(Value.self, forKey: .value)?.spaces ?? []
     }
 
-    /// Reads the connected core's own document. Throws only what ended the connection, or `CancellationError`; why the
-    /// document couldn't be read is the result's.
-    static func read(on connection: HerdrCoreConnection) async throws -> Result<HerdrCoreLayoutDocument, HerdrCoreDocumentFailure> {
-        do {
-            return try await connection.call("doc.get", Params(name: name), returning: Answer.self).value.document
-        } catch let refusal as HerdrCoreCallError {
-            return .failure(.refused(refusal))
-        } catch is HerdrCoreNoReply {
-            return .failure(.noReply)
+    /// A read of the connected core's own document, asked behind everything queued before it.
+    struct Read: Sendable {
+        fileprivate let call: HerdrCoreCall<Answer>
+
+        /// Throws only what ended the connection, or `CancellationError`; why the document couldn't be read is the
+        /// result's.
+        var result: Result<HerdrCoreLayoutDocument, HerdrCoreDocumentFailure> {
+            get async throws {
+                do {
+                    return try await call.value.document
+                } catch let refusal as HerdrCoreCallError {
+                    return .failure(.refused(refusal))
+                } catch is HerdrCoreNoReply {
+                    return .failure(.noReply)
+                }
+            }
         }
+    }
+
+    /// Asks for the connected core's own document now, without waiting for the answer.
+    static func read(on connection: HerdrCoreConnection) async throws -> Read {
+        Read(call: try await connection.call("doc.get", Params(name: name), returning: Answer.self))
     }
 
     /// `doc.get`'s result, holding why the document in it doesn't read, which a call whose result doesn't decode
     /// leaves out.
-    private struct Answer: Decodable, Sendable {
+    fileprivate struct Answer: Decodable, Sendable {
         let document: Result<HerdrCoreLayoutDocument, HerdrCoreDocumentFailure>
 
         init(from decoder: Decoder) {

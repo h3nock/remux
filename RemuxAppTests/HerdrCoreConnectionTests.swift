@@ -610,6 +610,7 @@ final class HerdrCoreConnectionTests: XCTestCase {
         XCTAssertEqual(events, [.data(Array("mine".utf8))])
     }
 
+    /// The hello has 20 s, as long as `connect` may take to start a core.
     func testAHelloCoreDoesntAnswerInTimeEndsTheConnection() async throws {
         let clock = ManualClock()
         let ends = EndRecorder()
@@ -617,7 +618,10 @@ final class HerdrCoreConnectionTests: XCTestCase {
         let connection = HerdrCoreConnection(transport: transport, clock: clock, onEnd: ends.record)
         let opening = Task { try await connection.open() }
         _ = try await transport.written(0)
-        clock.advance(by: .seconds(11))
+        clock.advance(by: .seconds(19))
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(ends.reasons, [], "still waiting at 19 s")
+        clock.advance(by: .seconds(2))
         await Self.assertThrows(HerdrCoreConnectionError.unresponsive) { _ = try await opening.value }
         let closes = await transport.closes
         XCTAssertEqual(closes, [.unresponsive])
@@ -626,7 +630,8 @@ final class HerdrCoreConnectionTests: XCTestCase {
         XCTAssertEqual(ends.reasons, [.unresponsive])
     }
 
-    /// Calls queued with the hello run out with it; the connection ends, and they fail with that, not one by one.
+    /// Calls queued with the hello don't run out while it waits; if it runs out, the connection ends, and they fail
+    /// with that, not one by one.
     func testTheHellosRunningOutEndsTheConnectionAheadOfTheCallsQueuedWithIt() async throws {
         let clock = ManualClock()
         let transport = FakeBridgeTransport()
@@ -638,10 +643,54 @@ final class HerdrCoreConnectionTests: XCTestCase {
         let opening = Task { try await connection.open() }
         _ = try await transport.written(0)
         clock.advance(by: .seconds(11))
+        try await Task.sleep(for: .milliseconds(50))
+        clock.advance(by: .seconds(10))
         await Self.assertThrows(HerdrCoreConnectionError.unresponsive) { _ = try await opening.value }
         for call in queued {
             await Self.assertThrows(HerdrCoreConnectionError.unresponsive) { _ = try await call.value }
         }
+    }
+
+    /// Core reads no call before the hello, so a call queued with it counts its time from the hello's answer.
+    func testACallQueuedWithTheHelloCountsItsTimeFromTheAnswer() async throws {
+        let clock = ManualClock()
+        let ends = EndRecorder()
+        let transport = FakeBridgeTransport()
+        let connection = HerdrCoreConnection(transport: transport, clock: clock, onEnd: ends.record)
+        addTeardownBlock { await connection.close() }
+        let list = try await connection.call("terminal.list", HerdrCoreNoParams(), returning: CoreTestNamed.self)
+        let opening = Task { try await connection.open() }
+        _ = try await transport.written(0)
+        clock.advance(by: .seconds(15))
+        await transport.serve(try CoreTest.hello())
+        _ = try await opening.value
+        let failed = Flags()
+        let waiter = Task {
+            do { _ = try await list.value } catch { failed.append(error is HerdrCoreNoReply) }
+        }
+        clock.advance(by: .seconds(9))
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(failed.values, [], "24 s after it was queued, 9 s after the hello's answer")
+        clock.advance(by: .seconds(2))
+        await waiter.value
+        XCTAssertEqual(failed.values, [true])
+        XCTAssertEqual(ends.reasons, [], "only the call failed")
+    }
+
+    /// A subscription core never answers leaves the path in doubt: its running out ends the connection, and the bridge
+    /// hears that.
+    func testASubscribeCoreDoesntAnswerInTimeEndsTheConnection() async throws {
+        let clock = ManualClock()
+        let ends = EndRecorder()
+        let (transport, connection) = try await opened(clock: clock, onEnd: ends.record)
+        let subscribing = try await connection.subscribe(snapshot: CoreTestSnapshot.self, event: CoreTestEvent.self)
+        clock.advance(by: .seconds(11))
+        await Self.assertThrows(HerdrCoreConnectionError.unresponsive) { _ = try await subscribing.value }
+        let closes = await transport.closes
+        XCTAssertEqual(closes, [.unresponsive])
+        // Joins the teardown, which reports the end last.
+        await connection.close()
+        XCTAssertEqual(ends.reasons, [.unresponsive])
     }
 
     /// The deadline sleeps until the soonest wait and wakes for nothing else: not while idle, and not for a call
@@ -653,7 +702,7 @@ final class HerdrCoreConnectionTests: XCTestCase {
         let connection = HerdrCoreConnection(transport: transport, clock: clock, onEnd: ends.record)
         // The hello's answer waits until its deadline's sleep is recorded, and the idle record until that sleep's
         // cancellation is, so no record of it can land after.
-        let hello = clock.now + .seconds(10)
+        let hello = clock.now + .seconds(20)
         let opening = Task { try await connection.open() }
         let helloArmed = await clock.sleeps { $0 == [RecordingClock.Sleep(until: hello, outcome: .running)] }
         XCTAssertEqual(helloArmed, [RecordingClock.Sleep(until: hello, outcome: .running)], "the hello's deadline armed")
