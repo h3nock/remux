@@ -120,13 +120,26 @@ struct HerdrCoreLayoutDocument: Decodable, Equatable, Sendable {
         let isHidden: Bool
         /// Blocks floating over it (`layout.rs` `Node::floating`).
         let floating: [Float]
+        /// The name a person gave it, which the desktop's pane rename sets (app `window.rs` `pane.rename`); nil for none.
+        let title: String?
 
-        init(id: String, kind: Kind, size: Size? = nil, isHidden: Bool = false, floating: [Float] = []) {
+        init(id: String, kind: Kind, size: Size? = nil, isHidden: Bool = false, floating: [Float] = [], title: String? = nil) {
             self.id = id
             self.kind = kind
             self.size = size
             self.isHidden = isHidden
             self.floating = floating
+            self.title = title
+        }
+
+        /// The name a person gave the block of `address` in this tree, if any.
+        func title(of address: String) -> String? {
+            switch kind {
+            case .terminal(let shown): shown == address ? title : nil
+            case .other: nil
+            case .row(let children), .column(let children), .stack(let children, _):
+                children.lazy.compactMap { $0.title(of: address) }.first
+            }
         }
 
         /// The terminals of its blocks in tree order, hidden ones included and floating ones not, as the desktop
@@ -152,7 +165,7 @@ struct HerdrCoreLayoutDocument: Decodable, Equatable, Sendable {
         }
 
         private enum CodingKeys: String, CodingKey {
-            case id, type, content, children, active, size, hidden, floating
+            case id, type, content, children, active, size, hidden, floating, title
         }
 
         /// A node of a type the desktop doesn't know, a container without children, or a block whose content is none
@@ -163,6 +176,7 @@ struct HerdrCoreLayoutDocument: Decodable, Equatable, Sendable {
             size = try container.decodeIfPresent(Size.self, forKey: .size)
             isHidden = try container.decode(Bool.self, forKey: .hidden, absent: false)
             floating = try container.decode([Float].self, forKey: .floating, absent: [])
+            title = try container.decodeIfPresent(String.self, forKey: .title)
             switch try container.decode(String.self, forKey: .type) {
             case "block": kind = try container.decode(Content.self, forKey: .content).kind
             case "row": kind = .row(try container.decode([Node].self, forKey: .children))

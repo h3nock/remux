@@ -479,13 +479,14 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
     }
 
     /// A tab's row: its name; a terminal mark for its focused terminal and up to two others, as Herdr TUI rows mark
-    /// panes without an agent (core's agents come with their status, later); and its focused terminal's name, else
-    /// its folder, as a Herdr TUI row gives a pane's label, else its folder.
+    /// panes without an agent (core's agents come with their status, later); and the name a person gave its focused
+    /// terminal's pane, else its folder, as a Herdr TUI row gives a pane's label, else its folder.
     private func contents(of tab: HerdrCoreSpaceView.Tab) -> GhosttyWindowSelectionSheetRenderProjection.Contents {
         let focused = (tab.terminals.first { $0 == model?.surface?.address } ?? model?.view.focused(in: tab))
         let record = focused.flatMap { model?.record($0) }
+        let title = focused.flatMap { model?.layoutRoot(ofTab: tab.id)?.title(of: $0) }
         let activity = record.map { terminal in
-            terminal.name.flatMap { $0.isEmpty ? nil : $0 } ?? HerdrCoreListing.folderName(Self.folder(terminal))
+            title.flatMap { $0.isEmpty ? nil : $0 } ?? HerdrCoreListing.folderName(Self.folder(terminal))
         }
         return GhosttyWindowSelectionSheetRenderProjection.Contents(
             name: tab.name,

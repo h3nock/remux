@@ -128,6 +128,9 @@ final class HerdrCoreScreenModel {
     /// The renderer of the terminal the screen goes to, drawing its first picture off screen while the one before
     /// stays on screen, as a Herdr TUI tab coming on screen draws its panes (`HerdrScreenModel.showPreparedFrameIfReady`).
     private var incoming: HerdrCorePaneSurface?
+    /// Renderers the screen moved on from, each keeping its picture until the screen lets go of its view
+    /// (`closeReleasedSurfaces`).
+    private var retired: [HerdrCorePaneSurface] = []
     /// The terminal whose renderer is being made.
     private var creating: ObjectIdentifier?
     /// Why the session isn't live, until Reconnect.
@@ -364,13 +367,13 @@ final class HerdrCoreScreenModel {
         return drawn != wanted
     }
 
-    /// Where a switch goes, said once it has taken longer than `switchingCueDelay`, so a quick one, whose pick is
-    /// its own feedback, shows nothing in between: the tab, or the terminal when it is in the tab on screen.
+    /// The tab a switch goes to, said once it has taken longer than `switchingCueDelay`, so a quick one, whose pick
+    /// is its own feedback, shows nothing in between. A move to another terminal of the tab on screen says nothing, as
+    /// a Herdr TUI session's move between panes doesn't.
     var switchingCue: String? {
-        guard isSwitchingCueDue, let wanted = view.shown, let index = view.index(of: wanted) else { return nil }
-        if let drawn = surface?.address, view.index(of: drawn) == index {
-            return record(wanted).map(Self.name) ?? wanted
-        }
+        guard isSwitchingCueDue, let wanted = view.shown, let index = view.index(of: wanted),
+              surface.flatMap({ view.index(of: $0.address) }) != index
+        else { return nil }
         return view.tabs[index].name
     }
 
@@ -517,11 +520,12 @@ final class HerdrCoreScreenModel {
         switchingCueTimer?.cancel()
         let attempt = attempt
         self.attempt = nil
-        for surface in [surface, incoming].compactMap({ $0 }) {
+        for surface in [surface, incoming].compactMap({ $0 }) + retired {
             close(surface.renderer)
         }
         surface = nil
         incoming = nil
+        retired.removeAll()
         terminalScreenAdapter.invalidate()
         await attempt?.pane.detach()
         links.release(target.server.id)
@@ -695,14 +699,26 @@ final class HerdrCoreScreenModel {
         case .pending, .awaitingFrame: return
         case .ready, .failed: break
         }
-        let previous = surface
+        if let surface { retired.append(surface) }
         surface = incoming
         self.incoming = nil
-        if let previous { close(previous.renderer) }
         reconcile()
     }
 
+    /// Closes the renderers the screen moved on from once their views can go: the session isn't shown, the view
+    /// left the window, or the one on screen now is in it, as a Herdr TUI pane's retired surfaces close
+    /// (`HerdrScreenModel.closeReleasedSurfaces`).
+    private func closeReleasedSurfaces() {
+        let released = retired.filter { old in
+            !isSelected || old.renderer.view.window == nil || surface?.renderer.view.window != nil
+        }
+        guard !released.isEmpty else { return }
+        retired.removeAll { old in released.contains { $0 === old } }
+        for old in released { close(old.renderer) }
+    }
+
     private func rendererChanged() {
+        closeReleasedSurfaces()
         showIncomingIfReady()
         if presentation == .ready, let surface, !surface.hasShownFrame {
             surface.hasShownFrame = true
@@ -720,6 +736,9 @@ final class HerdrCoreScreenModel {
     /// Only a shown session's renderer is presented. A renderer whose attach ended shows its last picture without a
     /// cursor's focus, as a Herdr TUI pane does while its session isn't online.
     private func reconcileActivity() {
+        closeReleasedSurfaces()
+        // The next terminal draws its first picture off screen while the app is in front.
+        incoming?.renderer.setSceneActive(appPhase == .active)
         guard let renderer = surface?.renderer else { return }
         renderer.setSceneActive(appPhase == .active)
         renderer.setPresented(isSelected)

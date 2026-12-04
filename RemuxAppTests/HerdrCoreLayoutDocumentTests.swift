@@ -73,7 +73,7 @@ final class HerdrCoreLayoutDocumentTests: XCTestCase {
                 Node(id: "e", kind: .other),
                 Node(id: "f", kind: .other),
             ], active: "d"), size: .weight(2)),
-            Node(id: "g", kind: .row([])),
+            Node(id: "g", kind: .row([]), title: "later"),
         ])))
     }
 
@@ -127,6 +127,20 @@ final class HerdrCoreLayoutDocumentTests: XCTestCase {
         for result in unreadable {
             XCTAssertThrowsError(try Self.read(result), result)
         }
+    }
+
+    /// A pane's name is its block's `title`, which the desktop's pane rename sets (app `window.rs` `pane.rename`); a
+    /// null one is none.
+    func testAPanesNameIsItsBlocksTitle() throws {
+        let document = try Self.read(#"""
+        {"value":{"spaces":[{"id":"s","tabs":[{"id":"t","root":{"id":"r","type":"row","children":[
+          {"id":"p1","type":"block","content":{"terminal":"t1"},"title":"server"},
+          {"id":"p2","type":"block","content":{"terminal":"t2"},"title":null}]}}]}]},"version":1}
+        """#)
+        let root = try XCTUnwrap(document.spaces.first?.tabs.first?.root)
+        XCTAssertEqual(root.title(of: "t1"), "server")
+        XCTAssertNil(root.title(of: "t2"))
+        XCTAssertNil(root.title(of: "t3"))
     }
 
     private static func read(_ result: String) throws -> HerdrCoreLayoutDocument {
