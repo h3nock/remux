@@ -72,22 +72,28 @@ final class HerdrCoreTerminalScreenAdapter: ObservableObject {
         model?.runtimePhase ?? .failed(message: "terminal session unavailable", reason: nil)
     }
 
-    /// The tab of the terminal on screen, and the session's other tabs, in the layout's order; nothing until a
-    /// terminal is on screen. The screen's tab and terminal follow a switch once its terminal has drawn, as a Herdr TUI
-    /// session's follow its frame.
+    /// The terminal the screen shows: the one that has drawn, else the kept one it opened on while that one waits for
+    /// its next program (`HerdrCoreScreenModel.awaitedTerminal`); nil until either.
+    private var shownAddress: String? {
+        model.flatMap { $0.surface?.address ?? $0.awaitedTerminal }
+    }
+
+    /// The tab of the terminal the screen shows, and the session's other tabs, in the layout's order; nothing until it
+    /// shows one. The screen's tab and terminal follow a switch once its terminal has drawn, as a Herdr TUI session's
+    /// follow its frame.
     private var topologySnapshot: GhosttyRuntimeSurfaceTopologySnapshot {
-        guard let model, let drawn = model.surface?.address else { return .empty }
+        guard let model, let shown = shownAddress else { return .empty }
         let view = model.view
         let topLevels = view.tabs.map { tab in
             GhosttyTopLevelSurface(
                 id: topLevelID(for: tab),
                 name: tab.name,
                 leafIDs: tab.terminals.map(surfaceID(for:)),
-                focusedLeafID: (tab.terminals.contains(drawn) ? drawn : view.focused(in: tab)).map(surfaceID(for:))
+                focusedLeafID: (tab.terminals.contains(shown) ? shown : view.focused(in: tab)).map(surfaceID(for:))
             )
         }
         // A terminal that went stays on screen until the one the screen moves to has drawn.
-        let selected = view.index(of: drawn) ?? view.shown.flatMap(view.index(of:))
+        let selected = view.index(of: shown) ?? view.shown.flatMap(view.index(of:))
         return GhosttyRuntimeSurfaceTopologySnapshot(topLevels: topLevels, selectedTopLevelID: selected.map { topLevels[$0].id })
     }
 
@@ -95,11 +101,11 @@ final class HerdrCoreTerminalScreenAdapter: ObservableObject {
     /// only, from the layout's tree (`mapFrames`). A map tile gives a terminal's folder and, as a Herdr TUI tile gives
     /// a pane's name, the name a person gave its pane on the desktop, else what runs in it.
     private var viewportProjection: GhosttyTerminalViewportPresentationProjection {
-        guard let model, let drawn = model.surface?.address, let grid = model.grid else { return .empty }
+        guard let model, let shown = shownAddress, let grid = model.grid else { return .empty }
         let full = GhosttyTerminalGridRect(x: 0, y: 0, columns: UInt32(grid.columns), rows: UInt32(grid.rows))
         let view = model.view
-        let tab = view.index(of: drawn).map { view.tabs[$0] }
-        let terminals = tab?.terminals ?? [drawn]
+        let tab = view.index(of: shown).map { view.tabs[$0] }
+        let terminals = tab?.terminals ?? [shown]
         let root = tab.flatMap { model.layoutRoot(ofTab: $0.id) }
         let map = tab.map { Self.mapFrames(root: root, terminals: $0.terminals) } ?? [:]
         let panes = terminals.map { address in
@@ -107,8 +113,8 @@ final class HerdrCoreTerminalScreenAdapter: ObservableObject {
             return GhosttyTerminalViewportPresentationProjection.Pane(
                 id: surfaceID(for: address),
                 normalFrame: map[address] ?? full,
-                visibleFrame: address == drawn ? full : nil,
-                isFocused: address == drawn,
+                visibleFrame: address == shown ? full : nil,
+                isFocused: address == shown,
                 currentCommand: Self.paneName(of: address, in: root) ?? record?.foreground?.name ?? "",
                 currentPath: record.map(Self.folder) ?? ""
             )
@@ -118,7 +124,7 @@ final class HerdrCoreTerminalScreenAdapter: ObservableObject {
             cellMetrics: model.measurement?.cellMetrics,
             panes: panes,
             paneLines: [],
-            focusedSurfaceID: surfaceID(for: drawn),
+            focusedSurfaceID: surfaceID(for: shown),
             isServerZoomed: false,
             windowCount: view.tabs.count
         )
@@ -231,14 +237,17 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
 
     /// The session takes input, and with it the Tabs and Panes, once a terminal has drawn, as a Herdr TUI session's
     /// does: a switch, or a kept terminal's wait for its next program, keeps both, so a person can go elsewhere, and
-    /// the keys typed meanwhile are dropped (`HerdrCoreScreenModel.isInputAvailable`).
+    /// the keys typed meanwhile are dropped (`HerdrCoreScreenModel.isInputAvailable`). Opened on a kept terminal that
+    /// waits for its next program, the session has the Tabs and Panes alone until that program draws.
     private var interaction: GhosttyTerminalInteractionProjection {
-        GhosttyTerminalPresentationProjector.terminalInteractionProjection(
+        var interaction = GhosttyTerminalPresentationProjector.terminalInteractionProjection(
             phase: runtimePhase,
             presentedSurfaceID: surfaceID,
             snapshot: topologySnapshot,
             selectedPanePresentation: model?.presentation ?? .pending
         )
+        if model?.awaitedTerminal != nil { interaction.isNavigationAvailable = true }
+        return interaction
     }
 
     var terminalManagedSurfaceLookup: GhosttyManagedSurfaceLookup {

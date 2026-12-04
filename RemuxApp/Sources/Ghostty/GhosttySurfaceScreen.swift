@@ -511,6 +511,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                                 GhosttyKeyboardChrome(
                                     keyboardMode: renderedKeyboardMode,
                                     isEnabled: interactionProjection.isInputAvailable,
+                                    isNavigationEnabled: interactionProjection.isNavigationAvailable,
                                     isInteractionLocked: composer.isSubmitting,
                                     isCompact: chrome.isCompact,
                                     armedModifiers: terminalInputController.armedModifiers,

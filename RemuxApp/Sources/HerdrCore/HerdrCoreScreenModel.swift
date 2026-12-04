@@ -68,15 +68,18 @@ final class HerdrCoreScreenModel {
         let address: String
         /// The program core listed in the terminal as the attach began; a kept terminal's next one is another.
         let pid: UInt32?
+        /// Made for a kept terminal's next program, after an attach that waited for it.
+        let resumes: Bool
         let pane: HerdrCorePane
         /// The terminal it shows, once core's first chunk is in it.
         var terminal: HerdrRetainedTerminal?
         var ending: HerdrCorePane.Ending?
 
-        init(generation: UInt64, address: String, pid: UInt32?, pane: HerdrCorePane) {
+        init(generation: UInt64, address: String, pid: UInt32?, resumes: Bool, pane: HerdrCorePane) {
             self.generation = generation
             self.address = address
             self.pid = pid
+            self.resumes = resumes
             self.pane = pane
         }
     }
@@ -234,13 +237,14 @@ final class HerdrCoreScreenModel {
         if let attempt, attempt.address != wanted { leave(attempt) }
         // The screen's size comes with its first layout, which attaches then.
         guard let measurement else { return }
+        var restarted = false
         if let attempt {
             // As the desktop reattaches a pane whose terminal has a program again (app `window.rs` `tend_terminals`).
             let record = listed.live.terminals[wanted]
-            let restarted = attempt.ending != nil && record?.isLive == true && record?.pid != nil && record?.pid != attempt.pid
+            restarted = attempt.ending != nil && record?.isLive == true && record?.pid != nil && record?.pid != attempt.pid
             guard attempt.generation != connected.generation || restarted else { return }
         }
-        start(wanted, pid: listed.live.terminals[wanted]?.pid, on: connected, measurement: measurement)
+        start(wanted, pid: listed.live.terminals[wanted]?.pid, resumes: restarted, on: connected, measurement: measurement)
     }
 
     /// Leaves an attach: its stream closes now, and its picture stays until the next terminal has drawn; one not on
@@ -257,6 +261,7 @@ final class HerdrCoreScreenModel {
     private func start(
         _ address: String,
         pid: UInt32?,
+        resumes: Bool,
         on connected: HerdrCoreLink.Connected,
         measurement: GhosttyTerminalViewportMeasurement
     ) {
@@ -266,7 +271,7 @@ final class HerdrCoreScreenModel {
             geometry: paneGeometry(measurement),
             display: display(measurement)
         )
-        let attempt = Attempt(generation: connected.generation, address: address, pid: pid, pane: pane)
+        let attempt = Attempt(generation: connected.generation, address: address, pid: pid, resumes: resumes, pane: pane)
         self.attempt = attempt
         Task { [weak self] in
             async let run: Void = pane.run()
@@ -328,6 +333,15 @@ final class HerdrCoreScreenModel {
     /// A live terminal with no program: a kept one between programs.
     private func isBetweenPrograms(_ address: String) -> Bool {
         link?.live?.terminals[address].map { $0.isLive && $0.pid == nil } ?? false
+    }
+
+    /// Before any terminal has drawn, the kept terminal the screen opened on while core waits to start its next
+    /// program, which core attaches only once it has one; until that one draws, the screen shows the session's tabs
+    /// and panes as it does while a terminal that has drawn waits, so a person can go elsewhere meanwhile.
+    var awaitedTerminal: String? {
+        guard isConnected, failure == nil, surface == nil, let wanted = view.shown else { return nil }
+        let resuming = attempt.map { $0.address == wanted && $0.resumes } ?? false
+        return isBetweenPrograms(wanted) || resuming ? wanted : nil
     }
 
     /// Attaches what the screen wants, and tells the screen. Only the session on screen has a terminal attached: one

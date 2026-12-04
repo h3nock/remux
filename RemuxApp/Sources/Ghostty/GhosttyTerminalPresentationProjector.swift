@@ -200,6 +200,8 @@ enum TerminalReadinessProjector {
 
 struct GhosttyTerminalInteractionProjection: Equatable, Sendable {
     let isInputAvailable: Bool
+    /// The Tabs and Panes work: with input, and for a backend that offers them while input waits, then too.
+    var isNavigationAvailable: Bool
     let hasFocusedSurface: Bool
     let selectedActiveLeafID: UUID?
     let selectedWindowIndex: Int?
@@ -804,12 +806,14 @@ enum GhosttyTerminalPresentationProjector {
     ) -> GhosttyTerminalInteractionProjection {
         let selectedTopLevel = snapshot.selectedTopLevel
         let hasFocusedSurface = presentedSurfaceID != nil
+        let isInputAvailable = TerminalReadinessProjector.isInputAvailable(
+            phase: phase,
+            hasFocusedSurface: hasFocusedSurface && selectedPanePresentation == .ready
+        )
 
         return GhosttyTerminalInteractionProjection(
-            isInputAvailable: TerminalReadinessProjector.isInputAvailable(
-                phase: phase,
-                hasFocusedSurface: hasFocusedSurface && selectedPanePresentation == .ready
-            ),
+            isInputAvailable: isInputAvailable,
+            isNavigationAvailable: isInputAvailable,
             hasFocusedSurface: hasFocusedSurface,
             selectedActiveLeafID: presentedSurfaceID,
             selectedWindowIndex: snapshot.selectedTopLevelIndex,

@@ -115,6 +115,66 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         try await Self.assertNoInput(harness.transport)
     }
 
+    /// A session opened while its first terminal, a kept one, waits for its next program, which core won't attach
+    /// until it has one: the Tabs and Panes work from the start, with the session's tabs and that tab's map, and a pick
+    /// goes to another tab, while the keys go nowhere.
+    func testOpeningWhileAKeptTerminalWaitsForItsProgramGivesTheTabsAndPanes() async throws {
+        let harness = try await makeHarness(t1: HerdrCoreTerminalsTests.record("t1"))
+        let adapter = harness.model.terminalScreenAdapter
+        try await refuseFirstAttachAsBetweenPrograms(harness)
+
+        let navigation = Self.navigation(adapter)
+        XCTAssertTrue(navigation.isTabsEnabled, "no Tabs while the terminal waits")
+        XCTAssertTrue(navigation.isPanesEnabled, "no Panes while the terminal waits")
+        let interaction = adapter.terminalInteractionProjection
+        XCTAssertEqual([interaction.windowCount, interaction.paneCount], [2, 1])
+        XCTAssertEqual(interaction.selectedWindowIndex, 0)
+        XCTAssertNotNil(adapter.windowSheetPresentationProjection())
+        let tab = try XCTUnwrap(adapter.selectedPaneSheetPresentationProjection()).topLevelID
+        XCTAssertEqual(adapter.paneSelectionSheetRenderProjection(topLevelID: tab).panes.map { $0.frame != nil }, [true])
+
+        XCTAssertFalse(interaction.isInputAvailable)
+        XCTAssertEqual(adapter.sendInputToFocusedSurface("a"), .transportUnavailable)
+        try await Self.assertNoInput(harness.transport)
+
+        let other = adapter.windowSelectionSheetRenderProjection(group: nil).windows[1].id
+        XCTAssertEqual(adapter.focusTopLevel(other), .queued)
+        let attach = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        XCTAssertEqual(attach.params["terminal"] as? String, "t2")
+    }
+
+    /// Once core starts the waited-for terminal's next program, the screen attaches it again and keeps the Tabs and
+    /// Panes until it draws, so a sheet open on them stays as it is.
+    func testTheTabsAndPanesStayWhileTheWaitedForTerminalIsAttachedAgain() async throws {
+        let harness = try await makeHarness(t1: HerdrCoreTerminalsTests.record("t1"))
+        let adapter = harness.model.terminalScreenAdapter
+        try await refuseFirstAttachAsBetweenPrograms(harness)
+
+        let restarted = #"{"jsonrpc":"2.0","method":"event","params":{"data":\#(HerdrCoreTerminalsTests.record("t1", pid: 21)),"seq":6,"terminal":"t1","type":"restarted"}}"#
+        await harness.transport.serve(CoreTest.frame(3, restarted + "\n"))
+        let again = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        XCTAssertEqual(again.params["terminal"] as? String, "t1")
+        XCTAssertNil(harness.model.surface)
+        XCTAssertTrue(Self.navigation(adapter).isTabsEnabled, "the Tabs went while the terminal was attached again")
+        XCTAssertTrue(Self.navigation(adapter).isPanesEnabled, "the Panes went while the terminal was attached again")
+    }
+
+    /// An ordinary first open, of a terminal with a program, has no Tabs or Panes, and no counts for them, until its
+    /// first frame, as before.
+    func testAnOrdinaryFirstOpenGivesTheTabsAndPanesWithItsFirstFrame() async throws {
+        let harness = try await makeHarness()
+        let adapter = harness.model.terminalScreenAdapter
+        harness.model.prepareViewport(size: Self.screen, scale: 3)
+        harness.model.setSelected(true)
+        _ = try await Self.call(harness.transport, "terminal.attach")
+
+        let before = adapter.terminalInteractionProjection
+        XCTAssertFalse(Self.navigation(adapter).isTabsEnabled)
+        XCTAssertFalse(Self.navigation(adapter).isPanesEnabled)
+        XCTAssertEqual([before.windowCount, before.paneCount], [0, 0])
+        XCTAssertNil(adapter.windowSheetPresentationProjection())
+    }
+
     // MARK: - Harness
 
     private static let screen = CGSize(width: 390, height: 600)
@@ -132,8 +192,34 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         weak var model: HerdrCoreScreenModel?
     }
 
-    /// A session of space `s` on a connected core that lists t1 and t2 in tabs a and b.
-    private func makeHarness() async throws -> Harness {
+    /// What the toolbar's Tabs and Panes do with the session's interaction.
+    private static func navigation(_ adapter: HerdrCoreTerminalScreenAdapter) -> GhosttyKeyboardChromeNavigation {
+        let interaction = adapter.terminalInteractionProjection
+        return GhosttyKeyboardChromeNavigation(
+            isEnabled: interaction.isNavigationAvailable,
+            isHeldByPopup: false,
+            windowCount: interaction.windowCount,
+            paneCount: interaction.paneCount
+        )
+    }
+
+    /// The session comes on screen, and core refuses the attach of t1 as a kept terminal waiting for its next program
+    /// ("t1 is lost, waiting for its new shell", as core 0.1.22 answers it).
+    private func refuseFirstAttachAsBetweenPrograms(_ harness: Harness) async throws {
+        harness.model.prepareViewport(size: Self.screen, scale: 3)
+        harness.model.setSelected(true)
+        let attach = try await Self.call(harness.transport, "terminal.attach")
+        XCTAssertEqual(attach.params["terminal"] as? String, "t1")
+        let refusal = #"{"code":-32000,"data":{"hint":"retry after the restarted event","kind":"unavailable"},"message":"t1 is lost, waiting for its new shell"}"#
+        await harness.transport.serve(CoreTest.frame(0, #"{"error":\#(refusal),"id":\#(attach.id),"jsonrpc":"2.0"}"#))
+        try await Self.waitUntil("the attach wasn't refused") { harness.model.stateTraceLabel == "lost" }
+        XCTAssertNil(harness.model.failure, "the wait was taken for a failure")
+        XCTAssertNil(harness.model.surface)
+    }
+
+    /// A session of space `s` on a connected core that lists t1 (`t1`, by default with a program) and t2 in tabs a
+    /// and b.
+    private func makeHarness(t1: String = HerdrCoreTerminalsTests.record("t1", pid: 11)) async throws -> Harness {
         let opener = FakeOpener()
         let transport = await opener.bridge()
         let box = ModelBox()
@@ -157,7 +243,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         box.model = model
         let harness = Harness(model: model, links: links, opener: opener, transport: transport, server: server.id)
         harnesses.append(harness)
-        try await Self.serveCore(transport)
+        try await Self.serveCore(transport, t1: t1)
         try await Self.waitUntil("the session didn't list its tabs") { model.view.tabs.count == 2 }
         return harness
     }
@@ -184,9 +270,12 @@ final class HerdrCoreScreenModelTests: XCTestCase {
     }
 
     /// Answers the hello, the subscription with t1 and t2, and the layout's first read.
-    private static func serveCore(_ transport: FakeBridgeTransport) async throws {
+    private static func serveCore(
+        _ transport: FakeBridgeTransport,
+        t1: String = HerdrCoreTerminalsTests.record("t1", pid: 11)
+    ) async throws {
         let hello = try CoreTest.hello { $0["core"] = ["id": core, "name": "lab"] }
-        let records = [HerdrCoreTerminalsTests.record("t1", pid: 11), HerdrCoreTerminalsTests.record("t2", pid: 12)]
+        let records = [t1, HerdrCoreTerminalsTests.record("t2", pid: 12)]
         let subscribed = CoreTest.reply(1, #"{"channel":3,"seq":5,"terminals":[\#(records.joined(separator: ","))]}"#)
         await transport.serve(hello + subscribed)
         let read = try await call(transport, "doc.get")

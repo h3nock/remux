@@ -360,8 +360,10 @@ extension HerdrTerminalScreenAdapter: GhosttyTerminalScreenModeling {
             snapshot: topologySnapshot,
             selectedPanePresentation: selectedPresentation
         )
+        let isInputAvailable = model?.isInputAvailable ?? false
         return GhosttyTerminalInteractionProjection(
-            isInputAvailable: model?.isInputAvailable ?? false,
+            isInputAvailable: isInputAvailable,
+            isNavigationAvailable: isInputAvailable,
             hasFocusedSurface: projection.hasFocusedSurface,
             selectedActiveLeafID: projection.selectedActiveLeafID,
             selectedWindowIndex: projection.selectedWindowIndex,
