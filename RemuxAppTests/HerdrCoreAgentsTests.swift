@@ -25,7 +25,7 @@ final class HerdrCoreAgentsTests: XCTestCase {
             Self.record("t8", state: "finished", word: "idle", turn: 1, seen: "0"),
             Self.record("rohan/t9", word: "idle", turn: 1, seen: "0"),
             Self.record("t10", word: "", turn: 1, seen: "0"),
-        ]), core: Self.core, connection: 1)
+        ]), core: Self.core, subscription: 1)
         XCTAssertEqual(agents.all.mapValues(\.status), [
             "t1": .working, "t2": .blocked, "t3": .blocked, "t4": .done, "t5": .idle, "t6": .done,
         ])
@@ -40,12 +40,12 @@ final class HerdrCoreAgentsTests: XCTestCase {
         _ = agents.take(try Self.state([
             Self.record("t1", word: "idle", turn: 3),
             Self.record("t2", word: "idle", turn: 3, seen: "0"),
-        ]), core: Self.core, connection: 1)
+        ]), core: Self.core, subscription: 1)
         XCTAssertEqual(agents["t1"]?.status, .idle)
         XCTAssertNil(agents["t1"]?.seenTurn)
         XCTAssertEqual(agents["t2"]?.status, .done)
 
-        _ = agents.take(try Self.state([Self.record("t1", word: "idle", turn: 4)]), core: Self.core, connection: 1)
+        _ = agents.take(try Self.state([Self.record("t1", word: "idle", turn: 4)]), core: Self.core, subscription: 1)
         XCTAssertEqual(agents["t1"]?.status, .done)
     }
 
@@ -58,7 +58,7 @@ final class HerdrCoreAgentsTests: XCTestCase {
             Self.record("t3", word: "idle", turn: 1),
         ])
         state.seenWrites = ["t1": 3, "t2": 4, "t3": 1]
-        _ = agents.take(state, core: Self.core, connection: 1)
+        _ = agents.take(state, core: Self.core, subscription: 1)
         XCTAssertEqual(agents.all.mapValues(\.seenTurn), ["t1": 3, "t2": 5, "t3": 1])
         XCTAssertEqual(agents.all.mapValues(\.status), ["t1": .idle, "t2": .idle, "t3": .idle])
     }
@@ -70,7 +70,7 @@ final class HerdrCoreAgentsTests: XCTestCase {
             Self.record("t1", word: "idle", labels: ["herdr.pinned": "1"]),
             Self.record("t2", word: "idle", labels: ["herdr.pinned": ""]),
             Self.record("t3", word: "idle"),
-        ]), core: Self.core, connection: 1)
+        ]), core: Self.core, subscription: 1)
         XCTAssertEqual(agents.all.mapValues(\.isPinned), ["t1": true, "t2": false, "t3": false])
     }
 
@@ -87,7 +87,7 @@ final class HerdrCoreAgentsTests: XCTestCase {
             Self.record("t6", word: "working", parent: "t7"),
             Self.record("t7", state: "finished"),
             Self.record("t8", word: "working", parent: ""),
-        ]), core: Self.core, connection: 1)
+        ]), core: Self.core, subscription: 1)
         let parents: [String: String?] = ["t1": nil, "t2": "t1", "t3": "t1", "t4": "t2", "t5": nil, "t6": nil, "t8": nil]
         XCTAssertEqual(agents.all.mapValues(\.parent), parents)
     }
@@ -98,12 +98,12 @@ final class HerdrCoreAgentsTests: XCTestCase {
         for recorded in [Self.recorded0123, Self.recorded0111] {
             var agents = HerdrCoreAgents()
             var state = try Self.state(recorded)
-            _ = agents.take(state, core: Self.core, connection: 1)
+            _ = agents.take(state, core: Self.core, subscription: 1)
             XCTAssertEqual(agents.all, [:], "neither has reported yet")
             state.terminals = try Self.terminals(recorded.map {
                 $0.replacingOccurrences(of: #""status":null"#, with: #""status":{"app":"labagent","state":"working"}"#)
             })
-            _ = agents.take(state, core: Self.core, connection: 1)
+            _ = agents.take(state, core: Self.core, subscription: 1)
             XCTAssertEqual(agents["t2"]?.parent, "t1")
             XCTAssertNil(agents["t1"]?.parent)
         }
@@ -120,16 +120,16 @@ final class HerdrCoreAgentsTests: XCTestCase {
             Self.record("t2", word: "blocked", turn: 1, space: "s"),
             Self.record("t3", word: "done", turn: 1, space: "s"),
         ])
-        XCTAssertEqual(agents.take(state, core: Self.core, connection: 1), [])
+        XCTAssertEqual(agents.take(state, core: Self.core, subscription: 1), [])
         XCTAssertEqual(agents["t1"]?.status, .done)
-        XCTAssertEqual(agents.take(state, core: Self.core, connection: 1), [])
+        XCTAssertEqual(agents.take(state, core: Self.core, subscription: 1), [])
     }
 
     /// Working, a turn's end and work again all between two states: the turn went up, nobody saw it, so it alerts.
     func testABurstThatEndsWhereItBeganStillAlertsForATurnFinishedUnseen() throws {
         var agents = HerdrCoreAgents()
-        _ = agents.take(try Self.state([Self.record("t1", word: "working", turn: 1, seen: "1", space: "s")]), core: Self.core, connection: 1)
-        let alerts = agents.take(try Self.state([Self.record("t1", word: "working", turn: 2, seen: "1", space: "s")]), core: Self.core, connection: 1)
+        _ = agents.take(try Self.state([Self.record("t1", word: "working", turn: 1, seen: "1", space: "s")]), core: Self.core, subscription: 1)
+        let alerts = agents.take(try Self.state([Self.record("t1", word: "working", turn: 2, seen: "1", space: "s")]), core: Self.core, subscription: 1)
         XCTAssertEqual(alerts, [HerdrCoreAgentAlert(terminal: "t1", status: .done)])
         XCTAssertEqual(agents["t1"]?.status, .working)
     }
@@ -143,7 +143,7 @@ final class HerdrCoreAgentsTests: XCTestCase {
             Self.record("t2", word: "working", turn: 5, seen: "5", space: "s"),
             Self.record("t3", word: "working", turn: 5, seen: "5", space: "s"),
             Self.record("t4", word: "working", turn: 5, space: "s"),
-        ]), core: Self.core, connection: 1)
+        ]), core: Self.core, subscription: 1)
         var state = try Self.state([
             Self.record("t1", word: "idle", turn: 6, seen: "5", space: "s"),
             Self.record("t2", word: "done", turn: 6, seen: "6", space: "s"),
@@ -151,11 +151,11 @@ final class HerdrCoreAgentsTests: XCTestCase {
             Self.record("t4", word: "idle", turn: 6, space: "s"),
         ])
         state.seenWrites = ["t3": 6]
-        XCTAssertEqual(agents.take(state, core: Self.core, connection: 1), [
+        XCTAssertEqual(agents.take(state, core: Self.core, subscription: 1), [
             HerdrCoreAgentAlert(terminal: "t1", status: .done),
             HerdrCoreAgentAlert(terminal: "t4", status: .done),
         ])
-        XCTAssertEqual(agents.take(state, core: Self.core, connection: 1), [])
+        XCTAssertEqual(agents.take(state, core: Self.core, subscription: 1), [])
     }
 
     /// Blocking alerts when it comes from idle, which raises no turn, or from work, which does, never as done; staying
@@ -163,7 +163,7 @@ final class HerdrCoreAgentsTests: XCTestCase {
     func testBlockingAlertsFromIdleAndFromWork() throws {
         var agents = HerdrCoreAgents()
         func take(_ word: String, turn: UInt64) throws -> [HerdrCoreAgentAlert] {
-            agents.take(try Self.state([Self.record("t1", word: word, turn: turn, seen: "0", space: "s")]), core: Self.core, connection: 1)
+            agents.take(try Self.state([Self.record("t1", word: word, turn: turn, seen: "0", space: "s")]), core: Self.core, subscription: 1)
         }
         _ = try take("idle", turn: 2)
         XCTAssertEqual(try take("blocked", turn: 2), [HerdrCoreAgentAlert(terminal: "t1", status: .blocked)])
@@ -179,7 +179,7 @@ final class HerdrCoreAgentsTests: XCTestCase {
     func testAStatusAndTheTurnItRaisesInTwoStatesAlertOnce() throws {
         var agents = HerdrCoreAgents()
         func take(_ word: String, turn: UInt64) throws -> [HerdrCoreAgentAlert] {
-            agents.take(try Self.state([Self.record("t1", word: word, turn: turn, seen: "0", space: "s")]), core: Self.core, connection: 1)
+            agents.take(try Self.state([Self.record("t1", word: word, turn: turn, seen: "0", space: "s")]), core: Self.core, subscription: 1)
         }
         _ = try take("working", turn: 0)
         XCTAssertEqual(try take("blocked", turn: 0), [HerdrCoreAgentAlert(terminal: "t1", status: .blocked)])
@@ -209,46 +209,47 @@ final class HerdrCoreAgentsTests: XCTestCase {
             ]
         }
         var agents = HerdrCoreAgents()
-        _ = agents.take(try Self.state(records("working", 0), layout: layout), core: Self.core, connection: 1)
-        XCTAssertEqual(agents.take(try Self.state(records("blocked", 1), layout: layout), core: Self.core, connection: 1), [
+        _ = agents.take(try Self.state(records("working", 0), layout: layout), core: Self.core, subscription: 1)
+        XCTAssertEqual(agents.take(try Self.state(records("blocked", 1), layout: layout), core: Self.core, subscription: 1), [
             HerdrCoreAgentAlert(terminal: "t1", status: .blocked),
             HerdrCoreAgentAlert(terminal: "t5", status: .blocked),
         ])
-        _ = agents.take(try Self.state(records("working", 1), layout: layout), core: Self.core, connection: 1)
-        XCTAssertEqual(agents.take(try Self.state(records("idle", 2), layout: layout), core: Self.core, connection: 1), [
+        _ = agents.take(try Self.state(records("working", 1), layout: layout), core: Self.core, subscription: 1)
+        XCTAssertEqual(agents.take(try Self.state(records("idle", 2), layout: layout), core: Self.core, subscription: 1), [
             HerdrCoreAgentAlert(terminal: "t1", status: .done),
             HerdrCoreAgentAlert(terminal: "t5", status: .done),
         ])
     }
 
-    /// The state after a `missed`, and the first of another connection, alert for nothing: what changed in between is
-    /// lost. The states after them alert again.
-    func testAStateAfterMissedEventsOrANewConnectionAlertsForNothing() throws {
+    /// The state after a `missed`, and the first of another subscription, a new connection's or one made again on the
+    /// same connection after the app was away, alert for nothing: what changed in between is lost. The states after
+    /// them alert again.
+    func testAStateAfterMissedEventsOrANewSubscriptionAlertsForNothing() throws {
         var agents = HerdrCoreAgents()
-        func take(_ word: String, turn: UInt64, misses: UInt64, connection: UInt64) throws -> [HerdrCoreAgentAlert] {
+        func take(_ word: String, turn: UInt64, misses: UInt64, subscription: UInt64) throws -> [HerdrCoreAgentAlert] {
             var state = try Self.state([Self.record("t1", word: word, turn: turn, seen: "0", space: "s")])
             state.misses = misses
-            return agents.take(state, core: Self.core, connection: connection)
+            return agents.take(state, core: Self.core, subscription: subscription)
         }
-        _ = try take("working", turn: 0, misses: 0, connection: 1)
-        XCTAssertEqual(try take("blocked", turn: 1, misses: 1, connection: 1), [])
-        XCTAssertEqual(try take("idle", turn: 1, misses: 1, connection: 1), [])
-        XCTAssertEqual(try take("working", turn: 1, misses: 1, connection: 1), [])
-        XCTAssertEqual(try take("idle", turn: 2, misses: 0, connection: 2), [])
+        _ = try take("working", turn: 0, misses: 0, subscription: 1)
+        XCTAssertEqual(try take("blocked", turn: 1, misses: 1, subscription: 1), [])
+        XCTAssertEqual(try take("idle", turn: 1, misses: 1, subscription: 1), [])
+        XCTAssertEqual(try take("working", turn: 1, misses: 1, subscription: 1), [])
+        XCTAssertEqual(try take("idle", turn: 2, misses: 0, subscription: 2), [])
         XCTAssertEqual(agents["t1"]?.status, .done, "still done: only the alert is left out")
-        XCTAssertEqual(try take("blocked", turn: 2, misses: 0, connection: 2), [HerdrCoreAgentAlert(terminal: "t1", status: .blocked)])
+        XCTAssertEqual(try take("blocked", turn: 2, misses: 0, subscription: 2), [HerdrCoreAgentAlert(terminal: "t1", status: .blocked)])
     }
 
     /// A terminal new since the last state that is blocked alerts, as the desktop rings for one blocked when it first
     /// lists it; one that comes finished doesn't.
     func testANewTerminalAlertsOnlyWhenItComesBlocked() throws {
         var agents = HerdrCoreAgents()
-        _ = agents.take(try Self.state([Self.record("t1", word: "idle", space: "s")]), core: Self.core, connection: 1)
+        _ = agents.take(try Self.state([Self.record("t1", word: "idle", space: "s")]), core: Self.core, subscription: 1)
         let alerts = agents.take(try Self.state([
             Self.record("t1", word: "idle", space: "s"),
             Self.record("t2", word: "blocked", turn: 1, space: "s"),
             Self.record("t3", word: "idle", turn: 1, space: "s"),
-        ]), core: Self.core, connection: 1)
+        ]), core: Self.core, subscription: 1)
         XCTAssertEqual(alerts, [HerdrCoreAgentAlert(terminal: "t2", status: .blocked)])
     }
 

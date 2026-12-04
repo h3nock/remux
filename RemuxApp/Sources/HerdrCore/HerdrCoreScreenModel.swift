@@ -60,8 +60,9 @@ final class HerdrCorePaneSurface: TerminalPaneInputSink {
 /// else the first, or the session's own terminal when it is one in no space; then the one picked from the Tabs sheet,
 /// the pane map or a swipe; and when the shown one goes, its neighbour. Going to another terminal leaves the one before
 /// at once, closing its stream as the desktop closes a pane that goes, and its picture stays until the next terminal
-/// has drawn. Only the session on screen has a terminal attached: going Home or to another session leaves it the same
-/// way, and coming back attaches again.
+/// has drawn. Only the session on screen, with the app not in the background, has a terminal attached: going Home or
+/// to another session leaves it the same way, and so does the app going away, while its link is paused
+/// (`HerdrCoreLinks`); coming back attaches again, once the link lists again.
 ///
 /// A program that exits or is killed on screen moves the screen to its neighbour, as the desktop removes its pane; a
 /// session with no terminal left says why. A stream that ended otherwise waits for core's listing, as the desktop's
@@ -276,7 +277,7 @@ final class HerdrCoreScreenModel {
             if let attempt { leave(attempt) }
             return
         }
-        guard isSelected else { return }
+        guard isAttachable else { return }
         if let attempt, attempt.address != wanted { leave(attempt) }
         // The screen's size comes with its first layout, which attaches then.
         guard let measurement else { return }
@@ -398,10 +399,11 @@ final class HerdrCoreScreenModel {
         return isBetweenPrograms(wanted) || resuming ? wanted : nil
     }
 
-    /// Attaches what the screen wants, and tells the screen. Only the session on screen has a terminal attached: one
-    /// off screen leaves its attach, as a tab switch leaves the tab before, and keeps its last picture.
+    /// Attaches what the screen wants, and tells the screen. Only the session on screen has a terminal attached, while
+    /// the app isn't in the background: otherwise it leaves its attach, as a tab switch leaves the tab before, and keeps
+    /// its last picture.
     private func reconcile() {
-        if !isSelected, let attempt { leave(attempt) }
+        if !isAttachable, let attempt { leave(attempt) }
         if case .connected(let connected)? = link?.state { reconcileAttach(on: connected) }
         reconcileSwitchingCue()
         reconcileActivity()
@@ -553,14 +555,18 @@ final class HerdrCoreScreenModel {
         reconcile()
     }
 
-    /// The links close in the background and open again on return (`HerdrCoreLinks.setActive`), and the session
-    /// attaches again on the new connection.
+    /// In the background the session leaves its attach while its link is paused (`HerdrCoreLinks.setActive`), and on
+    /// return attaches again the ordinary way, taking the size, once the link lists on its new subscription.
     func handleAppLifecyclePhase(_ phase: GhosttyAppLifecyclePhase) {
         guard !stopped else { return }
         appPhase = phase
-        reconcileActivity()
         updatePane()
-        didChange()
+        reconcile()
+    }
+
+    /// The session is shown and the app isn't in the background, so the terminal on screen may be attached.
+    private var isAttachable: Bool {
+        isSelected && appPhase != .background
     }
 
     /// Live settings: the renderer takes the new appearance in place, and core hears the new colours.

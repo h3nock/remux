@@ -251,6 +251,9 @@ actor HerdrCoreConnection {
     private var deadline: Task<Void, Never>?
     private var armedDue: ContinuousClock.Instant?
     private var lastHeard: ContinuousClock.Instant
+    /// Whether the app is in front, as `setAppActive` was last told: each time the actor takes it, it takes the
+    /// newest, whatever order the calls reach it in.
+    private nonisolated let toldAppActive = Mutex(true)
     private var appActive = true
 
     /// `onEnd` hears once why the connection ended, however it ended, once its bridge has closed.
@@ -702,8 +705,15 @@ actor HerdrCoreConnection {
 
     /// In the background no wait runs out: a suspended phone reads nothing, and its silence isn't core's. Back in
     /// front, every wait starts over, so a reply already waiting unread isn't taken for silence, as Herdr's endpoint
-    /// connection does (`HerdrConnection.setAppActive`).
-    func setAppActive(_ active: Bool) {
+    /// connection does (`HerdrConnection.setAppActive`). Said from anywhere without waiting, the hello still on its way
+    /// included; the newest call counts.
+    nonisolated func setAppActive(_ active: Bool) {
+        toldAppActive.withLock { $0 = active }
+        Task { await takeAppActive() }
+    }
+
+    private func takeAppActive() {
+        let active = toldAppActive.withLock { $0 }
         guard active != appActive else { return }
         appActive = active
         if active {

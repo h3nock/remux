@@ -9,8 +9,12 @@ import Foundation
 /// (core `remote.rs` `supervise`): at once after a connection that stayed up, else after a wait that doubles from
 /// 250 ms to 30 s with each failed try. What the person must fix isn't tried again (`retries(after:)`), and neither is
 /// a link that never connected: both stay failed with why until a refresh or a tap retries them. The app coming to the
-/// front, the network becoming usable again and a tap run a waiting retry now and start the waits over. While the app
-/// isn't in front, every link is closed and the uses wait.
+/// front, the network becoming usable again and a tap run a waiting retry now and start the waits over.
+///
+/// While the app is away every link is paused (`HerdrCoreLink.pause()`): it keeps its connection, or goes on opening
+/// one, and core sends nothing on it, so coming back costs a subscription instead of a new connection. Back in front,
+/// each resumes; one that failed meanwhile, or before, opens again unless it waits for the person. A connection that
+/// died while away is found by the SSH pool's check on return, and comes back as any other that fails.
 @MainActor
 final class HerdrCoreLinks {
     /// On the main actor, so whatever it holds of its owner is let go there.
@@ -127,15 +131,14 @@ final class HerdrCoreLinks {
     }
 
     /// The server's link lost a connection that worked and is coming back by itself: it waits to open again, opens, or
-    /// waits for the app to come back to the front. False for a link that is connected, one that never connected, and
-    /// one that waits for the person.
+    /// waits for the app to come back to the front. False for a link that is connected, paused included, one that never
+    /// connected, and one that waits for the person.
     func isReconnecting(_ serverID: SavedServer.ID) -> Bool {
         guard let entry = entries[serverID], entry.hasConnected else { return false }
         return switch entry.link.state {
-        case .connected: false
-        case .failed: entry.retry != nil
+        case .connected, .idle: false
+        case .failed(let error): entry.retry != nil || !isActive && Self.retries(after: error)
         case .connecting: true
-        case .idle: !isActive && entry.uses > 0
         }
     }
 
@@ -153,23 +156,30 @@ final class HerdrCoreLinks {
         await settled(serverID)
     }
 
-    /// In front, the links in use open, their waits starting over; behind, every link closes, and the uses wait for the
-    /// app to come back. One that waits for the person stays failed, so coming back doesn't try again what they must
-    /// fix; a tap or a refresh does. Back in front from a moment that closed nothing, such as Control Center over the
-    /// app, a waiting retry runs now.
+    /// Behind, every link pauses, and a waiting retry is dropped; in front again, every link resumes, and those in use
+    /// that are closed or failed open, their waits starting over. One that waits for the person stays failed, so coming
+    /// back doesn't try again what they must fix; a tap or a refresh does. Back in front from a moment that paused
+    /// nothing, such as Control Center over the app, a waiting retry runs now.
     func setActive(_ active: Bool) {
         guard active != isActive else {
             if active { retryWaiting() }
             return
         }
         isActive = active
-        for entry in entries.values {
-            if active {
-                entry.failures = 0
-                if entry.uses > 0 { entry.link.open() }
-            } else {
+        for (serverID, entry) in entries {
+            GhosttyRuntimeTrace.flowEvent(Self.flow(serverID), event: active ? "resume" : "pause")
+            guard active else {
                 entry.cancelRetry()
-                if !Self.waitsForThePerson(entry.link) { entry.link.close() }
+                entry.link.pause()
+                continue
+            }
+            entry.failures = 0
+            entry.link.resume()
+            guard entry.uses > 0 else { continue }
+            switch entry.link.state {
+            case .idle: entry.link.open()
+            case .failed: if !Self.waitsForThePerson(entry.link) { entry.link.retry() }
+            case .connecting, .connected: break
             }
         }
     }
