@@ -37,6 +37,13 @@ enum HerdrCoreJSON: Equatable, Sendable {
         self = .object(members)
     }
 
+    /// Takes an object's `key` out; anything else stays as it is.
+    mutating func remove(_ key: String) {
+        guard case .object(var members) = self else { return }
+        members.removeAll { $0.key == key }
+        self = .object(members)
+    }
+
     /// An integer number as a `UInt64`; nil for anything else.
     var unsignedInteger: UInt64? {
         guard case .number(let text) = self else { return nil }

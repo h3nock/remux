@@ -60,8 +60,10 @@ struct HerdrCoreListing: Equatable, Sendable {
 
     init(core: String, live state: HerdrCoreLive.State) {
         self.core = core
-        // Addresses on a machine core added have its name before a slash (core `remote.rs`).
-        let live = state.terminals.live.filter { !$0.address.contains("/") }
+        // Addresses on a machine core added have its name before a slash (core `remote.rs`). A terminal this
+        // connection asked to end is gone already, as the desktop doesn't place one it closes (app `window.rs`
+        // `closing_terminals`).
+        let live = state.terminals.live.filter { !$0.address.contains("/") && !state.closing.contains($0.address) }
         let records = Dictionary(live.map { ($0.address, $0) }, uniquingKeysWith: { first, _ in first })
         func isLive(_ address: String) -> Bool { records[address] != nil }
 

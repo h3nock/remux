@@ -19,6 +19,10 @@ enum HerdrCoreLive {
         /// How many times a `missed` replaced the terminals on this connection: what changed between two states that
         /// differ in it is lost.
         var misses: UInt64 = 0
+        /// The live terminals this connection asked to end, as the desktop keeps its own (app `window.rs`
+        /// `closing_terminals`): left out of what is listed, so one whose labels would place it again isn't shown
+        /// while it goes. Each leaves once it isn't live, or once core refused to end it or didn't answer.
+        var closing: Set<String> = []
     }
 
     /// One subscription's states, and where its layout edits and what a person looks at go.
@@ -42,6 +46,14 @@ enum HerdrCoreLive {
         /// Returns once core has answered, or the connection ended.
         func write(_ edit: HerdrCoreLayoutDocument.Edit, in layout: HerdrCoreLayoutDocument) async -> HerdrCoreLayoutWrite {
             await keeper.write(edit, in: layout)
+        }
+
+        /// Closes what `asked` closes, after the read or write running now, once worked out again in the terminals and
+        /// layout as they are then: unless it would do more than the person agreed to, the layout loses what closes,
+        /// and once core holds that, each terminal is asked to end, once. Returns once core has answered each, or the
+        /// connection ended.
+        func close(_ asked: HerdrCoreClosePlan) async -> HerdrCoreCloseOutcome {
+            await keeper.close(asked)
         }
 
         /// The terminals a person is looking at now, in place of those before; the latest call counts, from the next
@@ -107,6 +119,11 @@ private actor Keeper {
         let answer: CheckedContinuation<HerdrCoreLayoutWrite, Never>
     }
 
+    private struct Closing {
+        let asked: HerdrCoreClosePlan
+        let answer: CheckedContinuation<HerdrCoreCloseOutcome, Never>
+    }
+
     private nonisolated let connection: HerdrCoreConnection
     private let continuation: AsyncThrowingStream<HerdrCoreLive.State, Error>.Continuation
     /// Nil until the subscription's snapshot.
@@ -119,7 +136,8 @@ private actor Keeper {
     /// (app `window.rs` `flush_documents`, `Slot::ready`); edits go in order, each before a read asked, as the
     /// desktop's flush writes before it reads.
     private var isReadAsked = false
-    private var edits: [Pending] = []
+    /// The edits and closes waiting, in the order they came.
+    private var edits: [Work] = []
     private var isEnded = false
     private nonisolated let work: AsyncStream<Void>
     private nonisolated let wake: AsyncStream<Void>.Continuation
@@ -175,6 +193,22 @@ private actor Keeper {
                                 throw error
                             }
                             pending.answer.resume(returning: outcome)
+                        case .close(let closing):
+                            let ending: Ending
+                            do {
+                                ending = try await self.perform(closing.asked)
+                            } catch {
+                                closing.answer.resume(returning: .ended)
+                                throw error
+                            }
+                            switch ending {
+                            case .done(let outcome):
+                                closing.answer.resume(returning: outcome)
+                            case .ending(let kills):
+                                // Core answers a kill once the program has gone, which can take seconds: the reads
+                                // and writes behind it don't wait.
+                                Task { closing.answer.resume(returning: await self.ended(kills)) }
+                            }
                         }
                     }
                 }
@@ -202,14 +236,28 @@ private actor Keeper {
     /// Answers the edits still waiting: the connection ended before they went.
     func end() {
         isEnded = true
-        for pending in edits { pending.answer.resume(returning: .ended) }
+        for work in edits {
+            switch work {
+            case .write(let pending): pending.answer.resume(returning: .ended)
+            case .close(let closing): closing.answer.resume(returning: .ended)
+            case .read: break
+            }
+        }
         edits.removeAll()
     }
 
     func write(_ edit: HerdrCoreLayoutDocument.Edit, in layout: HerdrCoreLayoutDocument) async -> HerdrCoreLayoutWrite {
         guard !isEnded else { return .ended }
         return await withCheckedContinuation { answer in
-            edits.append(Pending(edit: edit, layout: layout, answer: answer))
+            edits.append(.write(Pending(edit: edit, layout: layout, answer: answer)))
+            wake.yield()
+        }
+    }
+
+    func close(_ asked: HerdrCoreClosePlan) async -> HerdrCoreCloseOutcome {
+        guard !isEnded else { return .ended }
+        return await withCheckedContinuation { answer in
+            edits.append(.close(Closing(asked: asked, answer: answer)))
             wake.yield()
         }
     }
@@ -217,10 +265,11 @@ private actor Keeper {
     private enum Work {
         case read
         case write(Pending)
+        case close(Closing)
     }
 
     private func next() -> Work? {
-        if !edits.isEmpty { return .write(edits.removeFirst()) }
+        if !edits.isEmpty { return edits.removeFirst() }
         guard isReadAsked else { return nil }
         isReadAsked = false
         return .read
@@ -237,6 +286,10 @@ private actor Keeper {
 
     private func take(_ notification: HerdrCoreTerminalNotification) {
         var changed = state?.terminals.apply(notification) == true
+        if changed, let state, !state.closing.isEmpty {
+            let closing = state.closing.filter { state.terminals[$0]?.isLive == true }
+            if closing != state.closing { self.state?.closing = closing }
+        }
         // A snapshot holds no documents, and a document's event carries no value, so `missed` and a change to the
         // layout mean reading it again. The desktop reads again for any document on any machine, each of which it
         // mirrors (app `hc.rs` `EventLines::push`); Remux holds this core's layout alone.
@@ -328,9 +381,11 @@ private actor Keeper {
         yield()
     }
 
-    /// Takes a layout this connection wrote, or read back as it wrote it, which overtakes no edit made before it.
-    private func wrote(_ document: HerdrCoreLayoutDocument) {
+    /// Takes a layout this connection wrote, or read back as it wrote it, which overtakes no edit made before it, and
+    /// in the same state the terminals that close with it, which it no longer shows.
+    private func wrote(_ document: HerdrCoreLayoutDocument, closing: [String] = []) {
         state?.document = document
+        state?.closing.formUnion(closing)
         yield()
     }
 
@@ -338,7 +393,11 @@ private actor Keeper {
     /// last read or written, at its version. What core holds then is what's shown: the written layout at once, as the
     /// desktop takes its own write (`Outcome::Written`); after a conflict, or a write whose fate isn't known, what core
     /// holds now, read straight away, as the desktop's next read takes it. Throws only what ended the connection.
-    private func perform(_ edit: HerdrCoreLayoutDocument.Edit, in layout: HerdrCoreLayoutDocument) async throws -> HerdrCoreLayoutWrite {
+    private func perform(
+        _ edit: HerdrCoreLayoutDocument.Edit,
+        in layout: HerdrCoreLayoutDocument,
+        closing: [String] = []
+    ) async throws -> HerdrCoreLayoutWrite {
         // The desktop writes only a layout it has read (app `window.rs` `flush_documents`, `Slot::available`).
         guard state?.documentFailure == nil, let stored = state?.document else { return .notFound }
         // A read since the edit was made brought another screen's layout: the edit is dropped, as the desktop drops
@@ -355,7 +414,7 @@ private actor Keeper {
         guard value != stored.value else { return .unchanged }
         let call = try await HerdrCoreLayoutDocument.write(value, at: stored.version, on: connection)
         do {
-            wrote(edited.at(try await call.value.version))
+            wrote(edited.at(try await call.value.version), closing: closing)
             return .written
         } catch let refusal as HerdrCoreCallError where refusal.kind != "conflict" {
             // Core left the layout as it was, which is the one shown.
@@ -370,11 +429,77 @@ private actor Keeper {
             // The desktop says the layout changed elsewhere whenever what core holds isn't what it meant to write, after
             // a conflict and after a write core never answered alike (app `window.rs` `documents_updated`).
             guard now.value != value else {
-                wrote(now)
+                wrote(now, closing: closing)
                 return .written
             }
             took(result)
             return .changedElsewhere
         }
+    }
+
+    /// A close the layout took: each terminal asked to end, and its call.
+    private enum Ending: Sendable {
+        case done(HerdrCoreCloseOutcome)
+        case ending([(address: String, call: HerdrCoreCall<Ended>)])
+    }
+
+    /// Works `asked` out again in the terminals and layout as they are now and, unless that does more than the person
+    /// agreed to, takes what closes out of the layout as the desktop's commands do, then asks core to end each of its
+    /// terminals, once core holds that layout. The terminals asked to end leave the listing in the state that takes
+    /// the layout without them, so one its labels would place again isn't shown meanwhile. Throws only what ended the
+    /// connection.
+    private func perform(_ asked: HerdrCoreClosePlan) async throws -> Ending {
+        guard let current = state else { return .done(.refused(.layoutUnavailable)) }
+        let plan: HerdrCoreClosePlan
+        do throws(HerdrCoreCloseRefusal) {
+            plan = try HerdrCoreClosePlan(asked.target, in: current)
+        } catch {
+            return .done(.refused(error))
+        }
+        guard plan.isCovered(by: asked) else { return .done(.grown(plan)) }
+        if let edit = plan.edit, let layout = current.document {
+            let written = try await perform(edit, in: layout, closing: plan.kills)
+            guard written == .written else { return .done(.notWritten(written)) }
+        } else if !plan.kills.isEmpty {
+            state?.closing.formUnion(plan.kills)
+            yield()
+        }
+        // All asked at once, as the desktop's go one after another without waiting for the programs to go.
+        var kills: [(address: String, call: HerdrCoreCall<Ended>)] = []
+        for address in plan.kills {
+            kills.append((address, try await connection.call("terminal.kill", Kill(terminal: address), returning: Ended.self)))
+        }
+        return .ending(kills)
+    }
+
+    /// Core's answer to each kill. A terminal core refused to end, or didn't answer for, isn't closing any more: it is
+    /// listed again where it is, as the desktop forgets a close it couldn't make (app `window.rs` `kill`), and core's
+    /// events say whether it ended after all. It isn't asked again.
+    private func ended(_ kills: [(address: String, call: HerdrCoreCall<Ended>)]) async -> HerdrCoreCloseOutcome {
+        var refused: [String: HerdrCoreCallError] = [:]
+        var isConnected = true
+        for kill in kills {
+            do {
+                // Answered once the program has gone; it stays closing until core's event says so.
+                _ = try await kill.call.value
+                continue
+            } catch let refusal as HerdrCoreCallError {
+                refused[kill.address] = refusal
+            } catch is HerdrCoreNoReply {
+            } catch {
+                isConnected = false
+            }
+            if state?.closing.remove(kill.address) != nil { yield() }
+        }
+        return isConnected ? .closed(refused: refused) : .ended
+    }
+
+    private struct Kill: Encodable, Sendable {
+        let terminal: String
+    }
+
+    /// `terminal.kill`'s result, the terminal's record, which nothing reads: how it ended comes as an event.
+    private struct Ended: Decodable, Sendable {
+        init(from decoder: Decoder) {}
     }
 }

@@ -267,6 +267,16 @@ struct HerdrCoreLayoutDocument: Equatable, Sendable {
         case renameSpace(id: String, name: String)
         /// A tab's name, as the desktop's `tab.rename` sets it: trimmed, and empty for the automatic one, its number.
         case renameTab(id: String, name: String)
+        /// A space and its tabs, as the desktop's `space.close` takes them out (app `model.rs` `remove_space`).
+        case removeSpace(id: String)
+        /// A tab, as the desktop's `tab.close` takes it out (`remove_tab`). Its space stays: Remux closes a space
+        /// as a space, when the tab is the last the desktop would show in it (`HerdrCoreClosePlan`).
+        case removeTab(id: String)
+        /// The first block showing `terminal`, as the desktop's `pane.close` takes a pane out (`model.rs`
+        /// `remove_pane`, `layout.rs` `Node::remove`): its share goes to the neighbour it was split from, a row or
+        /// column left with one child gives way to it, and a tab left with no pane goes too. Its space stays, as
+        /// for a tab.
+        case removePane(terminal: String)
     }
 
     /// The document's own JSON with `edit` made and everything else as it was; nil when what `edit` names isn't in the
@@ -282,19 +292,51 @@ struct HerdrCoreLayoutDocument: Equatable, Sendable {
             let name = HerdrCoreJSON.string(Self.trimmed(name))
             if (place["name"] ?? .string("")) != name { place.set("name", to: name) }
         }
+        /// The first tab that matches in the spaces' order, as the desktop finds a tab (`model.rs` `tab_mut`).
+        func tab(where matches: (HerdrCoreJSON) -> Bool) -> (space: Int, tab: Int)? {
+            for index in spaces.indices {
+                if case .array(let tabs)? = spaces[index]["tabs"], let tab = tabs.firstIndex(where: matches) { return (index, tab) }
+            }
+            return nil
+        }
+        func changeTabs(of space: Int, _ change: (inout [HerdrCoreJSON]) -> Void) {
+            guard case .array(var tabs)? = spaces[space]["tabs"] else { return }
+            change(&tabs)
+            spaces[space].set("tabs", to: .array(tabs))
+        }
         switch edit {
         case .renameSpace(let id, let name):
             guard let index = spaces.firstIndex(where: named(id)) else { return nil }
             rename(&spaces[index], name)
         case .renameTab(let id, let name):
-            // The first tab of that id in the spaces' order, as the desktop finds it (`model.rs` `tab_mut`).
-            let found = spaces.indices.lazy.compactMap { index -> (Int, [HerdrCoreJSON], Int)? in
-                guard case .array(let tabs)? = spaces[index]["tabs"], let tab = tabs.firstIndex(where: named(id)) else { return nil }
-                return (index, tabs, tab)
-            }.first
-            guard var (space, tabs, tab) = found else { return nil }
-            rename(&tabs[tab], name)
-            spaces[space].set("tabs", to: .array(tabs))
+            guard let found = tab(where: named(id)) else { return nil }
+            changeTabs(of: found.space) { rename(&$0[found.tab], name) }
+        case .removeSpace(let id):
+            guard let index = spaces.firstIndex(where: named(id)) else { return nil }
+            spaces.remove(at: index)
+        case .removeTab(let id):
+            guard let found = tab(where: named(id)) else { return nil }
+            changeTabs(of: found.space) { $0.remove(at: found.tab) }
+        case .removePane(let terminal):
+            // The pane's id, then the first tab holding a node of that id, as `pane_of` and `tab_of` find them.
+            let roots = spaces.lazy.compactMap { space -> [HerdrCoreJSON]? in
+                guard case .array(let tabs)? = space["tabs"] else { return nil }
+                return tabs.compactMap { $0["root"] }
+            }.joined()
+            guard let pane = roots.lazy.flatMap({ $0.walk().filter { $0.blockTerminal == terminal } }).first?.nodeID,
+                  !pane.isEmpty,
+                  let found = tab(where: { $0["root"]?.walk().contains { $0.nodeID == pane } == true }),
+                  case .array(let tabs)? = spaces[found.space]["tabs"],
+                  var root = tabs[found.tab]["root"], root.removeNode(pane)
+            else { return nil }
+            root.collapse()
+            changeTabs(of: found.space) { tabs in
+                if root.walk().contains(where: \.isPane) {
+                    tabs[found.tab].set("root", to: root)
+                } else {
+                    tabs.remove(at: found.tab)
+                }
+            }
         }
         var edited = value
         edited.set("spaces", to: .array(spaces))
@@ -394,6 +436,113 @@ enum HerdrCoreDocumentFailure: Error, Equatable, LocalizedError {
         case .refused(let error): "Herdr core wouldn't give this machine's layout: \(error.message)"
         case .noReply: "Herdr core didn't send this machine's layout in time."
         }
+    }
+}
+
+/// A node of a tab's tree as the document holds it, which a close edits in place (app `layout.rs` `Node`). Only a
+/// document that reads is edited, so each node has the shape `HerdrCoreLayoutDocument.Node` reads.
+extension HerdrCoreJSON {
+    var nodeID: String {
+        if case .string(let id)? = self["id"] { id } else { "" }
+    }
+
+    /// A row's, column's or stack's children; nil for a block.
+    var nodeChildren: [HerdrCoreJSON]? {
+        guard self["type"] != .string("block"), case .array(let children)? = self["children"] else { return nil }
+        return children
+    }
+
+    /// The terminal a block shows; nil for anything else. A terminal's content is read before a mod's, as the
+    /// desktop's untagged `Content` is.
+    var blockTerminal: String? {
+        guard self["type"] == .string("block"), case .string(let address)? = self["content"]?["terminal"] else { return nil }
+        return address
+    }
+
+    /// A pane, as the desktop counts a tab's panes: a terminal's block, or a mod's (`layout.rs` `is_pane`).
+    var isPane: Bool {
+        guard self["type"] == .string("block") else { return false }
+        if blockTerminal != nil { return true }
+        if case .string? = self["content"]?["mod"] { return true }
+        return false
+    }
+
+    /// Whether the desktop's `pane.close` closes it (`layout.rs` `closable`, true unless set).
+    var isClosable: Bool {
+        self["closable"] != .bool(false)
+    }
+
+    /// It and every node under it, depth first, without the blocks floating over them (`layout.rs` `walk`).
+    func walk() -> [HerdrCoreJSON] {
+        [self] + (nodeChildren ?? []).flatMap { $0.walk() }
+    }
+
+    /// Takes out the first node of that id: among its own children first, then among theirs, as `remove_inner`
+    /// does. A row's or column's child gives its share to the neighbour before it, else the one after; a stack whose
+    /// active child goes shows the one that slides into its place, else its last. Whether one went.
+    mutating func removeNode(_ id: String) -> Bool {
+        guard var children = nodeChildren else { return false }
+        guard let index = children.firstIndex(where: { $0.nodeID == id }) else {
+            for index in children.indices {
+                if children[index].removeNode(id) {
+                    set("children", to: .array(children))
+                    return true
+                }
+            }
+            return false
+        }
+        let removed = children.remove(at: index)
+        if isRowOrColumn, let gone = removed.weight {
+            let neighbour = max(index - 1, 0)
+            if children.indices.contains(neighbour), let weight = children[neighbour].weight {
+                children[neighbour].set("size", to: .object([Member(key: "weight", value: .number(Self.text(weight + gone)))]))
+            }
+        }
+        if self["type"] == .string("stack"), self["active"] == .string(id) {
+            if let next = children.indices.contains(index) ? children[index] : children.last {
+                set("active", to: .string(next.nodeID))
+            } else {
+                remove("active")
+            }
+        }
+        set("children", to: .array(children))
+        return true
+    }
+
+    /// Tidies what removals leave, as `layout.rs` `collapse` does: a row or column emptied goes, and one left with one
+    /// child gives way to it, which takes its size. A stack's children stay, each tidied inside; the node itself stays.
+    mutating func collapse() {
+        guard var children = nodeChildren else { return }
+        for index in children.indices { children[index].collapse() }
+        if self["type"] != .string("stack") {
+            children.removeAll { $0.isRowOrColumn && $0.nodeChildren?.isEmpty == true }
+            for index in children.indices {
+                guard children[index].isRowOrColumn, let only = children[index].nodeChildren, only.count == 1 else { continue }
+                var child = only[0]
+                if let size = children[index]["size"], size != .null { child.set("size", to: size) } else { child.remove("size") }
+                children[index] = child
+            }
+        }
+        set("children", to: .array(children))
+    }
+
+    private var isRowOrColumn: Bool {
+        self["type"] == .string("row") || self["type"] == .string("column")
+    }
+
+    /// The share `remove_inner` gives back or takes: its weight, 1 for a node without a size, nil for one sized in
+    /// pixels, which neither gives nor takes (`layout.rs` `Size`, read as px first).
+    private var weight: Float? {
+        guard let size = self["size"], size != .null else { return 1 }
+        if case .number? = size["px"] { return nil }
+        guard case .number(let text)? = size["weight"] else { return nil }
+        return Float(text)
+    }
+
+    /// A weight as the desktop writes one: its `f32`, widened to the `f64` that serde_json's `Value` holds and
+    /// written shortest.
+    private static func text(_ weight: Float) -> String {
+        String(Double(weight))
     }
 }
 

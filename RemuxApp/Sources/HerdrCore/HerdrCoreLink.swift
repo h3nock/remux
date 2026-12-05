@@ -123,6 +123,27 @@ final class HerdrCoreLink {
         return await following.live.write(edit, in: layout)
     }
 
+    /// What closing `target` does now, as the desktop would close it, for the person to agree to: on the current
+    /// connection's listing, from core 0.1.13 (`HerdrCoreHello.endsSubAgentsWithParent`).
+    func closePlan(_ target: HerdrCoreCloseTarget) -> Result<HerdrCoreClosePlan, HerdrCoreCloseRefusal> {
+        guard case .connected(let connected) = state, let live = listed?.live else { return .failure(.disconnected) }
+        guard connected.hello.endsSubAgentsWithParent else { return .failure(.needsNewerCore(version: connected.hello.version)) }
+        return Result { () throws(HerdrCoreCloseRefusal) in try HerdrCoreClosePlan(target, in: live) }
+    }
+
+    /// Closes what the person agreed to on `core`, worked out again on the current connection as it then holds the
+    /// terminals and the layout (`HerdrCoreLive.Following.close`). Returns once core has answered, or the connection
+    /// ended. Never repeated: a connection that ends first is `.ended`, and the next connection's listing says what
+    /// came of it.
+    func close(_ asked: HerdrCoreClosePlan, on core: String) async -> HerdrCoreCloseOutcome {
+        guard case .connected(let connected) = state, let following, following.generation == connected.generation else {
+            return .ended
+        }
+        guard connected.hello.core.id == core else { return .refused(.gone) }
+        guard connected.hello.endsSubAgentsWithParent else { return .refused(.needsNewerCore(version: connected.hello.version)) }
+        return await following.live.close(asked)
+    }
+
     /// The terminals a person is looking at now: drawn in front, with the app in front. Each agent among them has its
     /// turn shared as seen with every client, on this connection and the ones after, once per turn while it stays so.
     func see(_ terminals: Set<String>) {

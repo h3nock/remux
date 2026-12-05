@@ -314,8 +314,18 @@ struct HerdrCoreHello: Decodable, Equatable, Sendable {
         case logoutLingerUser = "logout_linger_user"
     }
 
+    /// The oldest core Remux closes on: from it, a sub-agent ends with its parent unless it was started to outlive it
+    /// (core CHANGELOG 0.1.13), as the desktop counts on (app `hc.rs` `legacy_child_lifetime`).
+    static let closingVersion = "0.1.13"
+
     /// Core takes AUTOMATIC_INPUT frames, on an attach whose answer offers them too (`HerdrCoreFrame.automaticInput`).
     var offersAutomaticInput: Bool { features?.contains("automatic_input") == true }
+
+    /// Core ends a sub-agent with its parent, so a close ends what the desktop's would by ending the terminals it
+    /// shows (`closingVersion`).
+    var endsSubAgentsWithParent: Bool {
+        !Self.numbers(version).lexicographicallyPrecedes(Self.numbers(Self.closingVersion))
+    }
 
     /// Why this core can't serve Remux, or nil when it can.
     var incompatibility: String? {

@@ -90,6 +90,9 @@ struct HerdrCoreTerminal: Decodable, Equatable, Sendable {
     /// The terminal that started it, set once at start (core `api/run.rs`): `t3`, or one elsewhere with its machine
     /// before a slash. A terminal with one is a sub-agent.
     let parent: String?
+    /// Core ends it when its parent ends: a sub-agent started without `--outlive-parent`, on core 0.1.13 and newer
+    /// (core `api/run.rs`, `notes.rs` `Orphaned`).
+    let dieWithParent: Bool
 
     var isLive: Bool { state == "live" }
 
@@ -100,12 +103,14 @@ struct HerdrCoreTerminal: Decodable, Equatable, Sendable {
         case statusChanged = "status_ms"
         case created = "created_ms"
         case finished = "finished_ms"
+        case dieWithParent = "die_with_parent"
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         address = try container.decode(String.self, forKey: .address)
         parent = container.loose(.parent)
+        dieWithParent = container.loose(.dieWithParent) ?? false
         name = container.loose(.name)
         labels = container.loose(.labels) ?? [:]
         cwd = container.loose(.cwd) ?? ""

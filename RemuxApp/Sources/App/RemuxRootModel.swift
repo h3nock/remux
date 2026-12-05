@@ -1955,8 +1955,24 @@ final class RemuxRootModel: ObservableObject {
         herdrCoreModelOnScreen(workspaceID)?.spaceRenameField
     }
 
+    /// A Herdr core session's row offers Close while the session on screen can close.
+    func canCloseHerdrCoreSession(_ workspaceID: SavedWorkspace.ID) -> Bool {
+        herdrCoreModelOnScreen(workspaceID)?.canClose ?? false
+    }
+
     func renameHerdrCoreSpace(to name: String, in workspaceID: SavedWorkspace.ID) {
         herdrCoreModelOnScreen(workspaceID)?.renameSpace(to: name)
+    }
+
+    /// What closing a Herdr core session from its row asks: its space, or its terminal in no space. Only the session
+    /// on screen offers it, as it offers Rename; nil, with the sheet saying why, when it can't close.
+    func herdrCoreSessionCloseQuestion(in workspaceID: SavedWorkspace.ID) -> HerdrCoreCloseQuestion? {
+        herdrCoreModelOnScreen(workspaceID)?.sessionCloseQuestion()
+    }
+
+    /// The close the person agreed to, worked out again as it goes.
+    func closeHerdrCoreSession(_ question: HerdrCoreCloseQuestion, in workspaceID: SavedWorkspace.ID) {
+        herdrCoreModelOnScreen(workspaceID)?.close(question)
     }
 
     /// The current Herdr core session's notice publisher, observed by the sheet that issues its commands.

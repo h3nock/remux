@@ -7,9 +7,10 @@ import GhosttyKit
 /// and the pane map every session uses, with the terminal on screen filling the terminal area, as a zoomed Herdr TUI
 /// tab draws one pane and maps the rest. The phone's terminal is a whole terminal as tmux's panes are, so typing,
 /// pastes, the mouse, the selection and links go to it, and it encodes them for the program as Herdr's desktop does.
-/// A pick in the sheet or the map, or a swipe, moves the screen there, a tab's row renames it, and New Tab starts a
-/// terminal in a new tab of the space; splitting, closing, renaming a pane and zooming come later, and the sheets leave
-/// them out until then.
+/// A pick in the sheet or the map, or a swipe, moves the screen there, a tab's row renames it, New Tab starts a
+/// terminal in a new tab of the space, and a tab or a pane closes, after the question every close asks
+/// (`HerdrCoreScreenModel.askToClose`); splitting, renaming a pane and zooming come later, and the sheets leave them
+/// out until then.
 @MainActor
 final class HerdrCoreTerminalScreenAdapter: ObservableObject {
     private weak var model: HerdrCoreScreenModel?
@@ -416,12 +417,13 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
         return .queued
     }
 
-    /// A space's session makes tabs; splits, zoom and closing come later, and until then the sheets leave them out.
+    /// A space's session makes tabs; splits and zoom come later, and until then the sheets leave them out. Closing is
+    /// offered while the layout can be read.
     var canCreateTopLevel: Bool { model?.makesTabs ?? false }
     var canSplitPane: Bool { false }
     var canZoomPane: Bool { false }
-    var canCloseTopLevel: Bool { false }
-    var canClosePane: Bool { false }
+    var canCloseTopLevel: Bool { model?.canClose ?? false }
+    var canClosePane: Bool { model?.canClose ?? false }
 
     /// New Tab: a terminal in a new tab of the space (`HerdrCoreScreenModel.newTab`).
     func createTopLevel(inGroup group: UUID?) -> GhosttyTerminalActionOutcome {
@@ -440,12 +442,20 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
         .missingTarget(.focusedPane)
     }
 
+    /// A pane's Close asks first; its tile asks nothing itself, so the question is the model's, worked out as it is
+    /// asked and again once agreed to.
     func closePane(_ id: UUID) -> GhosttyTerminalActionOutcome {
-        .missingTarget(.pane(id))
+        guard let model, let address = addressesBySurfaceID[id], model.askToClose(.pane(address)) else {
+            return .missingTarget(.pane(id))
+        }
+        return .queued
     }
 
     func closeTopLevel(_ id: UUID) -> GhosttyTerminalActionOutcome {
-        .missingTarget(.topLevel(id))
+        guard let model, let tab = tab(id), let terminal = tab.terminals.first,
+              model.askToClose(.tab(id: tab.id, holding: terminal))
+        else { return .missingTarget(.topLevel(id)) }
+        return .queued
     }
 
     func renameTopLevel(_ id: UUID, to name: String) -> Bool {
@@ -458,10 +468,12 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
     }
 
     var askedCloseConfirmation: GhosttyCloseConfirmation? {
-        nil
+        model?.askedClose?.confirmation
     }
 
-    func answerAskedCloseConfirmation(agreed: Bool) {}
+    func answerAskedCloseConfirmation(agreed: Bool) {
+        model?.answerAskedClose(agreed: agreed)
+    }
 
     func createTopLevelInteractionEffect() -> GhosttyTopologyActionInteractionEffect {
         GhosttyTerminalPresentationProjector.createTopLevelInteractionEffect()
@@ -471,6 +483,7 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
         .none
     }
 
+    /// A Close only asks, so the sheet stays for the question, whichever tab or pane it is.
     func closeTopLevelInteractionEffect(_ id: UUID) -> GhosttyTopologyActionInteractionEffect {
         .none
     }
