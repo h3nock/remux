@@ -5,6 +5,9 @@ struct HerdrCoreAgent: Equatable, Sendable {
     /// As the desktop shows it: working; blocked, for core's `blocked` or `error`; done, for a turn finished that
     /// nobody looked at; else idle.
     let status: TerminalAgentStatus
+    /// When its word last changed, by the computer's clock, as the desktop gives its mods (app `window.rs` `since`);
+    /// nil when core doesn't say. Seen and unseen don't move it: a done agent's is when it stopped working.
+    let since: Date?
     /// Core's turn counter: it goes up each time the agent stops working.
     let turn: UInt64
     /// The last turn a person looked at on any client (`herdr.seen`), this phone's write counted from the moment it
@@ -64,6 +67,7 @@ struct HerdrCoreAgents: Equatable, Sendable {
             let seen = state.seenTurn(of: terminal)
             all[terminal.address] = HerdrCoreAgent(
                 status: Self.status(word, turn: terminal.turn, seen: seen ?? met),
+                since: terminal.statusChanged,
                 turn: terminal.turn,
                 seenTurn: seen,
                 isPinned: !(terminal.labels[HerdrCoreLabel.pinned] ?? "").isEmpty,
