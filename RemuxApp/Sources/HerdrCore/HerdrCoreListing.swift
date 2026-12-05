@@ -7,7 +7,10 @@ import Foundation
 /// blocks. A live terminal the layout doesn't place goes where its labels say, as the desktop adopts it (app
 /// `window.rs` `reconcile`, `adopt`): into its tab, a new tab, or a new space. With no layout, or one that doesn't
 /// read, the labels alone group the terminals, where the desktop shows nothing until it reads one. A terminal with no
-/// space label, which the desktop doesn't show, is listed under the computer.
+/// space label, which the desktop doesn't show, is listed under the computer, unless another terminal started it: such
+/// a sub-agent, with neither a pane nor a space label, is what the desktop calls a hidden child, which works for its
+/// parent and ends with it (app `window.rs` `kill_targets`; `SKILL.md`: workers without a label or a pane stay hidden),
+/// and isn't listed.
 ///
 /// Only what runs on this computer is listed. A machine core added is another computer, which a person saves in
 /// Remux by their own choice; its terminals, which core passes along in the same list, are left out.
@@ -30,7 +33,7 @@ struct HerdrCoreListing: Equatable, Sendable {
         var terminals: [String]
     }
 
-    /// A live terminal in no space.
+    /// A live terminal in no space that no other terminal started.
     struct Terminal: Equatable, Sendable {
         let address: String
         let name: String
@@ -89,7 +92,7 @@ struct HerdrCoreListing: Equatable, Sendable {
             return Space(id: space.id, name: space.name.isEmpty ? automatic : space.name, automaticName: automatic, tabs: space.tabs)
         }
         terminals = live
-            .filter { !placed.contains($0.address) && $0.label("herdr.space") == nil }
+            .filter { !placed.contains($0.address) && $0.label("herdr.space") == nil && ($0.parent ?? "").isEmpty }
             .map { Terminal(address: $0.address, name: $0.shownName) }
     }
 
