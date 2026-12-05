@@ -578,6 +578,33 @@ final class HerdrCoreLinksTests: XCTestCase {
         await screen.value
     }
 
+    /// Back and away again before the link went on: it subscribes to nothing behind the app, and subscribes once the
+    /// app is back.
+    func testAwayAgainBeforeTheLinkWentOnSubscribesToNothing() async throws {
+        let opener = FakeOpener()
+        let transport = await opener.bridge()
+        let links = Self.links(opener)
+        let screen = Task { await links.hold(server) }
+        await transport.serve(try CoreTest.hello() + HerdrCoreLinkTests.subscribed(terminals: ["t1"]))
+        try await HerdrCoreLinkTests.serveDocument(transport, version: 1)
+        try await Self.waitUntil { links.link(server)?.listed != nil }
+        links.setActive(false)
+        try await CoreTest.waitForWritten(transport) { $0.contains(.close(3)) }
+        // The link waits to resume.
+        try await Task.sleep(for: .milliseconds(50))
+
+        links.setActive(true)
+        links.setActive(false)
+        try await Task.sleep(for: .milliseconds(100))
+        let subscriptions = try await Self.subscribeIDs(transport)
+        XCTAssertEqual(subscriptions.count, 1, "subscribed behind the app")
+
+        links.setActive(true)
+        try await Self.waitUntil { (try? await Self.subscribeIDs(transport))?.count == 2 }
+        screen.cancel()
+        await screen.value
+    }
+
     /// A link put in use while the app is away isn't opened behind it; back in front it opens.
     func testALinkUsedWhileAwayOpensOnReturn() async throws {
         let opener = FakeOpener()

@@ -228,7 +228,8 @@ final class HerdrCoreLink {
                 // connection that ended meanwhile fails that subscription.
                 await resumed()
                 followed = nil
-                if isCurrent(attempt) { followed = try await follow(connection, attempt) }
+                // Away again before this went on: it waits again, subscribing to nothing.
+                if isCurrent(attempt), !isPaused { followed = try await follow(connection, attempt) }
             }
         } catch {
             failure = error

@@ -166,6 +166,27 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(harness.log.states.last, .connected)
     }
 
+    /// A session opened as the app comes back, before the link lists again, waits for that listing, which shows its
+    /// terminal, rather than ending as one with none: the listing from before is for attaching what was shown.
+    func testASessionOpenedDuringAReturnWaitsForTheLinksListing() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        harness.model.setSelected(false)
+        Self.appLeaves(harness)
+        Self.appReturns(harness)
+
+        let other = anotherSession(of: harness)
+        other.model.prepareViewport(size: Self.screen, scale: 3)
+        other.model.setSelected(true)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNil(other.model.failure, "ended by the listing from before the app left")
+
+        try await Self.serveSubscription(harness.transport, index: 1, channel: 5)
+        let attach = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        XCTAssertNotNil(attach.params["terminal"] as? String)
+        XCTAssertNil(other.model.failure)
+    }
+
     /// A return core answers within the switching cue's time says nothing on the way.
     func testAReturnCoreAnswersSoonNeverSaysReconnecting() async throws {
         let harness = try await makeHarness()

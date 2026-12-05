@@ -290,6 +290,9 @@ final class HerdrCoreScreenModel {
         // Back from the background, at once from what the connection listed before, while the link subscribes again.
         guard failure == nil, runtime != nil, let listed = link?.lastListed else { return }
         guard let wanted = view.shown else {
+            // Only the current subscription's listing says a session has none: one opened during a return has none
+            // shown until the link lists again.
+            guard link?.listed != nil else { return }
             failure = lastEnd ?? TerminalDisconnectReason(kind: .sessionEnded, message: "Herdr core lists no terminal of this session")
             if let attempt { leave(attempt) }
             return
