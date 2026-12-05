@@ -2672,8 +2672,8 @@ final class RemuxAppUITests: XCTestCase {
     private struct LiveHerdrCorePaneConfiguration: Decodable {
         struct Step: Decodable {
             /// capture, server, open, show-all, switcher, disconnect, resume-latest, swipe-resume, swipe-row, keyboard, type, paste, rotate,
-            /// harness, expect, gone, tap, home, background, activate, wait, ready, tabs, panes, pick-tab, pick-pane,
-            /// close-sheet, flick, drag-hold.
+            /// harness, expect, gone, tap, home, setting, clipboard, paste-elsewhere, background, activate, wait, ready, tabs,
+            /// panes, pick-tab, pick-pane, close-sheet, flick, drag-hold.
             let action: String
             let text: String?
             /// The row's identifier for `open`; the server page's available rows by default.
@@ -2757,6 +2757,16 @@ final class RemuxAppUITests: XCTestCase {
         }
         func text(_ value: String) -> XCUIElement {
             app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", value)).firstMatch
+        }
+        func goHome() {
+            let closeSwitcher = app.buttons["terminal.sessions.close"]
+            if closeSwitcher.exists {
+                closeSwitcher.tap()
+                XCTAssertTrue(closeSwitcher.waitForNonExistence(timeout: 5))
+            }
+            if !app.descendants(matching: .any)["library.list"].waitForExistence(timeout: 1) {
+                openHomeFromTerminal()
+            }
         }
 
         let server = app.descendants(matching: .any).matching(identifier: "library.server.row").firstMatch
@@ -2921,14 +2931,63 @@ final class RemuxAppUITests: XCTestCase {
                 mark("tap")
                 button.tap()
             case "home":
-                let closeSwitcher = app.buttons["terminal.sessions.close"]
-                if closeSwitcher.exists {
-                    closeSwitcher.tap()
-                    XCTAssertTrue(closeSwitcher.waitForNonExistence(timeout: 5))
+                goHome()
+            case "setting":
+                // The switch `id` in Settings, from Home, turned to `text` (on or off); back on Home after.
+                goHome()
+                app.buttons["library.settings"].tap()
+                let setting = app.switches[step.id ?? ""]
+                for _ in 0..<4 where !setting.isHittable {
+                    settingsForm.swipeUp()
                 }
-                if !app.descendants(matching: .any)["library.list"].waitForExistence(timeout: 1) {
-                    openHomeFromTerminal()
+                XCTAssertTrue(setting.waitForExistence(timeout: 2), "No setting \(step.id ?? "")")
+                let wanted = step.text == "on" ? "1" : "0"
+                if setting.value as? String != wanted {
+                    mark("tap")
+                    // The switch sits at the row's trailing end; a tap on the row's middle lands on its label.
+                    setting.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
                 }
+                let turned = NSPredicate(format: "value == %@", wanted)
+                XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: turned, evaluatedWith: setting)], timeout: 3), .completed)
+                capture("setting-\(step.text ?? "")")
+                app.navigationBars["Settings"].buttons.firstMatch.tap()
+            case "clipboard":
+                // Another app's copy: `text` on the clipboard, for a case that shows what a program's copy left there.
+                UIPasteboard.general.string = step.text ?? ""
+            case "paste-elsewhere":
+                // Another app's text field takes a paste as a person makes it, from its edit menu: Settings' search
+                // field by default. What it then holds goes to <name>-<text>.pasted.txt beside the captures, and
+                // its picture to <name>-<text>.png; Remux comes back after.
+                let other = XCUIApplication(bundleIdentifier: step.id ?? "com.apple.Preferences")
+                other.activate()
+                XCTAssertTrue(other.wait(for: .runningForeground, timeout: 10))
+                let field = other.searchFields.firstMatch
+                XCTAssertTrue(field.waitForExistence(timeout: 10), "No search field in \(step.id ?? "Settings")")
+                field.tap()
+                // An earlier paste's text goes first.
+                let clear = field.buttons["Clear text"].firstMatch
+                if clear.exists { clear.tap() }
+                field.press(forDuration: 0.8)
+                let paste = other.menuItems["Paste"].firstMatch
+                if !paste.waitForExistence(timeout: 2) {
+                    field.tap()
+                }
+                XCTAssertTrue(paste.waitForExistence(timeout: 5), "The field offered no Paste.")
+                mark("paste")
+                paste.tap()
+                RunLoop.current.run(until: Date().addingTimeInterval(1))
+                let frame = step.text ?? "\(number)"
+                let screenshot = XCUIScreen.main.screenshot()
+                let directory = URL(fileURLWithPath: configuration.captureDirectory)
+                XCTAssertNoThrow(try screenshot.pngRepresentation.write(
+                    to: directory.appendingPathComponent("\(configuration.name)-\(frame).png")
+                ))
+                XCTAssertNoThrow(try ((field.value as? String) ?? "").write(
+                    to: directory.appendingPathComponent("\(configuration.name)-\(frame).pasted.txt"),
+                    atomically: true, encoding: .utf8
+                ))
+                app.activate()
+                XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
             case "pull":
                 // The server page's list pulled down from near its top: its refresh retries a failed core link.
                 let top = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))

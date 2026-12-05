@@ -543,6 +543,34 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(after.count, 1, "the phone answered core's size")
     }
 
+    // MARK: - A program's copy
+
+    /// A program's copy in the terminal on screen goes on the iPhone clipboard, as on the desktop, without a notice.
+    /// Turning the setting off reaches the attached terminal: its next copy goes nowhere, and on again, the one after
+    /// goes.
+    func testAProgramsCopyReachesTheClipboardWhileTheSettingAllowsIt() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+
+        await harness.transport.serve(CoreTest.frame(4, "\u{1b}]52;c;Y29waWVk\u{07}"))
+        try await Self.waitUntil("the copy didn't reach the clipboard") { harness.pasteboard.writes == ["copied"] }
+        XCTAssertEqual(harness.model.terminalScreenAdapter.terminalScreenPresentationProjection.statusOverlay, .ready)
+
+        var settings = harness.model.target.terminalSettings
+        settings.allowProgramsToCopy = false
+        try harness.model.applyTerminalSettings(settings)
+        // A cursor question after the copy: its answer says the chunk is in the terminal.
+        await harness.transport.serve(CoreTest.frame(4, "\u{1b}]52;c;YmxvY2tlZA==\u{07}\u{1b}[?6n"))
+        try await Self.waitUntil("the chunk wasn't fed") {
+            (try? await CoreTest.writtenFrames(harness.transport))?.contains { $0.channel == 4 && $0.kind == .automaticInput } == true
+        }
+        settings.allowProgramsToCopy = true
+        try harness.model.applyTerminalSettings(settings)
+        await harness.transport.serve(CoreTest.frame(4, "\u{1b}]52;c;YWxsb3dlZA==\u{07}"))
+        try await Self.waitUntil("the copy after didn't reach the clipboard") { harness.pasteboard.writes.count == 2 }
+        XCTAssertEqual(harness.pasteboard.writes, ["copied", "allowed"])
+    }
+
     // MARK: - Coming back by itself
 
     /// A dropped connection keeps the last picture, without input, and the session says it is reconnecting; on the
@@ -970,6 +998,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         let log: StateLog
         /// Every session on the link, which hears each change of it.
         let box: ModelBox
+        let pasteboard: FakePasteboard
     }
 
     @MainActor
@@ -1055,6 +1084,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
             terminalSettings: .default
         )
         let log = StateLog()
+        let pasteboard = FakePasteboard()
         let model = HerdrCoreScreenModel(
             target: target,
             sessionInstanceID: UUID(),
@@ -1063,11 +1093,13 @@ final class HerdrCoreScreenModelTests: XCTestCase {
             remembered: remembered,
             onShown: { _ in },
             onLooking: { log.looks.append($0) },
+            clipboard: TerminalClipboard(pasteboard: pasteboard),
             onRuntimeStateChange: { log.states.append($0.state) }
         )
         box.models.append(model)
         let harness = Harness(
-            model: model, links: links, opener: opener, transport: transport, server: server.id, log: log, box: box
+            model: model, links: links, opener: opener, transport: transport, server: server.id, log: log, box: box,
+            pasteboard: pasteboard
         )
         harnesses.append(harness)
         return harness

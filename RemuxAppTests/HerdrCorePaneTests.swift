@@ -19,7 +19,7 @@ final class HerdrCorePaneTests: XCTestCase {
     func testAttachesAsATypingViewerAtTheScreensSizeWithItsDisplayAndNoHistory() async throws {
         let (transport, connection) = try await opened()
         let pane = HerdrCorePane(
-            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display, copies: true
         )
         let running = Task { await pane.run() }
         defer { running.cancel() }
@@ -46,7 +46,7 @@ final class HerdrCorePaneTests: XCTestCase {
         let (transport, connection) = try await opened()
         let producers = CorePaneProducers()
         let pane = HerdrCorePane(
-            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display,
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display, copies: true,
             makeProducer: producers.factory
         )
         let running = Task { await pane.run() }
@@ -73,7 +73,7 @@ final class HerdrCorePaneTests: XCTestCase {
         let subscription = try await Self.subscribed(transport, connection)
         let producers = CorePaneProducers()
         let pane = HerdrCorePane(
-            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display,
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display, copies: true,
             makeProducer: producers.factory
         )
         let running = Task { await pane.run() }
@@ -105,7 +105,7 @@ final class HerdrCorePaneTests: XCTestCase {
         let subscription = try await Self.subscribed(transport, connection)
         let producers = CorePaneProducers()
         let pane = HerdrCorePane(
-            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display,
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display, copies: true,
             makeProducer: producers.factory
         )
         let running = Task { await pane.run() }
@@ -142,7 +142,7 @@ final class HerdrCorePaneTests: XCTestCase {
         let (transport, connection) = try await opened()
         let producers = CorePaneProducers()
         let pane = HerdrCorePane(
-            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display,
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display, copies: true,
             makeProducer: producers.factory
         )
         let running = Task { await pane.run() }
@@ -171,7 +171,7 @@ final class HerdrCorePaneTests: XCTestCase {
     func testEachChunkInTheTerminalIsToldAsAChange() async throws {
         let (transport, connection) = try await opened()
         let pane = HerdrCorePane(
-            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display, copies: true
         )
         let running = Task { await pane.run() }
         defer { running.cancel() }
@@ -195,7 +195,7 @@ final class HerdrCorePaneTests: XCTestCase {
     func testTypingGoesOnlyWhileTheRouteIsOpenAndAnEndedProgramSaysWhy() async throws {
         let (transport, connection) = try await opened()
         let pane = HerdrCorePane(
-            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display, copies: true
         )
         let running = Task { await pane.run() }
         defer { running.cancel() }
@@ -219,7 +219,7 @@ final class HerdrCorePaneTests: XCTestCase {
         let (transport, connection) = try await opened()
         let producers = CorePaneProducers()
         let pane = HerdrCorePane(
-            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display,
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display, copies: true,
             makeProducer: producers.factory
         )
         let running = Task { await pane.run() }
@@ -255,7 +255,7 @@ final class HerdrCorePaneTests: XCTestCase {
     func testAnswersGoAsAutomaticInputFromTheFirstPaintOn() async throws {
         let (transport, connection) = try await opened()
         let pane = HerdrCorePane(
-            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display, copies: true
         )
         let running = Task { await pane.run() }
         defer { running.cancel() }
@@ -278,7 +278,7 @@ final class HerdrCorePaneTests: XCTestCase {
         for (hello, attachOffers) in [(false, true), (true, false)] {
             let (transport, connection) = try await opened()
             let pane = HerdrCorePane(
-                connection: connection, offersAutomaticInput: hello, address: "t1", geometry: Self.phone, display: Self.display
+                connection: connection, offersAutomaticInput: hello, address: "t1", geometry: Self.phone, display: Self.display, copies: true
             )
             let running = Task { await pane.run() }
             let attach = try await Self.waitForTheAttach(transport)
@@ -302,7 +302,7 @@ final class HerdrCorePaneTests: XCTestCase {
         let (transport, connection) = try await opened()
         let subscription = try await Self.subscribed(transport, connection)
         let pane = HerdrCorePane(
-            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display, copies: true
         )
         let running = Task { await pane.run() }
         defer { running.cancel() }
@@ -342,7 +342,7 @@ final class HerdrCorePaneTests: XCTestCase {
     func testThePanesTerminalAnswersNoPictureQuestion() async throws {
         let (transport, connection) = try await opened()
         let pane = HerdrCorePane(
-            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display, copies: true
         )
         let running = Task { await pane.run() }
         defer { running.cancel() }
@@ -358,10 +358,56 @@ final class HerdrCorePaneTests: XCTestCase {
         XCTAssertEqual(sent, [.automaticInput(4, Array("\u{1b}[48;41;50;2173;1200t".utf8))])
     }
 
+    /// A program's copy goes to the pane's owner, the last of each chunk, and core hears nothing back: not for a copy,
+    /// and not for a program's question what the clipboard holds.
+    func testAProgramsCopyGoesToTheOwnerTheLastOfEachChunk() async throws {
+        let (transport, connection) = try await opened()
+        let pane = HerdrCorePane(
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display, copies: true
+        )
+        let running = Task { await pane.run() }
+        defer { running.cancel() }
+        let attach = try await Self.waitForTheAttach(transport)
+        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 4, columns: 50, rows: 41)) + CoreTest.frame(4, "paint"))
+        _ = await Self.next(pane.updates)
+
+        await transport.serve(CoreTest.frame(4, "\u{1b}]52;c;YQ==\u{07}\u{1b}]52;c;?\u{07}\u{1b}]52;c;Yg==\u{07}"))
+        let copied = await Self.next(pane.updates)
+        guard case .copied("b") = copied else { return XCTFail("got \(String(describing: copied))") }
+
+        try await Task.sleep(for: .milliseconds(100))
+        let sent = try await CoreTest.writtenFrames(transport).filter { $0.channel == 4 && $0.kind != .credit }
+        XCTAssertEqual(sent, [], "the phone answered the program")
+    }
+
+    /// While the person doesn't allow programs to copy, a copy goes nowhere; allowed again, the next chunk's does.
+    func testACopyGoesNowhereWhileCopiesArentAllowed() async throws {
+        let (transport, connection) = try await opened()
+        let pane = HerdrCorePane(
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display, copies: false
+        )
+        let running = Task { await pane.run() }
+        defer { running.cancel() }
+        let attach = try await Self.waitForTheAttach(transport)
+        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 4, columns: 50, rows: 41)) + CoreTest.frame(4, "paint"))
+        _ = await Self.next(pane.updates)
+        let painted = await Self.next(pane.updates, changes: true)
+        guard case .changed = painted else { return XCTFail("got \(String(describing: painted))") }
+
+        await transport.serve(CoreTest.frame(4, "\u{1b}]52;c;YQ==\u{07}"))
+        // A copy would be told before the chunk's change.
+        let refused = await Self.next(pane.updates, changes: true)
+        guard case .changed = refused else { return XCTFail("got \(String(describing: refused))") }
+        pane.allowCopies(true)
+        await transport.serve(CoreTest.frame(4, "\u{1b}]52;c;Yg==\u{07}"))
+        let copied = await Self.next(pane.updates)
+        guard case .copied("b") = copied else { return XCTFail("got \(String(describing: copied))") }
+    }
+
     func testARefusedAttachEndsWithCoresError() async throws {
         let (transport, connection) = try await opened()
         let pane = HerdrCorePane(
-            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display, copies: true
         )
         let running = Task { await pane.run() }
         defer { running.cancel() }
@@ -378,7 +424,7 @@ final class HerdrCorePaneTests: XCTestCase {
     func testLeavingClosesTheRouteAndTheChannelEvenMidAttach() async throws {
         let (transport, connection) = try await opened()
         let pane = HerdrCorePane(
-            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display, copies: true
         )
         let running = Task { await pane.run() }
         defer { running.cancel() }
@@ -522,6 +568,10 @@ private final class CorePaneProducers: Sendable {
         func retainTerminal() throws -> HerdrRetainedTerminal { try producer.retainTerminal() }
 
         func takeReplies() -> [UInt8] { producer.takeReplies() }
+
+        func allowCopies(_ allowed: Bool) { producer.allowCopies(allowed) }
+
+        func takeCopy() -> String? { producer.takeCopy() }
 
         func feed(_ bytes: [UInt8]) -> ghostty_terminal_producer_result_e {
             owner.record(feed: bytes)

@@ -126,6 +126,8 @@ final class HerdrCoreScreenModel {
 
     private let session: HerdrCoreSessionID
     private let links: HerdrCoreLinks
+    /// Takes what a program copies.
+    private let clipboard: TerminalClipboard
     private let onRuntimeStateChange: (TerminalRuntimeStateUpdate) -> Void
     /// Hears the terminal each attach shows, for the next open of the space.
     private let onShown: (String) -> Void
@@ -190,12 +192,14 @@ final class HerdrCoreScreenModel {
         remembered: String?,
         onShown: @escaping (String) -> Void,
         onLooking: @escaping (String?) -> Void = { _ in },
+        clipboard: TerminalClipboard = .general,
         onRuntimeStateChange: @escaping (TerminalRuntimeStateUpdate) -> Void
     ) {
         self.target = target
         self.sessionInstanceID = sessionInstanceID
         self.session = session
         self.links = links
+        self.clipboard = clipboard
         self.remembered = remembered
         self.onShown = onShown
         self.onLooking = onLooking
@@ -369,7 +373,8 @@ final class HerdrCoreScreenModel {
             offersAutomaticInput: connected.hello.offersAutomaticInput,
             address: address,
             geometry: geometry,
-            display: display(measurement)
+            display: display(measurement),
+            copies: settings.allowProgramsToCopy
         )
         let attempt = Attempt(
             generation: connected.generation,
@@ -410,6 +415,10 @@ final class HerdrCoreScreenModel {
         case .changed:
             // A program entering or leaving the alternate screen changes nothing else the screen shows.
             reconcileProgramKeyboardRows()
+            return
+        case .copied(let text):
+            // As the desktop writes its clipboard, without a notice (app `terminal.rs` `ingest`).
+            _ = clipboard.write(text)
             return
         case .ended(let ending):
             attempt.ending = ending
@@ -734,15 +743,18 @@ final class HerdrCoreScreenModel {
         didChange()
     }
 
-    /// Live settings: the renderer takes the new appearance in place, and core hears the new colours.
+    /// Live settings: the renderer takes the new appearance in place, core hears the new colours, and the attached
+    /// terminal takes a program's copy or not from its next chunk on.
     func applyTerminalSettings(_ settings: TerminalSettings) throws {
         guard !stopped, settings != self.settings else { return }
         guard !settings.hasSameTerminalAppearance(as: self.settings) else {
             self.settings = settings
+            attempt?.pane.allowCopies(settings.allowProgramsToCopy)
             return
         }
         try runtime?.applyTerminalSettings(settings)
         self.settings = settings
+        attempt?.pane.allowCopies(settings.allowProgramsToCopy)
         terminalColors = try? runtime?.terminalColors()
         if let renderer = surface?.renderer, !renderer.isClosing, !renderer.applyTerminalConfiguration(theme: settings.theme) {
             renderer.failPresentation(message: Self.configurationFailureMessage)
