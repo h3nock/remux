@@ -343,9 +343,8 @@ final class HerdrCoreLayoutDocumentTests: XCTestCase {
     }
 
     /// Nothing is placed where the place isn't there, or is another's: a space or pane not in the layout, a tab or a
-    /// space of that id holding panes already, a terminal that is a tab's whole tree, which the desktop can't take out
-    /// either, and a tree whose root holds options, which a split would move off the root, where the desktop reads them
-    /// alone.
+    /// space of that id holding other panes, and a terminal that is a tab's whole tree, which the desktop can't take
+    /// out either.
     func testAPlacementWhereThePlaceIsntThereIsNone() throws {
         let document = try Self.read(#"{"value":\#(Self.fixture),"version":3}"#)
         XCTAssertNil(document.applying(.place(terminal: "t9", pane: "n", in: .tab(id: "v", name: "", space: "gone", after: nil))))
@@ -353,13 +352,78 @@ final class HerdrCoreLayoutDocumentTests: XCTestCase {
         XCTAssertNil(document.applying(.place(terminal: "t9", pane: "n", in: .split(pane: "gone", axis: .row, container: "x"))))
         XCTAssertNil(document.applying(.place(terminal: "t9", pane: "n", in: .space(id: "s2", name: "", folder: "/w", tab: "v"))))
 
-        let whole = try Self.read(##"{"value":{"spaces":[{"id":"s","tabs":[{"id":"t","root":{"id":"p","type":"block","content":{"terminal":"t1"}}},{"id":"u","root":{"id":"r","type":"block","options":{"zebra":{"default":true,"kind":"switch","label":"Zebra"}},"content":{"terminal":"t2"}}}]}]},"version":1}"##)
+        let whole = try Self.read(##"{"value":{"spaces":[{"id":"s","tabs":[{"id":"t","root":{"id":"p","type":"block","content":{"terminal":"t1"}}}]}]},"version":1}"##)
         XCTAssertNil(whole.applying(.place(terminal: "t1", pane: "n", in: .tab(id: "v", name: "", space: "s", after: nil))))
-        XCTAssertNil(whole.applying(.place(terminal: "t9", pane: "n", in: .split(pane: "r", axis: .row, container: "x"))))
+    }
+
+    /// A tree that is one pane splits as any pane, in a new row or column that takes its place and the options the
+    /// root carried, which the desktop reads on the root alone (`layout.rs` `Node` deserialize) and moves to the new
+    /// root when it wraps one (app `window.rs` `dock`). A lone pane with a size splits as the desktop's does.
+    func testALonePaneSplits() throws {
+        let zebra = ##""options":{"zebra":{"default":true,"kind":"switch","label":"Zebra"}}"##
+        let p = ##"{"id":"t","root":{"id":"p","type":"block","content":{"terminal":"t1"}}}"##
+        let r = ##"{"id":"u","root":{"id":"r","type":"block",\##(zebra),"content":{"terminal":"t2"}}}"##
+        let q = ##"{"id":"w","root":{"id":"w","type":"row","children":[{"id":"q","type":"block","size":{"weight":1.0},"content":{"terminal":"t3"}}]}}"##
+        let document = try Self.read(##"{"value":{"spaces":[{"id":"s","tabs":[\##(p),\##(r),\##(q)]}]},"version":1}"##)
+        func split(_ target: String, _ axis: HerdrCoreLayoutDocument.Edit.Axis) throws -> String {
+            try Self.text(document.applying(.place(terminal: "t9", pane: "n", in: .split(pane: target, axis: axis, container: "x"))))
+        }
+        let n = ##"{"id":"n","type":"block","content":{"terminal":"t9"}}"##
+        XCTAssertEqual(try split("p", .column), ##"{"spaces":[{"id":"s","tabs":[{"id":"t","root":{"id":"x","type":"column","children":[{"id":"p","type":"block","content":{"terminal":"t1"}},\##(n)]}},\##(r),\##(q)]}]}"##)
+        XCTAssertEqual(try split("r", .row), ##"{"spaces":[{"id":"s","tabs":[\##(p),{"id":"u","root":{"id":"x","type":"row","children":[{"id":"r","type":"block","content":{"terminal":"t2"}},\##(n)],\##(zebra)}},\##(q)]}]}"##)
         XCTAssertEqual(
-            try Self.text(whole.applying(.place(terminal: "t9", pane: "n", in: .split(pane: "p", axis: .column, container: "x")))),
-            ##"{"spaces":[{"id":"s","tabs":[{"id":"t","root":{"id":"x","type":"column","children":[{"id":"p","type":"block","content":{"terminal":"t1"}},{"id":"n","type":"block","content":{"terminal":"t9"}}]}},{"id":"u","root":{"id":"r","type":"block","options":{"zebra":{"default":true,"kind":"switch","label":"Zebra"}},"content":{"terminal":"t2"}}}]}]}"##,
-            "a tree that is one pane"
+            try split("q", .row),
+            ##"{"spaces":[{"id":"s","tabs":[\##(p),\##(r),{"id":"w","root":{"id":"w","type":"row","children":[{"id":"q","type":"block","size":{"weight":0.5},"content":{"terminal":"t3"}},{"id":"n","type":"block","content":{"terminal":"t9"},"size":{"weight":0.5}}]}}]}]}"##
+        )
+        XCTAssertEqual(
+            try split("q", .column),
+            ##"{"spaces":[{"id":"s","tabs":[\##(p),\##(r),{"id":"w","root":{"id":"w","type":"row","children":[{"id":"x","type":"column","children":[{"id":"q","type":"block","content":{"terminal":"t3"}},\##(n)],"size":{"weight":1.0}}]}}]}]}"##
+        )
+    }
+
+    /// A move changes only what it moves. A pane the desktop adopted where the split puts it already leaves the
+    /// document as it is; one moved from beside another pane leaves the rest of the tab as it was, here a column left
+    /// with one child that the desktop's own tidy would flatten, dropping the pane floating over it.
+    func testAMoveChangesOnlyWhatItMoves() throws {
+        let floating = ##""floating":[{"content":{"terminal":"t20"},"edge":"bottom","id":"f"}]"##
+        let k = ##"{"id":"k","type":"column",\##(floating),"children":[{"id":"x","type":"block","content":{"terminal":"t21"}}]}"##
+        let adopted = try Self.read(##"{"value":{"spaces":[{"id":"s1","tabs":[{"id":"a","root":{"id":"a","type":"row","children":[\##(k),{"id":"p-a-sh","type":"block","size":{"weight":0.5},"content":{"terminal":"t1"}},{"id":"adopt:p:t16","type":"block","size":{"weight":0.5},"content":{"terminal":"t16"}}]}}]}]},"version":4}"##)
+        XCTAssertEqual(adopted.applying(.place(terminal: "t16", pane: "p-unused", in: .split(pane: "p-a-sh", axis: .row, container: "s-unused"))), adopted.value)
+        XCTAssertEqual(
+            try Self.text(adopted.applying(.place(terminal: "t16", pane: "p-unused", in: .split(pane: "p-a-sh", axis: .column, container: "sdown")))),
+            ##"{"spaces":[{"id":"s1","tabs":[{"id":"a","root":{"id":"a","type":"row","children":[\##(k),{"id":"sdown","type":"column","children":[{"id":"p-a-sh","type":"block","content":{"terminal":"t1"}},{"id":"adopt:p:t16","type":"block","content":{"terminal":"t16"}}],"size":{"weight":1.0}}]}}]}]}"##
+        )
+
+        // Adopted beside the tab's last pane, in a row the desktop made for it inside a column that carries more than
+        // its children: the row it leaves gives way to the last pane, as the desktop tidies it; the column stays.
+        let beside = try Self.read(##"{"value":{"spaces":[{"id":"s1","tabs":[{"id":"a","root":{"id":"a","type":"row","children":[{"id":"p-a-sh","type":"block","content":{"terminal":"t1"}},{"id":"c","type":"column",\##(floating),"children":[{"id":"adopt:s:t16","type":"row","children":[{"id":"l","type":"block","content":{"terminal":"t2"}},{"id":"adopt:p:t16","type":"block","content":{"terminal":"t16"}}]}]}]}}]}]},"version":4}"##)
+        XCTAssertEqual(
+            try Self.text(beside.applying(.place(terminal: "t16", pane: "p-unused", in: .split(pane: "p-a-sh", axis: .row, container: "s-unused")))),
+            ##"{"spaces":[{"id":"s1","tabs":[{"id":"a","root":{"id":"a","type":"row","children":[{"id":"p-a-sh","type":"block","content":{"terminal":"t1"},"size":{"weight":0.5}},{"id":"adopt:p:t16","type":"block","content":{"terminal":"t16"},"size":{"weight":0.5}},{"id":"c","type":"column",\##(floating),"children":[{"id":"l","type":"block","content":{"terminal":"t2"}}]}]}}]}]}"##
+        )
+    }
+
+    /// A tab or space the desktop made for the terminal moves, or takes its name, whole, as the desktop has it since:
+    /// fields Remux doesn't know, a split the desktop made in it, and the name it gave when the phone gives none.
+    func testATabOrSpaceTheDesktopMadeMovesWhole() throws {
+        let tab = ##"{"id":"tbnew","name":"logs","pinned":true,"root":{"id":"tbnew","type":"row","children":[{"id":"adopt:p:t15","type":"block","size":{"weight":0.5},"content":{"terminal":"t15"}},{"id":"pz","type":"block","size":{"weight":0.5},"content":{"terminal":"t30"}}]}}"##
+        let a = ##"{"id":"a","root":{"id":"a","type":"row","children":[]}}"##
+        let b = ##"{"id":"b","root":{"id":"b","type":"row","children":[]}}"##
+        let document = try Self.read(##"{"value":{"spaces":[{"id":"s1","tabs":[\##(a),\##(b),\##(tab)]}]},"version":4}"##)
+        func moved(_ name: String) throws -> String {
+            try Self.text(document.applying(.place(terminal: "t15", pane: "p-unused", in: .tab(id: "tbnew", name: name, space: "s1", after: "a"))))
+        }
+        XCTAssertEqual(try moved(""), ##"{"spaces":[{"id":"s1","tabs":[\##(a),\##(tab),\##(b)]}]}"##)
+        let renamed = tab.replacingOccurrences(of: ##""name":"logs""##, with: ##""name":"docs""##)
+        XCTAssertEqual(try moved(" docs "), ##"{"spaces":[{"id":"s1","tabs":[\##(a),\##(renamed),\##(b)]}]}"##)
+
+        let space = ##"{"folder":"/w/a","id":"spnew","name":"","color":"teal","tabs":[\##(tab)]}"##
+        let spaced = try Self.read(##"{"value":{"spaces":[{"id":"s1","tabs":[]},\##(space)]},"version":4}"##)
+        XCTAssertEqual(spaced.applying(.place(terminal: "t15", pane: "p-unused", in: .space(id: "spnew", name: "", folder: "/w/a", tab: "tbnew"))), spaced.value)
+        let named = space.replacingOccurrences(of: ##""name":"""##, with: ##""name":"notes""##)
+        XCTAssertEqual(
+            try Self.text(spaced.applying(.place(terminal: "t15", pane: "p-unused", in: .space(id: "spnew", name: " notes ", folder: "/w/a", tab: "tbnew")))),
+            ##"{"spaces":[{"id":"s1","tabs":[]},\##(named)]}"##
         )
     }
 
