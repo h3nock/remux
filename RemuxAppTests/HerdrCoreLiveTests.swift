@@ -537,6 +537,19 @@ final class HerdrCoreLiveTests: XCTestCase {
         XCTAssertEqual(done, .closed(refused: [:]))
     }
 
+    /// A close asked once the subscription has ended sends nothing, and says it couldn't ask.
+    func testACloseAskedAfterTheSubscriptionEndedSendsNothing() async throws {
+        let (transport, watcher, live) = try await following(version: 7, Self.twoTabs)
+        let asked = try HerdrCoreClosePlan(.tab(id: "a", holding: "t1"), in: try await watcher.state { _ in true })
+        live.end()
+        _ = try await watcher.end()
+        let outcome = await live.close(asked)
+        XCTAssertEqual(outcome, .refused(.disconnected))
+        try await Task.sleep(for: .milliseconds(100))
+        let calls = try await Self.calls(transport)
+        XCTAssertEqual(calls.map(\.method), Self.reads(2))
+    }
+
     private static func finished(_ terminal: String, seq: UInt64) -> String {
         #"{"jsonrpc":"2.0","method":"event","params":{"data":{"reason":"killed"},"seq":\#(seq),"terminal":"\#(terminal)","type":"finished"}}"# + "\n"
     }

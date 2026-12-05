@@ -512,9 +512,11 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
 
     /// A Herdr core session is one of its core's spaces, or a terminal in no space, which its row closes after the
     /// question every close asks: in its menu alone, since its swipe disconnects, which leaves everything running.
+    /// Offered while the session is on or coming back, so the menu keeps its shape as a link drops and returns; the
+    /// session says why when it can't close.
     @ViewBuilder
     private func closeCoreSessionAction(_ session: ActiveSessionSwitcherItem) -> some View {
-        if session.runtimeState == .connected, canCloseHerdrCoreSession(session.id) {
+        if session.runtimeState.disconnectedReason == nil, canCloseHerdrCoreSession(session.id) {
             Button(role: .destructive) {
                 guard let question = herdrCoreSessionCloseQuestion(session.id) else { return }
                 Haptic.warning()

@@ -417,13 +417,13 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
         return .queued
     }
 
-    /// A space's session makes tabs; splits and zoom come later, and until then the sheets leave them out. Closing is
-    /// offered while the layout can be read.
+    /// A space's session makes tabs; splits and zoom come later, and until then the sheets leave them out. Close is
+    /// always offered, and says why when it can't close.
     var canCreateTopLevel: Bool { model?.makesTabs ?? false }
     var canSplitPane: Bool { false }
     var canZoomPane: Bool { false }
-    var canCloseTopLevel: Bool { model?.canClose ?? false }
-    var canClosePane: Bool { model?.canClose ?? false }
+    var canCloseTopLevel: Bool { model != nil }
+    var canClosePane: Bool { model != nil }
 
     /// New Tab: a terminal in a new tab of the space (`HerdrCoreScreenModel.newTab`).
     func createTopLevel(inGroup group: UUID?) -> GhosttyTerminalActionOutcome {

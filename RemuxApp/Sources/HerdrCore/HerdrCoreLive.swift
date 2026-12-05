@@ -36,7 +36,8 @@ enum HerdrCoreLive {
         fileprivate let work: Task<Void, Never>
 
         /// Ends the subscription while its connection goes on: its events channel closes, so core sends it nothing
-        /// more, a reply core hasn't sent yet included, and the edits still waiting are `.ended`.
+        /// more, a reply core hasn't sent yet included; the edits still waiting are `.ended`, and the closes refused as
+        /// `.disconnected`, as none of them went.
         func end() {
             work.cancel()
         }
@@ -51,7 +52,7 @@ enum HerdrCoreLive {
         /// Closes what `asked` closes, after the read or write running now, once worked out again in the terminals and
         /// layout as they are then: unless it would do more than the person agreed to, the layout loses what closes,
         /// and once core holds that, each terminal is asked to end, once. Returns once core has answered each, or the
-        /// connection ended.
+        /// connection ended; refused as `.disconnected`, with nothing sent, once the subscription has ended.
         func close(_ asked: HerdrCoreClosePlan) async -> HerdrCoreCloseOutcome {
             await keeper.close(asked)
         }
@@ -233,13 +234,13 @@ private actor Keeper {
         throw CancellationError()
     }
 
-    /// Answers the edits still waiting: the connection ended before they went.
+    /// Answers the edits and closes still waiting: the connection ended before they went.
     func end() {
         isEnded = true
         for work in edits {
             switch work {
             case .write(let pending): pending.answer.resume(returning: .ended)
-            case .close(let closing): closing.answer.resume(returning: .ended)
+            case .close(let closing): closing.answer.resume(returning: .refused(.disconnected))
             case .read: break
             }
         }
@@ -255,7 +256,7 @@ private actor Keeper {
     }
 
     func close(_ asked: HerdrCoreClosePlan) async -> HerdrCoreCloseOutcome {
-        guard !isEnded else { return .ended }
+        guard !isEnded else { return .refused(.disconnected) }
         return await withCheckedContinuation { answer in
             edits.append(.close(Closing(asked: asked, answer: answer)))
             wake.yield()

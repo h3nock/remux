@@ -1030,6 +1030,38 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(written.count, 0)
     }
 
+    /// While the link isn't connected Close stays offered: asking says nothing was closed, and nothing is sent, then or
+    /// once the link is back. A close agreed to before the link dropped is said the same way.
+    func testACloseTheLinkCantAskSaysSoAndSendsNothing() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        let adapter = harness.model.terminalScreenAdapter
+        let tab = try XCTUnwrap(adapter.windowSelectionSheetRenderProjection(group: nil).windows.first)
+        XCTAssertEqual(adapter.closeTopLevel(tab.id), .queued)
+        let asked = try XCTUnwrap(harness.model.askedClose)
+        let second = await harness.opener.bridge()
+
+        await harness.transport.finishServing()
+        try await Self.waitUntil("the session didn't say it reconnects") { harness.model.isReconnecting }
+        XCTAssertTrue(adapter.canCloseTopLevel)
+        XCTAssertTrue(adapter.canClosePane)
+        harness.model.answerAskedClose(agreed: true)
+        try await Self.waitUntil("the agreed close didn't say why nothing closed") {
+            adapter.commandFailureEvent?.message == "Nothing was closed: not connected to Herdr core."
+        }
+        XCTAssertEqual(adapter.closeTopLevel(tab.id), .missingTarget(.topLevel(tab.id)))
+        XCTAssertNil(harness.model.sessionCloseQuestion())
+
+        try await Self.serveCore(second)
+        _ = try await Self.call(second, "terminal.attach")
+        try await Task.sleep(for: .milliseconds(200))
+        for transport in [harness.transport, second] {
+            let sent = try await Self.calls(transport, "doc.set") + Self.calls(transport, "terminal.kill")
+            XCTAssertEqual(sent.count, 0, "a close the link couldn't ask went later")
+        }
+        XCTAssertEqual(asked.plan.kills, ["t1"])
+    }
+
     /// The session's row asks to close its space, with what ends in it.
     func testTheSessionsRowAsksToCloseItsSpace() async throws {
         let harness = try await makeHarness()

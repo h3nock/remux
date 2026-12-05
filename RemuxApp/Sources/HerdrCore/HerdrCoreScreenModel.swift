@@ -708,11 +708,6 @@ final class HerdrCoreScreenModel {
 
     // MARK: - Closing
 
-    /// Close is offered while the layout can be read, which what a close takes is worked out from.
-    var canClose: Bool {
-        link?.editableLayout != nil
-    }
-
     /// The close the person is asked about from the Tabs or the Panes, until they answer.
     private(set) var askedClose: HerdrCoreCloseQuestion?
 
@@ -744,10 +739,11 @@ final class HerdrCoreScreenModel {
     }
 
     /// What closing `target` asks, worked out from what the link lists now; nil, with the screen saying why, when it
-    /// can't close.
+    /// can't close, as while the link isn't connected and listed: Close stays offered, so the sheets keep their shape
+    /// as a link drops and returns.
     private func closeQuestion(_ target: HerdrCoreCloseTarget) -> HerdrCoreCloseQuestion? {
-        guard let link, link.listed?.core == session.core else { return nil }
-        switch link.closePlan(target) {
+        let planned = link.flatMap { $0.listed?.core == session.core ? $0.closePlan(target) : nil } ?? .failure(.disconnected)
+        switch planned {
         case .success(let plan):
             GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "closeAsked", fields: Self.traceFields(plan))
             return HerdrCoreCloseQuestion(plan: plan)
@@ -760,10 +756,9 @@ final class HerdrCoreScreenModel {
 
     /// Closes what the person agreed to, worked out again first; the screen says what kept it from closing.
     func close(_ question: HerdrCoreCloseQuestion) {
-        guard let link else { return }
         let core = session.core
-        Task { [weak self] in
-            let outcome = await link.close(question.plan, on: core)
+        Task { [weak self, link] in
+            let outcome = await link?.close(question.plan, on: core) ?? .refused(.disconnected)
             var fields = Self.traceFields(question.plan)
             fields["outcome"] = "\(outcome)"
             GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "closed", fields: fields)
@@ -797,9 +792,9 @@ final class HerdrCoreScreenModel {
             switch write {
             case .changedElsewhere: return "Layout changed elsewhere, so nothing was closed."
             case .refused(let refusal): return "Herdr core didn't save the layout, so nothing was closed: \(refusal.message)"
-            case .unanswered: return "Herdr core didn't answer, so nothing was ended."
             case .notFound, .unchanged, .written: return "Remux couldn't change this layout, so nothing was closed."
-            case .ended: return nil
+            // Asked, and no answer came: nothing is claimed, and core's next listing shows what came of it.
+            case .unanswered, .ended: return nil
             }
         case .ended:
             return nil

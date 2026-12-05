@@ -120,6 +120,7 @@ final class HerdrCoreCloseTests: XCTestCase {
         ))
         XCTAssertEqual(lone.scope, .space(name: "web", tabs: 1))
         XCTAssertEqual(lone.edit, .removeSpace(id: "s2"))
+        XCTAssertEqual(HerdrCoreCloseQuestion(plan: lone).confirmation.message, "“web” and its tab will close, and 1 program will end.")
     }
 
     /// A pane that is its tab's last closes the tab; a terminal its labels placed is a pane there, and so is a mod.

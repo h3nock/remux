@@ -25,7 +25,7 @@ enum HerdrCoreCloseRefusal: Error, Equatable, Sendable {
     case notClosable
     /// It's gone already.
     case gone
-    /// The link isn't connected.
+    /// The link isn't connected and listed, so nothing was sent.
     case disconnected
 
     /// What the screen says; nil where it says something else already.
@@ -35,7 +35,8 @@ enum HerdrCoreCloseRefusal: Error, Equatable, Sendable {
             "Closing from Remux needs Herdr core \(HerdrCoreHello.closingVersion) or newer. This computer has \(version)."
         case .layoutUnavailable: "Remux can't close anything while this computer's Herdr layout can't be read."
         case .notClosable: "This pane can't be closed."
-        case .gone, .disconnected: nil
+        case .disconnected: "Nothing was closed: not connected to Herdr core."
+        case .gone: nil
         }
     }
 }
@@ -302,7 +303,8 @@ enum HerdrCoreCloseOutcome: Equatable, Sendable {
     case refused(HerdrCoreCloseRefusal)
     /// The layout didn't take it, so nothing was ended.
     case notWritten(HerdrCoreLayoutWrite)
-    /// The connection ended first: the next one's listing says what came of it.
+    /// The connection ended once it was asked, before core answered: nothing is claimed, and the next connection's
+    /// listing says what came of it.
     case ended
 }
 
@@ -319,7 +321,7 @@ struct HerdrCoreCloseQuestion: Equatable, Sendable {
         case .space(let name, let tabs):
             return GhosttyCloseConfirmation(
                 title: "Close Space?",
-                message: "“\(name)” and its \(Self.counted(tabs, "tab")) will close\(ending).",
+                message: "“\(name)” and \(tabs == 1 ? "its tab" : "its \(tabs) tabs") will close\(ending).",
                 action: "Close Space"
             )
         case .tab(let name, let number):

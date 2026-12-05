@@ -1955,9 +1955,9 @@ final class RemuxRootModel: ObservableObject {
         herdrCoreModelOnScreen(workspaceID)?.spaceRenameField
     }
 
-    /// A Herdr core session's row offers Close while the session on screen can close.
+    /// A Herdr core session's row offers Close for the session on screen, as it offers Rename.
     func canCloseHerdrCoreSession(_ workspaceID: SavedWorkspace.ID) -> Bool {
-        herdrCoreModelOnScreen(workspaceID)?.canClose ?? false
+        herdrCoreModelOnScreen(workspaceID) != nil
     }
 
     func renameHerdrCoreSpace(to name: String, in workspaceID: SavedWorkspace.ID) {
