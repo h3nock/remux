@@ -117,8 +117,9 @@ final class HerdrCoreScreenModel {
         case sheet, map, swipe
     }
 
-    /// A switch that takes longer than this says where it goes, as a Herdr TUI session's does.
-    static let switchingCueDelay = Duration.milliseconds(500)
+    /// A switch that takes longer than this says where it goes, as a Herdr TUI session's does, and the terminal on
+    /// screen attached again on its connection says it is reconnecting.
+    static let cueDelay = Duration.milliseconds(500)
 
     private let session: HerdrCoreSessionID
     private let links: HerdrCoreLinks
@@ -133,8 +134,10 @@ final class HerdrCoreScreenModel {
     private var ended: Set<String> = []
     /// Why the last attach ended with its terminal, for the session's screen once none is left.
     private var lastEnd: TerminalDisconnectReason?
-    private var switchingCueTimer: Task<Void, Never>?
-    private var isSwitchingCueDue = false
+    /// Runs while the screen waits for an attach to draw, a switch's or the terminal on screen's again.
+    private var cueTimer: Task<Void, Never>?
+    /// That wait has taken longer than `cueDelay`.
+    private var isCueDue = false
     private var runtime: GhosttyKitRuntime?
     private var settings: TerminalSettings
     /// The theme's colours, which core answers the program's colour queries with.
@@ -224,13 +227,24 @@ final class HerdrCoreScreenModel {
 
     /// The session lost the connection its picture came from and is coming back: the link is coming back by itself
     /// (`HerdrCoreLinks.isReconnecting`), or it is back and the terminal on screen attaches on the new connection, once
-    /// that lists, until it has drawn. The last picture stays meanwhile, without input.
+    /// that lists, until it has drawn. The terminal on screen attached again on the connection it was drawn from, as on
+    /// return, says so too once core has taken `cueDelay` to answer, as one that died while the app was away never
+    /// does. The last picture stays meanwhile, without input.
     var isReconnecting: Bool {
         guard failure == nil else { return false }
         guard case .connected(let connected)? = link?.state else { return links.isReconnecting(target.server.id) }
-        guard isSelected, let surface, surface.generation != connected.generation else { return false }
+        guard isSelected, let surface else { return false }
+        guard surface.generation != connected.generation else { return isReattaching && isCueDue }
         guard let attempt, attempt.generation == connected.generation else { return true }
         return attempt.ending == nil
+    }
+
+    /// The terminal on screen is attached again on the connection it was drawn from, when the app comes back to the
+    /// front or the session back on screen, and core hasn't answered yet.
+    private var isReattaching: Bool {
+        guard let surface, let attempt, attempt.address == surface.address, attempt.generation == surface.generation
+        else { return false }
+        return attempt.ending == nil && attempt.terminal == nil
     }
 
     // MARK: - The link
@@ -413,7 +427,7 @@ final class HerdrCoreScreenModel {
     private func reconcile() {
         if !isAttachable, let attempt { leave(attempt) }
         if case .connected(let connected)? = link?.state { reconcileAttach(on: connected) }
-        reconcileSwitchingCue()
+        reconcileCue()
         reconcileActivity()
         didChange()
     }
@@ -445,31 +459,32 @@ final class HerdrCoreScreenModel {
         return drawn != wanted
     }
 
-    /// The tab a switch goes to, said once it has taken longer than `switchingCueDelay`, so a quick one, whose pick
+    /// The tab a switch goes to, said once it has taken longer than `cueDelay`, so a quick one, whose pick
     /// is its own feedback, shows nothing in between. A move to another terminal of the tab on screen says nothing, as
     /// a Herdr TUI session's move between panes doesn't.
     var switchingCue: String? {
-        guard isSwitchingCueDue, let wanted = view.shown, let index = view.index(of: wanted),
+        guard isCueDue, let wanted = view.shown, let index = view.index(of: wanted),
               surface.flatMap({ view.index(of: $0.address) }) != index
         else { return nil }
         return view.tabs[index].name
     }
 
-    /// Times the switching cue from the moment a switch starts until it ends; a switch to another terminal on the way
-    /// keeps the time of the first.
-    private func reconcileSwitchingCue() {
-        guard isSwitching else {
-            switchingCueTimer?.cancel()
-            switchingCueTimer = nil
-            isSwitchingCueDue = false
+    /// Times the cue from the moment the screen starts waiting for an attach to draw, a switch's or the terminal on
+    /// screen's again, until the wait ends: the switching cue says where a switch goes, and `isReconnecting` says the
+    /// terminal on screen is coming back. A switch to another terminal on the way keeps the time of the first.
+    private func reconcileCue() {
+        guard isSwitching || isReattaching else {
+            cueTimer?.cancel()
+            cueTimer = nil
+            isCueDue = false
             return
         }
-        guard switchingCueTimer == nil, !isSwitchingCueDue else { return }
-        switchingCueTimer = Task { [weak self] in
-            try? await Task.sleep(for: Self.switchingCueDelay)
+        guard cueTimer == nil, !isCueDue else { return }
+        cueTimer = Task { [weak self] in
+            try? await Task.sleep(for: Self.cueDelay)
             guard !Task.isCancelled, let self, !self.stopped else { return }
-            self.switchingCueTimer = nil
-            self.isSwitchingCueDue = true
+            self.cueTimer = nil
+            self.isCueDue = true
             self.didChange()
         }
     }
@@ -668,7 +683,7 @@ final class HerdrCoreScreenModel {
     func stop(_ reason: TerminalRuntimeStopReason = .sessionEnded) async {
         guard !stopped else { return }
         stopped = true
-        switchingCueTimer?.cancel()
+        cueTimer?.cancel()
         let attempt = attempt
         self.attempt = nil
         for surface in [surface, incoming].compactMap({ $0 }) + retired {

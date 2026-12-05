@@ -138,6 +138,52 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(opened, 1, "coming back opened a new connection")
     }
 
+    /// Back from the background on a connection that died while away, the attach on it goes unanswered: once that has
+    /// taken the switching cue's time, the session says it is reconnecting over its last picture, until the terminal
+    /// is back.
+    func testAReturnAttachCoreDoesntAnswerSaysReconnectingAfterTheCueDelay() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4)
+        Self.appLeaves(harness)
+
+        let returned = ContinuousClock.now
+        Self.appReturns(harness)
+        let attach = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        XCTAssertFalse(harness.model.isReconnecting, "said at once")
+        try await Self.waitUntil("the session didn't say it reconnects") { harness.model.isReconnecting }
+        XCTAssertGreaterThanOrEqual(ContinuousClock.now - returned, HerdrCoreScreenModel.cueDelay)
+        XCTAssertEqual(harness.model.stateTraceLabel, "reconnecting")
+        XCTAssertEqual(harness.log.states.last, .reconnecting(.transportLoss))
+        XCTAssertTrue(harness.model.surface?.renderer === shown, "the last picture went")
+        XCTAssertFalse(harness.model.isInputAvailable)
+        XCTAssertNil(harness.model.failure)
+
+        await Self.answer(attach, on: harness.transport, channel: 9, "$ back")
+        try await Self.waitUntil("the terminal didn't come back") {
+            harness.model.isInputAvailable && harness.model.surface?.renderer !== shown
+        }
+        XCTAssertFalse(harness.model.isReconnecting)
+        XCTAssertEqual(harness.log.states.last, .connected)
+    }
+
+    /// A return core answers within the switching cue's time says nothing on the way.
+    func testAReturnCoreAnswersSoonNeverSaysReconnecting() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4)
+        Self.appLeaves(harness)
+        let reported = harness.log.states.count
+
+        Self.appReturns(harness)
+        let attach = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        await Self.answer(attach, on: harness.transport, channel: 9, "$ back")
+        try await Self.waitUntil("the terminal didn't come back") {
+            harness.model.isInputAvailable && harness.model.surface?.renderer !== shown
+        }
+        try await Task.sleep(for: HerdrCoreScreenModel.cueDelay + .milliseconds(200))
+        XCTAssertFalse(harness.model.isReconnecting)
+        XCTAssertFalse(harness.log.states[reported...].contains(.reconnecting(.transportLoss)), "said it reconnects")
+    }
+
     /// A terminal that went while the app was away is refused on return, and once the link lists again the screen
     /// moves to its neighbour, as it does when one goes between being listed and being attached.
     func testATerminalThatWentWhileAwayGivesWayToItsNeighbourOnReturn() async throws {
