@@ -180,6 +180,14 @@ final class HerdrCoreCloseTests: XCTestCase {
         }
     }
 
+    /// A helper on a machine core added isn't ended with a terminal in no space: its pane, if any, is in that machine's
+    /// layout, which Remux doesn't read, so it is left running.
+    func testALooseTerminalLeavesAnotherMachinesTerminalsRunning() throws {
+        let plan = try Self.plan(.pane("t9"), records: Self.records + [Self.record("rohan/t1", parent: "t9")])
+        XCTAssertEqual(plan.kills, ["t9", "t10"])
+        XCTAssertEqual(plan.ends, ["t9", "t10"])
+    }
+
     /// Nothing closes without the layout read, whose panes decide what closes.
     func testNothingClosesWithoutTheLayout() throws {
         var state = try Self.state(Self.records, layout: Self.layout)
@@ -201,6 +209,14 @@ final class HerdrCoreCloseTests: XCTestCase {
         XCTAssertFalse(grown.isCovered(by: asked))
         let tab = try Self.plan(.tab(id: "b", holding: "t7"))
         XCTAssertTrue(try Self.plan(.tab(id: "b", holding: "t7"), records: Self.records.filter { !$0.contains(#""t8""#) }).isCovered(by: tab))
+        // A tab with no program in it, added to the space meanwhile, would go with it.
+        let space = try Self.plan(.space("s2"))
+        XCTAssertEqual(space.tabs, ["c", "d"])
+        let files = #"{"id":"e","name":"files","root":{"id":"e","type":"row","children":[{"id":"m2","type":"block","content":{"mod":"files"}}]}}"#
+        let added = try Self.plan(.space("s2"), layout: Self.layout.replacingOccurrences(of: #"]}]}"#, with: "," + files + "]}]}"))
+        XCTAssertEqual(added.ends, space.ends)
+        XCTAssertEqual(added.tabs, ["c", "d", "e"])
+        XCTAssertFalse(added.isCovered(by: space), "a tab added since goes too")
     }
 
     func testTheQuestionSaysWhatClosesAndHowManyProgramsEnd() throws {

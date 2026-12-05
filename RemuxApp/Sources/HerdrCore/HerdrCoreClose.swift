@@ -15,8 +15,8 @@ enum HerdrCoreCloseTarget: Hashable, Sendable {
 
 /// Why a close isn't made.
 enum HerdrCoreCloseRefusal: Error, Equatable, Sendable {
-    /// Before 0.1.13 core leaves a sub-agent running when its parent ends; the desktop then ends the hidden ones
-    /// itself (app `window.rs` `kill_targets`, `hc.rs` `legacy_child_lifetime`), which Remux doesn't.
+    /// Before 0.1.13 a sub-agent outlives its parent unless it was started to die with it, and the desktop ends the
+    /// hidden ones itself (app `window.rs` `kill_targets`, `hc.rs` `legacy_child_lifetime`), which Remux doesn't.
     case needsNewerCore(version: String)
     /// The layout hasn't been read, or its latest read failed, so what a close takes can't be worked out.
     case layoutUnavailable
@@ -85,11 +85,14 @@ struct HerdrCoreClosePlan: Equatable, Sendable {
     let kills: [String]
     /// Every program that ends: those, and the sub-agents core ends with them.
     let ends: Set<String>
+    /// The tabs that leave the layout with it, by id, those with no program in them included.
+    let tabs: Set<String>
 
     /// Whether this plan, worked out again once the person agreed to `asked`, does no more than they agreed to: it
-    /// ends no other program, and takes no more of the layout, as a pane whose tab is left with it alone would.
+    /// ends no other program, and takes no more of the layout: no other tab, as one added to a space since, nor a
+    /// tab or space for a pane or tab that is now its last.
     func isCovered(by asked: HerdrCoreClosePlan) -> Bool {
-        ends.isSubset(of: asked.ends) && scope.reach <= asked.scope.reach
+        ends.isSubset(of: asked.ends) && tabs.isSubset(of: asked.tabs) && scope.reach <= asked.scope.reach
     }
 
     /// What closing `target` does now, in `state`: its terminals and layout as one connection holds them.
@@ -125,6 +128,7 @@ struct HerdrCoreClosePlan: Equatable, Sendable {
         edit = part.edit
         kills = part.kills
         ends = model.ending(part.kills)
+        tabs = part.tabs
     }
 
     /// The layout as the desktop would hold it, for working a plan out.
@@ -215,13 +219,14 @@ struct HerdrCoreClosePlan: Equatable, Sendable {
             return nil
         }
 
-        typealias Part = (scope: Scope, edit: HerdrCoreLayoutDocument.Edit?, kills: [String])
+        typealias Part = (scope: Scope, edit: HerdrCoreLayoutDocument.Edit?, kills: [String], tabs: Set<String>)
 
         func space(_ space: Int) -> Part {
             let listed = listing.spaces[space]
             let kills = Self.unique(tabs[space].flatMap { $0.tree + $0.labelled })
             let edit = space < document.spaces.count ? HerdrCoreLayoutDocument.Edit.removeSpace(id: listed.id) : nil
-            return (.space(name: listed.name, tabs: tabs[space].filter(\.isShown).count), edit, kills)
+            let gone = Set(listed.tabs.compactMap(\.id))
+            return (.space(name: listed.name, tabs: tabs[space].filter(\.isShown).count), edit, kills, gone)
         }
 
         func tab(_ index: Int, in space: Int) -> Part {
@@ -230,7 +235,7 @@ struct HerdrCoreClosePlan: Equatable, Sendable {
             let tab = tabs[space][index]
             let listed = listing.spaces[space].tabs[index]
             let edit = tab.isStored ? listed.id.map(HerdrCoreLayoutDocument.Edit.removeTab(id:)) : nil
-            return (.tab(name: listed.name, number: index + 1), edit, Self.unique(tab.tree + tab.labelled))
+            return (.tab(name: listed.name, number: index + 1), edit, Self.unique(tab.tree + tab.labelled), Set([listed.id].compactMap { $0 }))
         }
 
         func pane(_ address: String, in index: Int, of space: Int) throws(HerdrCoreCloseRefusal) -> Part {
@@ -242,17 +247,19 @@ struct HerdrCoreClosePlan: Equatable, Sendable {
                 throw .notClosable
             }
             guard tab.panes > 1 else { return self.tab(index, in: space) }
-            return (.pane, tab.tree.contains(address) ? .removePane(terminal: address) : nil, [address])
+            return (.pane, tab.tree.contains(address) ? .removePane(terminal: address) : nil, [address], [])
         }
 
         /// A terminal in no space, listed as a session of its own.
         func loose(_ address: String) throws(HerdrCoreCloseRefusal) -> Part {
             guard let terminal = listing.terminals.first(where: { $0.address == address }) else { throw .gone }
-            return (.terminal(name: terminal.name), nil, helpers(of: address))
+            return (.terminal(name: terminal.name), nil, helpers(of: address), [])
         }
 
         /// `address`, and the live terminals it started that have neither a pane nor a space label, and theirs, as
-        /// the desktop's `kill_targets` follows them for an explicit `terminal.kill`.
+        /// the desktop's `kill_targets` follows them for an explicit `terminal.kill`. Only this computer's: one on a
+        /// machine core added has its pane, if any, in that machine's layout, which Remux doesn't read, so it is left
+        /// running, where the desktop, which reads it, ends one with no pane there.
         func helpers(of address: String) -> [String] {
             var doomed = [address]
             var index = 0
@@ -260,6 +267,7 @@ struct HerdrCoreClosePlan: Equatable, Sendable {
                 let parent = doomed[index]
                 index += 1
                 for terminal in state.terminals.live where terminal.parent == parent
+                    && !terminal.address.contains("/")
                     && !doomed.contains(terminal.address)
                     && !state.closing.contains(terminal.address)
                     && !inPanes.contains(terminal.address)

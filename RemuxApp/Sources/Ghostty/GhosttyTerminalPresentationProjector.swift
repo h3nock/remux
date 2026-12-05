@@ -610,8 +610,11 @@ struct GhosttyPaneSheetPresentationProjection: Equatable, Sendable {
 }
 
 struct GhosttyPaneSelectionSheetTopologyProjection: Equatable, Sendable {
+    /// The Panes sheet's top-level; nil for the Tabs sheet.
     let topLevelID: UUID?
-    let shouldDismissPaneSheet: Bool
+    /// The open sheet has nothing left to act on, so it closes: the Panes sheet once its top-level isn't the selected
+    /// one, and the Tabs sheet as its backend says.
+    let shouldDismissSheet: Bool
 }
 
 /// A rename field supplied by the backend: its current name and automatic-name placeholder.
@@ -902,14 +905,14 @@ enum GhosttyTerminalPresentationProjector {
         guard let topLevelID else {
             return GhosttyPaneSelectionSheetTopologyProjection(
                 topLevelID: nil,
-                shouldDismissPaneSheet: false
+                shouldDismissSheet: false
             )
         }
 
         let topLevelIsSelected = snapshot.selectedTopLevelID == topLevelID
         return GhosttyPaneSelectionSheetTopologyProjection(
             topLevelID: topLevelID,
-            shouldDismissPaneSheet: !topLevelIsSelected
+            shouldDismissSheet: !topLevelIsSelected
         )
     }
 

@@ -1014,6 +1014,22 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         try await Self.waitUntil("the screen stayed on the closing terminal") { harness.model.view.tabs.map(\.id) == ["b"] }
     }
 
+    /// The Tabs sheet closes once the session's space has gone, as the Panes sheet does once its tab goes.
+    func testTheTabsSheetClosesOnceTheSpaceIsGone() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        let read = try await Self.call(harness.transport, "doc.get", index: 1)
+        await harness.transport.serve(CoreTest.reply(read.id, #"{"value":\#(Self.layout),"version":1}"#))
+        let adapter = harness.model.terminalScreenAdapter
+        XCTAssertFalse(adapter.paneSelectionSheetTopologyProjection(topLevelID: nil).shouldDismissSheet)
+
+        harness.model.close(try XCTUnwrap(harness.model.sessionCloseQuestion()))
+        let write = try await Self.call(harness.transport, "doc.set")
+        await harness.transport.serve(CoreTest.reply(write.id, #"{"version":2}"#))
+        try await Self.waitUntil("the session kept its tabs") { harness.model.view.tabs.isEmpty }
+        XCTAssertTrue(adapter.paneSelectionSheetTopologyProjection(topLevelID: nil).shouldDismissSheet)
+    }
+
     /// On a core older than 0.1.13 Close says it needs a newer one, and nothing is asked or written.
     func testAnOlderCoreSaysClosingNeedsANewerOne() async throws {
         let harness = try await makeHarness(version: "0.1.11")
@@ -1050,6 +1066,9 @@ final class HerdrCoreScreenModelTests: XCTestCase {
             adapter.commandFailureEvent?.message == "Nothing was closed: not connected to Herdr core."
         }
         XCTAssertEqual(adapter.closeTopLevel(tab.id), .missingTarget(.topLevel(tab.id)))
+        let message = "Nothing was closed: not connected to Herdr core."
+        XCTAssertEqual(adapter.commandFailureEvent?.message, message)
+        XCTAssertEqual(adapter.terminalScreenPresentationProjection.statusOverlay, .commandFailure(message))
         XCTAssertNil(harness.model.sessionCloseQuestion())
 
         try await Self.serveCore(second)

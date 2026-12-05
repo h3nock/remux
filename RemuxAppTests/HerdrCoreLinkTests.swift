@@ -493,6 +493,40 @@ final class HerdrCoreLinksTests: XCTestCase {
         try await Self.waitUntil { await transport.isClosed }
     }
 
+    /// A close agreed to as the link comes back, its subscription's first listing still to come, can't be asked now:
+    /// it is refused as not connected, and nothing is sent, then or once the listing comes.
+    func testACloseWhileTheLinkComesBackSendsNothing() async throws {
+        let opener = FakeOpener()
+        let transport = await opener.bridge()
+        let links = Self.links(opener)
+        let screen = Task { await links.hold(server) }
+        await transport.serve(try CoreTest.hello() + HerdrCoreLinkTests.subscribed(terminals: ["t1"]))
+        try await HerdrCoreLinkTests.serveDocument(transport, version: 3)
+        try await Self.waitUntil { links.link(server)?.listed != nil }
+        let link = try XCTUnwrap(links.link(server))
+        let asked = try link.closePlan(.space("s")).get()
+        let core = try XCTUnwrap(link.listed?.core)
+
+        links.setActive(false)
+        try await CoreTest.waitForWritten(transport) { $0.contains(.close(3)) }
+        links.setActive(true)
+        try await Self.waitUntil { (try? await Self.subscribeIDs(transport))?.count == 2 }
+        XCTAssertNil(link.listed)
+        let closing = Task { await link.close(asked, on: core) }
+        try await Task.sleep(for: .milliseconds(50))
+        let subscriptions = try await Self.subscribeIDs(transport)
+        await Self.serveSubscription(transport, subscriptions[1], channel: 5, terminals: ["t1"])
+        try await Self.waitUntil { link.listed != nil }
+        try await Task.sleep(for: .milliseconds(100))
+        let sent = try await CoreTest.writtenFrames(transport).compactMap(Self.method)
+        XCTAssertFalse(sent.contains("doc.set"), "the close went once the listing came")
+        XCTAssertFalse(sent.contains("terminal.kill"))
+        screen.cancel()
+        await screen.value
+        let outcome = await closing.value
+        XCTAssertEqual(outcome, .refused(.disconnected))
+    }
+
     /// A link still opening when the app leaves finishes opening behind it, and isn't opened again on return: the
     /// subscription that went with the hello is left, and closed once core answers it, and the link subscribes on
     /// return on the connection it opened.

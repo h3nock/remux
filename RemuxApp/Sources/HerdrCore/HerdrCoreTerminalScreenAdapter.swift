@@ -512,8 +512,13 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
         GhosttyTerminalPresentationProjector.paneCount(topLevelID: topLevelID, snapshot: topologySnapshot)
     }
 
+    /// The Tabs sheet closes too once the session has no tab left, as its space or terminal is gone, as the Panes sheet
+    /// does once its tab goes.
     func paneSelectionSheetTopologyProjection(topLevelID: UUID?) -> GhosttyPaneSelectionSheetTopologyProjection {
-        GhosttyTerminalPresentationProjector.paneSelectionSheetTopologyProjection(
+        guard topLevelID != nil || !topologySnapshot.topLevels.isEmpty else {
+            return GhosttyPaneSelectionSheetTopologyProjection(topLevelID: nil, shouldDismissSheet: true)
+        }
+        return GhosttyTerminalPresentationProjector.paneSelectionSheetTopologyProjection(
             topLevelID: topLevelID,
             snapshot: topologySnapshot
         )

@@ -393,7 +393,10 @@ private actor Keeper {
     /// Writes `edit`, made in `layout`, as the desktop writes its own (app `mirror_sync.rs` `round`): in the layout as
     /// last read or written, at its version. What core holds then is what's shown: the written layout at once, as the
     /// desktop takes its own write (`Outcome::Written`); after a conflict, or a write whose fate isn't known, what core
-    /// holds now, read straight away, as the desktop's next read takes it. Throws only what ended the connection.
+    /// holds now, read straight away, as the desktop's next read takes it. A write that ends `closing` counts as
+    /// written only by core's answer, or, for one whose answer was lost, by reading back what it wrote: after a
+    /// conflict the same layout is another screen's, which may have taken those terminals out to keep them running
+    /// (app `window.rs` `TerminalChange::Park`). Throws only what ended the connection.
     private func perform(
         _ edit: HerdrCoreLayoutDocument.Edit,
         in layout: HerdrCoreLayoutDocument,
@@ -414,28 +417,32 @@ private actor Keeper {
         else { return .notFound }
         guard value != stored.value else { return .unchanged }
         let call = try await HerdrCoreLayoutDocument.write(value, at: stored.version, on: connection)
+        let conflicted: Bool
         do {
             wrote(edited.at(try await call.value.version), closing: closing)
             return .written
         } catch let refusal as HerdrCoreCallError where refusal.kind != "conflict" {
             // Core left the layout as it was, which is the one shown.
             return .refused(refusal)
-        } catch is HerdrCoreCallError, is HerdrCoreNoReply, is DecodingError {
-            let read = try await HerdrCoreLayoutDocument.read(on: connection)
-            let result = try await read.result
-            guard case .success(let now) = result else {
-                took(result)
-                return .unanswered
-            }
-            // The desktop says the layout changed elsewhere whenever what core holds isn't what it meant to write, after
-            // a conflict and after a write core never answered alike (app `window.rs` `documents_updated`).
-            guard now.value != value else {
-                wrote(now, closing: closing)
-                return .written
-            }
-            took(result)
-            return .changedElsewhere
+        } catch is HerdrCoreCallError {
+            conflicted = true
+        } catch is HerdrCoreNoReply, is DecodingError {
+            conflicted = false
         }
+        let read = try await HerdrCoreLayoutDocument.read(on: connection)
+        let result = try await read.result
+        guard case .success(let now) = result else {
+            took(result)
+            return .unanswered
+        }
+        // The desktop says the layout changed elsewhere whenever what core holds isn't what it meant to write, after a
+        // conflict and after a write core never answered alike (app `window.rs` `documents_updated`).
+        guard now.value != value || (conflicted && !closing.isEmpty) else {
+            wrote(now, closing: closing)
+            return .written
+        }
+        took(result)
+        return .changedElsewhere
     }
 
     /// A close the layout took: each terminal asked to end, and its call.

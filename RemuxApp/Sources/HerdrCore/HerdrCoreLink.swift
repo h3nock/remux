@@ -133,12 +133,11 @@ final class HerdrCoreLink {
 
     /// Closes what the person agreed to on `core`, worked out again on the current connection as it then holds the
     /// terminals and the layout (`HerdrCoreLive.Following.close`). Returns once core has answered, or the connection
-    /// ended. Never repeated: one the link can't ask now is refused as `.disconnected`, with nothing sent; one the
-    /// connection ends under is `.ended`, and the next connection's listing says what came of it.
+    /// ended. Never repeated: one the link can't ask now, as it isn't connected and listed, its subscription's first
+    /// listing still to come after a return included, is refused as `.disconnected`, with nothing sent then or later;
+    /// one the connection ends under is `.ended`, and the next connection's listing says what came of it.
     func close(_ asked: HerdrCoreClosePlan, on core: String) async -> HerdrCoreCloseOutcome {
-        guard case .connected(let connected) = state, let following, following.generation == connected.generation else {
-            return .refused(.disconnected)
-        }
+        guard case .connected(let connected) = state, listed != nil, let following else { return .refused(.disconnected) }
         guard connected.hello.core.id == core else { return .refused(.gone) }
         guard connected.hello.endsSubAgentsWithParent else { return .refused(.needsNewerCore(version: connected.hello.version)) }
         return await following.live.close(asked)

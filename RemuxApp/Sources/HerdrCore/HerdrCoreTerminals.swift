@@ -90,8 +90,8 @@ struct HerdrCoreTerminal: Decodable, Equatable, Sendable {
     /// The terminal that started it, set once at start (core `api/run.rs`): `t3`, or one elsewhere with its machine
     /// before a slash. A terminal with one is a sub-agent.
     let parent: String?
-    /// Core ends it when its parent ends: a sub-agent started without `--outlive-parent`, on core 0.1.13 and newer
-    /// (core `api/run.rs`, `notes.rs` `Orphaned`).
+    /// Core ends it when its parent ends: from core 0.1.13 a sub-agent started without `--outlive-parent`, before
+    /// that one started with `--die-with-parent` (core `api/run.rs`, `notes.rs` `Orphaned`, CHANGELOG 0.1.13).
     let dieWithParent: Bool
 
     var isLive: Bool { state == "live" }
