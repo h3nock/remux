@@ -27,6 +27,7 @@ final class HerdrCoreTerminalsTests: XCTestCase {
         XCTAssertNil(terminal.exitCode)
         XCTAssertNil(terminal.signal)
         XCTAssertNil(terminal.status)
+        XCTAssertNil(terminal.statusChanged, "core 0.1.22 writes null for a program that never said")
         XCTAssertEqual(terminal.turn, 0)
         XCTAssertEqual(terminal.title, "")
         XCTAssertEqual(terminal.foreground, .init(name: "bash", cwd: "/Users/example/remux/.local/herdr-core-study-20261127"))
@@ -55,6 +56,20 @@ final class HerdrCoreTerminalsTests: XCTestCase {
         XCTAssertEqual(terminal.title, "")
         XCTAssertEqual(terminal.status, .init(state: "", app: "claude"))
         XCTAssertThrowsError(try decoder.decode(HerdrCoreTerminal.self, from: Data(#"{"cwd":"/","state":"live"}"#.utf8)))
+    }
+
+    /// When the status's word last changed comes as core writes it, milliseconds since the epoch; a record without it,
+    /// with null, or with another type has none, and decodes otherwise as before.
+    func testTheRecordSaysWhenItsStatusWordLastChanged() throws {
+        func changed(_ value: String?) throws -> HerdrCoreTerminal {
+            try decoder.decode(HerdrCoreTerminal.self, from: Data(Self.record("t1", title: "kept", statusChanged: value).utf8))
+        }
+        XCTAssertEqual(try changed("1796386821086").statusChanged, Date(timeIntervalSince1970: 1_796_386_821.086))
+        for value in [nil, "null", #""soon""#, "-5", "1.5"] {
+            let terminal = try changed(value)
+            XCTAssertNil(terminal.statusChanged, value ?? "absent")
+            XCTAssertEqual(terminal.title, "kept", value ?? "absent")
+        }
     }
 
     /// A record without an address is left out of a snapshot, and the others kept.
@@ -145,6 +160,31 @@ final class HerdrCoreTerminalsTests: XCTestCase {
         XCTAssertNil(terminals["t1"]?.status)
     }
 
+    /// A status event sets when the word last changed. One that doesn't say, as an older core's on a machine core added
+    /// doesn't, or says it as another type, still sets the status and keeps the last time known.
+    func testAStatusEventSetsWhenTheWordLastChangedAndOneThatDoesntSayKeepsIt() throws {
+        var terminals = try Self.terminals()
+        XCTAssertNil(terminals["t1"]?.statusChanged)
+        let working = #"{"records":{},"reported":true,"status":{"app":"claude","state":"working"},"status_ms":1796386821086}"#
+        XCTAssertTrue(terminals.apply(try Self.event("status", "t1", working)))
+        XCTAssertEqual(terminals["t1"]?.statusChanged, Date(timeIntervalSince1970: 1_796_386_821.086))
+        let idle = #"{"records":{},"reported":true,"status":{"app":"claude","state":"idle"},"status_ms":1796386830000}"#
+        XCTAssertTrue(terminals.apply(try Self.event("status", "t1", idle)))
+        XCTAssertEqual(terminals["t1"]?.statusChanged, Date(timeIntervalSince1970: 1_796_386_830))
+        let sameWord = #"{"records":{},"reported":true,"status":{"app":"claude","msg":"ok","state":"idle"},"status_ms":1796386830000}"#
+        XCTAssertTrue(terminals.apply(try Self.event("status", "t1", sameWord)), "the message changed")
+        XCTAssertEqual(terminals["t1"]?.statusChanged, Date(timeIntervalSince1970: 1_796_386_830), "the word didn't")
+
+        let unsaid: [(word: String, statusChanged: String?)] = [("blocked", nil), ("working", "null"), ("done", #""later""#)]
+        for (word, statusChanged) in unsaid {
+            let data = #"{"records":{},"reported":true,"status":{"app":"claude","state":"\#(word)"}"#
+                + (statusChanged.map { #","status_ms":\#($0)"# } ?? "") + "}"
+            XCTAssertTrue(terminals.apply(try Self.event("status", "t1", data)), word)
+            XCTAssertEqual(terminals["t1"]?.status?.state, word)
+            XCTAssertEqual(terminals["t1"]?.statusChanged, Date(timeIntervalSince1970: 1_796_386_830), word)
+        }
+    }
+
     func testTurnTitleAndSizeAreSet() throws {
         var terminals = try Self.terminals()
         XCTAssertTrue(terminals.apply(try Self.event("turn", "t2", #"{"state":"done","turn":4}"#)))
@@ -230,9 +270,15 @@ final class HerdrCoreTerminalsTests: XCTestCase {
         return HerdrCoreTerminals(try JSONDecoder().decode(HerdrCoreTerminalSnapshot.self, from: Data(snapshot.utf8)))
     }
 
-    /// A record as core writes it, with what the schema requires and what is given.
+    /// A record as core writes it, with what the schema requires and what is given; `statusChanged` is `status_ms` as
+    /// JSON.
     static func record(
-        _ address: String, state: String = "live", title: String? = nil, foreground: String? = nil, pid: UInt32? = nil
+        _ address: String,
+        state: String = "live",
+        title: String? = nil,
+        foreground: String? = nil,
+        pid: UInt32? = nil,
+        statusChanged: String? = nil
     ) -> String {
         var fields = [
             #""address":"\#(address)""#, #""argv":["sh"]"#, #""cols":80"#, #""created_ms":1"#, #""cwd":"/""#,
@@ -241,6 +287,7 @@ final class HerdrCoreTerminalsTests: XCTestCase {
         if let title { fields.append(#""title":"\#(title)""#) }
         if let foreground { fields.append(#""foreground":\#(foreground)"#) }
         if let pid { fields.append(#""pid":\#(pid)"#) }
+        if let statusChanged { fields.append(#""status_ms":\#(statusChanged)"#) }
         return "{" + fields.joined(separator: ",") + "}"
     }
 

@@ -76,6 +76,9 @@ struct HerdrCoreTerminal: Decodable, Equatable, Sendable {
     var exitCode: Int32?
     var signal: Int32?
     var status: Status?
+    /// When the status's word last changed, by the clock of the computer core runs on (`status_ms`); nil if the
+    /// program never said one, or the record doesn't say.
+    var statusChanged: Date?
     /// Goes up each time the status leaves `working`.
     var turn: UInt64
     var title: String
@@ -90,6 +93,7 @@ struct HerdrCoreTerminal: Decodable, Equatable, Sendable {
         case address, name, labels, cwd, state, pid, rows, reason, signal, status, turn, title, foreground, parent
         case columns = "cols"
         case exitCode = "exit_code"
+        case statusChanged = "status_ms"
     }
 
     init(from decoder: Decoder) throws {
@@ -107,6 +111,7 @@ struct HerdrCoreTerminal: Decodable, Equatable, Sendable {
         exitCode = container.loose(.exitCode)
         signal = container.loose(.signal)
         status = container.loose(.status)
+        statusChanged = container.time(.statusChanged)
         turn = container.loose(.turn) ?? 0
         title = container.loose(.title) ?? ""
         foreground = container.loose(.foreground)
@@ -155,8 +160,9 @@ struct HerdrCoreEvent: HerdrCoreSequenced, Equatable {
         case finished(End)
         /// A kept terminal's program was lost; the terminal stays live until it is `restarted`.
         case lost(End)
-        /// Nil when the status was cleared.
-        case status(HerdrCoreTerminal.Status?)
+        /// Nil when the status was cleared. `changed`, when its word last changed, is nil when the event doesn't say,
+        /// as an older core's on a machine core added doesn't.
+        case status(HerdrCoreTerminal.Status?, changed: Date?)
         case turn(UInt64)
         case title(String)
         /// Every label it has now. Core adds the whole record only for a filter it newly matches (`events.rs`
@@ -213,6 +219,7 @@ struct HerdrCoreEvent: HerdrCoreSequenced, Equatable {
 
     private enum DataKeys: String, CodingKey {
         case status, turn, title, labels, cols, rows, name
+        case statusChanged = "status_ms"
     }
 
     /// Only what a type's change reads is decoded, and data that doesn't fit its type, as another core version may
@@ -235,7 +242,9 @@ struct HerdrCoreEvent: HerdrCoreSequenced, Equatable {
         // The state changes whatever the data holds, as the desktop sets it (app `hc.rs` `apply`).
         case "finished": return .finished(container.loose(.data) ?? End(reason: nil))
         case "lost": return .lost(container.loose(.data) ?? End(reason: nil))
-        case "status": return .status(try data().decodeIfPresent(HerdrCoreTerminal.Status.self, forKey: .status))
+        case "status":
+            let data = try data()
+            return .status(try data.decodeIfPresent(HerdrCoreTerminal.Status.self, forKey: .status), changed: data.time(.statusChanged))
         case "turn": return .turn(try data().decode(UInt64.self, forKey: .turn))
         case "title": return .title(try data().decode(String.self, forKey: .title))
         case "labels": return .labels(try data().decode([String: String].self, forKey: .labels))
@@ -303,8 +312,10 @@ struct HerdrCoreTerminals: Equatable, Sendable {
             terminal.end(end, state: "live")
             // As the desktop marks it: no program until it is restarted (app `hc.rs` `apply`).
             terminal.pid = nil
-        case .status(let status):
+        case .status(let status, let changed):
             terminal.status = status
+            // An event that doesn't say keeps the last time known (core `schema/README.md`, Events).
+            if let changed { terminal.statusChanged = changed }
         case .turn(let turn):
             terminal.turn = turn
         case .title(let title):
@@ -339,5 +350,12 @@ private extension KeyedDecodingContainer {
     /// What `key` holds; nil when it is absent, null, or of another type.
     func loose<T: Decodable>(_ key: Key) -> T? {
         try? decodeIfPresent(T.self, forKey: key)
+    }
+
+    /// The time `key` holds as core writes one, milliseconds since the epoch; nil when it is absent, null, or of
+    /// another type.
+    func time(_ key: Key) -> Date? {
+        let milliseconds: UInt64? = loose(key)
+        return milliseconds.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
     }
 }

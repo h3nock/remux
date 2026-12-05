@@ -28,9 +28,23 @@ struct HerdrCoreListing: Equatable, Sendable {
         /// Nil for one made for a terminal labelled with a space and no tab, which the desktop gives a fresh id.
         let id: String?
         /// The layout's name for it; empty for none, and for a tab made for a terminal by its labels.
-        var name: String = ""
-        /// Live terminals, in the tree's order, then its floating blocks', then the ones placed by their labels.
+        var name: String
+        /// Live terminals, each a tile in the tab's Panes sheet: the tree's, in its order, then those only in its
+        /// floating blocks, then the ones placed by their labels.
         var terminals: [String]
+        /// Those of `terminals` in a pane: the tree's, and the ones placed by their labels, as the desktop adopts those
+        /// into panes. Only these are agents: the desktop lists, alerts for and counts in its dots only a terminal in a
+        /// pane (app `window.rs` `agents`, `model.rs` `alert_for`, `space_json`), which one in a floating block can be
+        /// too once the desktop adopts it.
+        var panes: [String]
+
+        /// `panes` nil: all of `terminals`.
+        init(id: String?, name: String = "", terminals: [String], panes: [String]? = nil) {
+            self.id = id
+            self.name = name
+            self.terminals = terminals
+            self.panes = panes ?? terminals
+        }
     }
 
     /// A live terminal in no space that no other terminal started.
@@ -57,7 +71,9 @@ struct HerdrCoreListing: Equatable, Sendable {
                 name: space.name,
                 folder: space.folder,
                 tabs: space.tabs.map { tab in
-                    Tab(id: tab.id, name: tab.name, terminals: (tab.root.terminals + tab.root.floatingTerminals).filter(isLive))
+                    let panes = tab.root.terminals.filter(isLive)
+                    let floating = tab.root.floatingTerminals.filter { isLive($0) && !panes.contains($0) }
+                    return Tab(id: tab.id, name: tab.name, terminals: panes + floating, panes: panes)
                 },
                 // The desktop names an unnamed space after the first terminal of its trees (`space_name`).
                 first: space.tabs.lazy.flatMap(\.root.terminals).first
@@ -82,6 +98,7 @@ struct HerdrCoreListing: Equatable, Sendable {
             }
             if let tab, let tabIndex = spaces[index].tabs.firstIndex(where: { $0.id == tab }) {
                 spaces[index].tabs[tabIndex].terminals.append(terminal.address)
+                spaces[index].tabs[tabIndex].panes.append(terminal.address)
             } else {
                 spaces[index].tabs.append(Tab(id: tab, terminals: [terminal.address]))
             }

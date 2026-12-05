@@ -223,8 +223,9 @@ final class SessionAgentsCoreProjectionTests: XCTestCase {
     }
 }
 
-/// A core agent's alert as a banner: worded as the desktop words it, shown after the notification delay only while
-/// the agent is still in that state and nobody is looking at it (app `window.rs` `alert`).
+/// A core agent's alert as a banner: worded as the desktop words it, shown the moment it comes, as the desktop's toast
+/// (app `window.rs` `tend_terminals`, `alert`), only while the agent is still in that state and nobody is looking at
+/// it, when it comes or when its turn comes behind another banner.
 final class HerdrCoreAlertBannerTests: XCTestCase {
     private let mac = SavedServer.ID()
     private let start = ContinuousClock.now
@@ -241,10 +242,10 @@ final class HerdrCoreAlertBannerTests: XCTestCase {
         )
     }
 
-    private func alert(_ kind: HerdrSemanticNotification.Kind, _ title: String, at seconds: Double = 0) {
+    private func alert(_ kind: HerdrSemanticNotification.Kind, _ title: String, terminal: String = "t1", at seconds: Double = 0) {
         let state = state
         policy.receive(
-            HerdrSemanticNotification(agentAlert: kind, title: title, terminal: "t1"),
+            HerdrSemanticNotification(agentAlert: kind, title: title, terminal: terminal),
             from: origin,
             at: start + .milliseconds(Int(seconds * 1000))
         ) { _ in state }
@@ -255,43 +256,61 @@ final class HerdrCoreAlertBannerTests: XCTestCase {
         policy.advance(to: start + .milliseconds(Int(seconds * 1000))) { _ in state }
     }
 
-    func testABlockedAgentNobodyLooksAtShows() {
+    /// Shown the moment it comes, where a Herdr TUI agent's waits Herdr's toast delay.
+    func testABlockedAgentNobodyLooksAtShowsAtOnce() {
         state.agentStatuses = ["t1": .blocked]
         alert(.needsAttention, "Claude Code needs you")
-        advance(to: 0.5)
-        XCTAssertNil(policy.visible, "before the delay")
-        advance(to: 1)
         XCTAssertEqual(policy.visible?.banner.notification.title, "Claude Code needs you")
         XCTAssertEqual(policy.visible?.banner.notification.paneID, "t1")
+        XCTAssertEqual(policy.visible?.until, start + HerdrNotificationPolicy.displayTime(of: .needsAttention))
+
+        state.agentStatuses["t2"] = .done
+        alert(.finished, "Codex finished", terminal: "t2", at: 8)
+        XCTAssertEqual(policy.visible?.banner.notification.title, "Codex finished")
     }
 
-    /// An agent a person is looking at when its alert falls due shows nothing, as the desktop shows no toast for it.
+    /// An agent a person is looking at when its alert comes shows nothing, as the desktop shows no toast for it.
     func testAnAgentLookedAtShowsNothing() {
         state = HerdrNotificationSessionState(isShown: true, agentStatuses: ["t1": .blocked], lookedAt: ["t1"])
         alert(.needsAttention, "Claude Code needs you")
-        advance(to: 1)
         XCTAssertNil(policy.visible)
+        XCTAssertNil(policy.nextDeadline, "dropped")
     }
 
-    /// A finished agent that another client marks seen before the delay is up, as the desktop does within half a
-    /// second of a turn that ends in front of it, shows nothing; nor one working again by then.
-    func testAFinishSeenOrResumedBeforeTheDelayShowsNothing() {
-        state.agentStatuses = ["t1": .done]
-        alert(.finished, "Claude Code finished")
+    /// A finish that no longer holds when its alert comes shows nothing: seen by then, or working again, which gets
+    /// the moment a Herdr TUI finish gets for the state that says otherwise, and no more.
+    func testAFinishNoLongerSoShowsNothing() {
         state.agentStatuses = ["t1": .idle]
-        advance(to: 1)
+        alert(.finished, "Claude Code finished")
         XCTAssertNil(policy.visible)
 
-        state.agentStatuses = ["t1": .done]
-        alert(.finished, "Claude Code finished", at: 2)
         state.agentStatuses = ["t1": .working]
+        alert(.finished, "Claude Code finished", at: 2)
         advance(to: 3)
         XCTAssertNil(policy.visible)
+        XCTAssertNil(policy.nextDeadline, "dropped")
+    }
 
-        state.agentStatuses = ["t1": .done]
-        alert(.finished, "Claude Code finished", at: 4)
-        advance(to: 5)
-        XCTAssertEqual(policy.visible?.banner.notification.title, "Claude Code finished")
+    /// One that waits behind another banner is checked again when its turn comes: one whose agent a person now looks
+    /// at, or whose terminal is gone, shows nothing.
+    func testOneWaitingIsCheckedWhenItsTurnComes() {
+        state.agentStatuses = ["t1": .blocked, "t2": .blocked, "t3": .blocked]
+        alert(.needsAttention, "Claude Code needs you")
+        alert(.needsAttention, "Codex needs you", terminal: "t2")
+        alert(.needsAttention, "OpenCode needs you", terminal: "t3")
+        XCTAssertEqual(policy.visible?.banner.notification.title, "Claude Code needs you")
+
+        state.isShown = true
+        state.lookedAt = ["t2"]
+        state.agentStatuses["t3"] = nil
+        advance(to: 8)
+        XCTAssertNil(policy.visible)
+
+        state = HerdrNotificationSessionState(isShown: false, agentStatuses: ["t1": .blocked, "t2": .blocked])
+        alert(.needsAttention, "Claude Code needs you", at: 9)
+        alert(.needsAttention, "Codex needs you", terminal: "t2", at: 9)
+        advance(to: 17)
+        XCTAssertEqual(policy.visible?.banner.notification.title, "Codex needs you", "behind, and still so")
     }
 
     /// A computer whose agents aren't followed any more takes its banners with it.

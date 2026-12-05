@@ -46,9 +46,10 @@ struct HerdrNotificationPlace: Equatable, Sendable {
 /// computer's Herdr core, which Remux works out as Herdr's desktop does (`HerdrCoreAgents`).
 ///
 /// One notification is on screen at a time, for a time set by its kind, and up to eight wait behind it,
-/// the oldest dropped first. An agent's notification waits Herdr's default toast delay. A notification
-/// takes the screen, when due or when its turn comes after waiting, only if its agent is still in the
-/// state it reports and its tab isn't on screen; otherwise it is dropped. Herdr's client checks only when
+/// the oldest dropped first. An agent's notification from a Herdr TUI session waits Herdr's default toast
+/// delay; a core agent's is due at once, as the desktop shows its toast the moment the state changes. A
+/// notification takes the screen, when due or when its turn comes after waiting, only if its agent is still
+/// in the state it reports and its tab isn't on screen; otherwise it is dropped. Herdr's client checks only when
 /// a notification falls due, so one that waited could show for a tab already on screen. A newer
 /// notification for a pane replaces that pane's earlier one wherever it is.
 ///
@@ -132,7 +133,12 @@ struct HerdrNotificationPolicy {
         at now: ContinuousClock.Instant,
         sessions: Sessions
     ) {
-        let delay: Duration = notification.kind == .custom ? .zero : Self.delay
+        let delay: Duration
+        switch origin.source {
+        case .session: delay = notification.kind == .custom ? .zero : Self.delay
+        // The desktop alerts in the tick that brings the change (app `window.rs` `tend_terminals`).
+        case .computer: delay = .zero
+        }
         if let paneID = notification.paneID {
             let samePane = { (banner: Banner) in
                 banner.origin.source == origin.source && banner.notification.paneID == paneID
@@ -159,7 +165,7 @@ struct HerdrNotificationPolicy {
         advance(to: now, sessions: sessions)
     }
 
-    /// A program rang the bell: each notification that came with it is paired with it. An agent's
+    /// A program rang the bell: each notification that came with it is paired with it. A Herdr TUI agent's
     /// notification is still waiting out its delay then, so only those are looked at.
     mutating func ringBell(at now: ContinuousClock.Instant) {
         lastBell = now

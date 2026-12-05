@@ -26,7 +26,7 @@ final class HerdrCoreListingTests: XCTestCase {
         XCTAssertEqual(listing.core, "c0re")
         XCTAssertEqual(listing.spaces, [
             Listing.Space(id: "s1", name: "work", automaticName: "/", tabs: [Listing.Tab(id: "a", terminals: ["t1"])]),
-            Listing.Space(id: "s2", name: "work", automaticName: "~", tabs: [Listing.Tab(id: "b", terminals: ["t2"])]),
+            Listing.Space(id: "s2", name: "work", automaticName: "~", tabs: [Listing.Tab(id: "b", terminals: ["t2"], panes: [])]),
             Listing.Space(id: "s3", name: "empty", automaticName: "~", tabs: []),
         ])
         XCTAssertEqual(listing.terminals, [])
@@ -41,6 +41,24 @@ final class HerdrCoreListingTests: XCTestCase {
     /// A live terminal the layout doesn't place goes where its labels say, as the desktop adopts it, in address
     /// order: into its tab, a new tab for none, or a new space, unnamed and so called after its folder. One with
     /// no space label, or an empty one, is listed under the computer.
+    /// A tab's panes, whose agents are its agents and its dot's, are its tree's terminals and those placed by their
+    /// labels: one only in a floating block is a tile and no pane; one the desktop adopted into a pane while its
+    /// floating block stays (app `window.rs` `adopt_layouts`; `layout.rs` split keeps the old block) is a pane, and
+    /// one tile.
+    func testATabsPanesAreItsTreesAndThoseItsLabelsPlace() throws {
+        let layout = #"""
+        {"spaces":[{"id":"s1","name":"work","tabs":[{"id":"a","root":{"id":"r","type":"row","children":[
+          {"id":"p1","type":"block","content":{"terminal":"t1"},"floating":[
+            {"id":"f1","content":{"terminal":"t2"},"edge":"right"},{"id":"f2","content":{"terminal":"t3"},"edge":"left"}]},
+          {"id":"p2","type":"block","content":{"terminal":"t2"}}]}}]}]}
+        """#
+        let listing = try Self.listing(
+            [Self.record("t1"), Self.record("t2"), Self.record("t3"), Self.record("t4", labels: ["herdr.space": "s1", "herdr.tab": "a"])],
+            layout: layout
+        )
+        XCTAssertEqual(listing.spaces.first?.tabs, [Listing.Tab(id: "a", terminals: ["t1", "t2", "t3", "t4"], panes: ["t1", "t2", "t4"])])
+    }
+
     func testATerminalTheLayoutDoesntPlaceGoesWhereItsLabelsSay() throws {
         let layout = #"{"spaces":[{"id":"s1","name":"work","tabs":[{"id":"a","root":{"id":"p1","type":"block","content":{"terminal":"t1"}}}]}]}"#
         let listing = try Self.listing([

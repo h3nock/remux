@@ -274,7 +274,14 @@ final class HerdrCoreScreenModel {
         ended.formIntersection(listed.live.terminals.live.map(\.address))
         let tabs = listed.core == session.core ? sessionTabs(in: listing) : []
         view.follow(
-            tabs.map { HerdrCoreSpaceView.Tab(id: $0.id, name: $0.name, terminals: $0.terminals.filter { !ended.contains($0) }) },
+            tabs.map { tab in
+                HerdrCoreSpaceView.Tab(
+                    id: tab.id,
+                    name: tab.name,
+                    terminals: tab.terminals.filter { !ended.contains($0) },
+                    panes: tab.panes.filter { !ended.contains($0) }
+                )
+            },
             lastShown: remembered
         )
     }
@@ -285,7 +292,9 @@ final class HerdrCoreScreenModel {
         case .space(let id):
             guard let space = listing.spaces.first(where: { $0.id == id }) else { return [] }
             return space.tabs.enumerated().map { index, tab in
-                HerdrCoreSpaceView.Tab(id: tab.id, name: tab.name.isEmpty ? String(index + 1) : tab.name, terminals: tab.terminals)
+                HerdrCoreSpaceView.Tab(
+                    id: tab.id, name: tab.name.isEmpty ? String(index + 1) : tab.name, terminals: tab.terminals, panes: tab.panes
+                )
             }
         case .terminal(let address):
             guard listing.terminal(at: session.place, lastShown: nil) != nil else { return [] }

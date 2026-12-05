@@ -29,7 +29,7 @@ final class HerdrCoreAgentsTests: XCTestCase {
         XCTAssertEqual(agents.all.mapValues(\.status), [
             "t1": .working, "t2": .blocked, "t3": .blocked, "t4": .done, "t5": .idle, "t6": .done,
         ])
-        XCTAssertEqual(agents["t4"], HerdrCoreAgent(status: .done, turn: 4, seenTurn: 3, isPinned: false, parent: nil))
+        XCTAssertEqual(agents["t4"], HerdrCoreAgent(status: .done, since: nil, turn: 4, seenTurn: 3, isPinned: false, parent: nil))
         XCTAssertNil(agents["t7"])
     }
 
@@ -61,6 +61,26 @@ final class HerdrCoreAgentsTests: XCTestCase {
         _ = agents.take(state, core: Self.core, subscription: 1)
         XCTAssertEqual(agents.all.mapValues(\.seenTurn), ["t1": 3, "t2": 5, "t3": 1])
         XCTAssertEqual(agents.all.mapValues(\.status), ["t1": .idle, "t2": .idle, "t3": .idle])
+    }
+
+    /// An agent says when its word last changed, as its record does; seeing its turn doesn't move it, so a turn
+    /// finished unseen and then seen is idle from when it stopped working. Nil when the record doesn't say.
+    func testAnAgentSaysWhenItsWordLastChanged() throws {
+        let stopped = Date(timeIntervalSince1970: 1_796_386_821.086)
+        var agents = HerdrCoreAgents()
+        _ = agents.take(try Self.state([
+            Self.record("t1", word: "idle", turn: 1, seen: "0", statusChanged: 1_796_386_821_086),
+            Self.record("t2", word: "working"),
+        ]), core: Self.core, subscription: 1)
+        XCTAssertEqual(agents["t1"]?.status, .done)
+        XCTAssertEqual(agents["t1"]?.since, stopped)
+        XCTAssertNil(agents["t2"]?.since)
+
+        _ = agents.take(try Self.state([
+            Self.record("t1", word: "idle", turn: 1, seen: "1", statusChanged: 1_796_386_821_086),
+        ]), core: Self.core, subscription: 1)
+        XCTAssertEqual(agents["t1"]?.status, .idle)
+        XCTAssertEqual(agents["t1"]?.since, stopped)
     }
 
     /// Pinned is a `herdr.pinned` that isn't empty.
@@ -221,6 +241,25 @@ final class HerdrCoreAgentsTests: XCTestCase {
         ])
     }
 
+    /// An agent only in a floating block alerts for nothing, as the desktop alerts only for one in a pane; once the
+    /// desktop adopts it into a pane, its floating block staying, its next change alerts.
+    func testAnAgentInAFloatingBlockAlertsForNothing() throws {
+        let floating = #"{"spaces":[{"id":"s1","name":"api","tabs":[{"id":"a","root":{"id":"p","type":"block","content":{"mod":"board"},"floating":[{"id":"f","content":{"terminal":"t1"}}]}}]}]}"#
+        let paned = #"{"spaces":[{"id":"s1","name":"api","tabs":[{"id":"a","root":{"id":"r","type":"row","children":["#
+            + #"{"id":"p","type":"block","content":{"mod":"board"},"floating":[{"id":"f","content":{"terminal":"t1"}}]},"#
+            + #"{"id":"q","type":"block","content":{"terminal":"t1"}}]}}]}]}"#
+        var agents = HerdrCoreAgents()
+        func take(_ word: String, turn: UInt64, layout: String) throws -> [HerdrCoreAgentAlert] {
+            agents.take(try Self.state([Self.record("t1", word: word, turn: turn, seen: "0")], layout: layout), core: Self.core, subscription: 1)
+        }
+        _ = try take("working", turn: 0, layout: floating)
+        XCTAssertEqual(try take("blocked", turn: 0, layout: floating), [])
+        XCTAssertEqual(try take("idle", turn: 1, layout: floating), [])
+        XCTAssertEqual(agents["t1"]?.status, .done, "an agent all the same, for its tile")
+        _ = try take("working", turn: 1, layout: paned)
+        XCTAssertEqual(try take("blocked", turn: 1, layout: paned), [HerdrCoreAgentAlert(terminal: "t1", status: .blocked)])
+    }
+
     /// The state after a `missed`, and the first of another subscription, a new connection's or one made again on the
     /// same connection after the app was away, alert for nothing: what changed in between is lost. The states after
     /// them alert again.
@@ -275,7 +314,8 @@ final class HerdrCoreAgentsTests: XCTestCase {
         return HerdrCoreTerminals(try JSONDecoder().decode(HerdrCoreTerminalSnapshot.self, from: Data(snapshot.utf8)))
     }
 
-    /// A terminal record: `word` is what its program reported, `seen` its `herdr.seen`, `space` its `herdr.space`.
+    /// A terminal record: `word` is what its program reported, `statusChanged` its `status_ms`, `seen` its
+    /// `herdr.seen`, `space` its `herdr.space`.
     static func record(
         _ address: String,
         state: String = "live",
@@ -285,7 +325,8 @@ final class HerdrCoreAgentsTests: XCTestCase {
         seen: String? = nil,
         parent: String? = nil,
         space: String? = nil,
-        labels: [String: String] = [:]
+        labels: [String: String] = [:],
+        statusChanged: UInt64? = nil
     ) -> String {
         var labels = labels
         if let seen { labels["herdr.seen"] = seen }
@@ -296,6 +337,7 @@ final class HerdrCoreAgentsTests: XCTestCase {
             if let kind { status["kind"] = kind }
             fields["status"] = status
         }
+        if let statusChanged { fields["status_ms"] = statusChanged }
         if let parent { fields["parent"] = parent }
         return String(decoding: try! JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]), as: UTF8.self)
     }

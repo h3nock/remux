@@ -139,8 +139,12 @@ final class HerdrCoreAgentsLiveTests: XCTestCase {
         try await until("the terminal") { link.live?.terminals[lead.address] != nil }
 
         try await step("working", link, lead, says: "working", expect: [lead: .working])
+        let working = try XCTUnwrap(link.agents[lead.address]?.since)
         try await step("idle, nobody looking", link, lead, says: "idle", expect: [lead: .done])
+        let idle = try XCTUnwrap(link.agents[lead.address]?.since)
+        XCTAssertGreaterThan(idle, working, "a new word, a new time")
         try await step("the lab marks it seen", link, lead, labels: "herdr.seen=1", expect: [lead: .idle])
+        XCTAssertEqual(link.agents[lead.address]?.since, idle, "a seen turn leaves the time")
         try await step("the lab marks it unread", link, lead, labels: "herdr.seen=0", expect: [lead: .done])
 
         link.see([lead.address])
@@ -223,6 +227,8 @@ final class HerdrCoreAgentsLiveTests: XCTestCase {
     /// What core says of one terminal (`get --json`).
     private struct Record {
         let word: String?
+        /// `status_ms`, as the link decodes it.
+        let statusMs: UInt64?
         let turn: UInt64
         let labels: [String: String]
         let parent: String?
@@ -230,8 +236,10 @@ final class HerdrCoreAgentsLiveTests: XCTestCase {
         var seen: String? { labels[HerdrCoreLabel.seen] }
         var pinned: Bool { !(labels[HerdrCoreLabel.pinned] ?? "").isEmpty }
 
+        var statusChanged: Date? { statusMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) } }
+
         var fields: [String: Any] {
-            ["word": word ?? NSNull(), "turn": turn, "seen": seen ?? NSNull(), "pinned": pinned, "parent": parent ?? NSNull()]
+            ["word": word ?? NSNull(), "status_ms": statusMs ?? NSNull(), "turn": turn, "seen": seen ?? NSNull(), "pinned": pinned, "parent": parent ?? NSNull()]
         }
     }
 
@@ -286,6 +294,7 @@ final class HerdrCoreAgentsLiveTests: XCTestCase {
             guard let known = link.agents[agent.address] else { return "\(agent.address): no agent on the link" }
             let wanted = HerdrCoreAgent(
                 status: status,
+                since: record.statusChanged,
                 turn: record.turn,
                 seenTurn: record.seen.flatMap { UInt64($0) },
                 isPinned: record.pinned,
@@ -302,6 +311,7 @@ final class HerdrCoreAgentsLiveTests: XCTestCase {
         guard let agent else { return [:] }
         return [
             "status": "\(agent.status)",
+            "since": agent.since.map { UInt64(($0.timeIntervalSince1970 * 1000).rounded()) as Any } ?? NSNull(),
             "turn": agent.turn,
             "seen": agent.seenTurn.map { $0 as Any } ?? NSNull(),
             "pinned": agent.isPinned,
@@ -394,6 +404,7 @@ final class HerdrCoreAgentsLiveTests: XCTestCase {
         let fields = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any])
         return Record(
             word: (fields["status"] as? [String: Any])?["state"] as? String,
+            statusMs: (fields["status_ms"] as? NSNumber)?.uint64Value,
             turn: (fields["turn"] as? NSNumber)?.uint64Value ?? 0,
             labels: fields["labels"] as? [String: String] ?? [:],
             parent: fields["parent"] as? String

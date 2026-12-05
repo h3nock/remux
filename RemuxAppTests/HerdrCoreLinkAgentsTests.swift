@@ -17,12 +17,17 @@ final class HerdrCoreLinkAgentsTests: XCTestCase {
 
         await transport.serve(CoreTest.frame(3, Self.event(6, "status", #"{"status":{"app":"labagent","state":"working"}}"#)))
         try await Self.wait(link, "work") { $0.agents["t1"]?.status == .working }
-        await transport.serve(CoreTest.frame(3, Self.event(7, "status", #"{"status":{"app":"labagent","state":"done"}}"#)
+        await transport.serve(CoreTest.frame(3, Self.event(7, "status", #"{"status":{"app":"labagent","state":"done"},"status_ms":1796386830000}"#)
             + Self.event(8, "turn", #"{"state":"done","turn":1}"#)))
         try await Self.wait(link, "the turn") { $0.agents["t1"]?.turn == 1 }
         XCTAssertEqual(heard.alerts, [[HerdrCoreAgentAlert(terminal: "t1", status: .done)]])
         XCTAssertEqual(Array(heard.order.suffix(2)), ["change", "alert"], "after the change that brought it")
-        XCTAssertEqual(link.agents["t1"], HerdrCoreAgent(status: .done, turn: 1, seenTurn: 0, isPinned: false, parent: nil))
+        XCTAssertEqual(
+            link.agents["t1"],
+            HerdrCoreAgent(
+                status: .done, since: Date(timeIntervalSince1970: 1_796_386_830), turn: 1, seenTurn: 0, isPinned: false, parent: nil
+            )
+        )
         link.close()
     }
 
