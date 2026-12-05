@@ -757,9 +757,38 @@ final class HerdrCoreConnectionTests: XCTestCase {
         withExtendedLifetime(subscription) {}
     }
 
+    /// Said one way and then the other many times before the connection takes any, the last word counts.
+    func testTheLastWordOnTheAppCounts() async throws {
+        let clock = RecordingClock()
+        let ends = EndRecorder()
+        let (transport, connection) = try await opened(clock: clock, onEnd: ends.record)
+        let subscription = try await subscribed(transport, connection, id: 1, seq: 5)
+        for _ in 0..<20 {
+            connection.setAppActive(false)
+            connection.setAppActive(true)
+        }
+        connection.setAppActive(false)
+        _ = await clock.sleeps { $0.allSatisfy { $0.outcome != .running } }
+        clock.advance(by: .seconds(3600))
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(ends.reasons, [], "the subscription's silence ran out behind the app")
+
+        for _ in 0..<20 {
+            connection.setAppActive(true)
+            connection.setAppActive(false)
+        }
+        connection.setAppActive(true)
+        let resumed = clock.now
+        _ = await clock.sleeps { $0.contains { $0.until == resumed + .seconds(45) && $0.outcome == .running } }
+        clock.advance(by: .seconds(46))
+        let (_, end) = try await Self.drain(subscription.notifications)
+        XCTAssertEqual(end, .unresponsive)
+        await connection.close()
+    }
+
     /// In the background nothing runs out; back in front, every wait starts over.
     func testInTheBackgroundNothingRunsOutAndInFrontEveryWaitStartsOver() async throws {
-        let clock = ManualClock()
+        let clock = RecordingClock()
         let ends = EndRecorder()
         let (transport, connection) = try await opened(clock: clock, onEnd: ends.record)
         let subscription = try await subscribed(transport, connection, id: 1, seq: 5)
@@ -768,13 +797,16 @@ final class HerdrCoreConnectionTests: XCTestCase {
         let waiter = Task {
             do { _ = try await waiting.value } catch { failed.append(error is HerdrCoreNoReply) }
         }
-        await connection.setAppActive(false)
+        connection.setAppActive(false)
+        _ = await clock.sleeps { $0.allSatisfy { $0.outcome != .running } }
         clock.advance(by: .seconds(3600))
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(failed.values, [], "nothing ran out in the background")
         XCTAssertEqual(ends.reasons, [])
 
-        await connection.setAppActive(true)
+        let resumed = clock.now
+        connection.setAppActive(true)
+        _ = await clock.sleeps { $0.contains { $0.until == resumed + .seconds(10) && $0.outcome == .running } }
         clock.advance(by: .seconds(9))
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(failed.values, [], "the call's wait started over in front")

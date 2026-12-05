@@ -21,14 +21,21 @@ enum HerdrCoreLive {
         var misses: UInt64 = 0
     }
 
-    /// One connection's states, and where its layout edits and what a person looks at go.
+    /// One subscription's states, and where its layout edits and what a person looks at go.
     struct Following: Sendable {
         /// The state from the subscription's snapshot on, again whenever it changes. Each state is whole, and an
         /// iteration that falls behind gets only the newest. It throws what ended the connection, or why the
-        /// subscription failed. Cancelling the task that iterates it, or releasing it, stops the work and closes the
-        /// events channel; leaving the loop alone doesn't.
+        /// subscription failed, and finishes without an error once `end()` ended it. Cancelling the task that iterates
+        /// it, or releasing it, stops the work and closes the events channel too; leaving the loop alone doesn't.
         let states: AsyncThrowingStream<State, Error>
         fileprivate let keeper: Keeper
+        fileprivate let work: Task<Void, Never>
+
+        /// Ends the subscription while its connection goes on: its events channel closes, so core sends it nothing
+        /// more, a reply core hasn't sent yet included, and the edits still waiting are `.ended`.
+        func end() {
+            work.cancel()
+        }
 
         /// Writes `edit`, made in `layout`, after the read or write running now: in the layout as last read or
         /// written, at its version, unless a read since brought another screen's. The states follow what came of it.
@@ -54,17 +61,18 @@ enum HerdrCoreLive {
         let early = try await HerdrCoreLayoutDocument.read(on: connection)
         let (states, continuation) = AsyncThrowingStream.makeStream(of: State.self, bufferingPolicy: .bufferingNewest(1))
         let keeper = Keeper(connection: connection, continuation: continuation)
-        let task = Task {
+        let work = Task {
             do {
                 let subscription = try await subscribing.value
                 try await keeper.run(subscription, early: early)
             } catch {
-                continuation.finish(throwing: error)
+                // Ended, or its reader left: nothing failed.
+                continuation.finish(throwing: Task.isCancelled ? nil : error)
             }
             await keeper.end()
         }
-        continuation.onTermination = { _ in task.cancel() }
-        return Following(states: states, keeper: keeper)
+        continuation.onTermination = { _ in work.cancel() }
+        return Following(states: states, keeper: keeper, work: work)
     }
 }
 

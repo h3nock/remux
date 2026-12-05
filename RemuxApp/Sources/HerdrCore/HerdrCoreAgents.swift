@@ -29,13 +29,14 @@ struct HerdrCoreAgentAlert: Equatable, Sendable {
 ///
 /// A state arrives whole, and only the newest, so alerts come from what core counts rather than from each change: the
 /// turn, which goes up each time an agent stops working, against the last turn anyone looked at; and, for blocking,
-/// which raises no turn from idle, the word against the last state's. The first state of a connection, and the one
-/// after a `missed`, alert for nothing.
+/// which raises no turn from idle, the word against the last state's. The first state of a subscription, a connection's
+/// first or one made again after the app was away, and the one after a `missed`, alert for nothing: what changed before
+/// them is lost.
 struct HerdrCoreAgents: Equatable, Sendable {
     /// By terminal.
     private(set) var all: [String: HerdrCoreAgent] = [:]
 
-    /// The connection, and its `missed`, the last state taken came from.
+    /// The subscription, and its `missed`, the last state taken came from.
     private var origin: Origin?
     /// Each live terminal's status word and turn in the last state taken.
     private var last: [String: Mark] = [:]
@@ -48,9 +49,9 @@ struct HerdrCoreAgents: Equatable, Sendable {
         all[address]
     }
 
-    /// Takes `state`, from the connection numbered `connection` to `core`, and returns the alerts it brings, in core's
-    /// order of the terminals.
-    mutating func take(_ state: HerdrCoreLive.State, core: HerdrCoreHello.Core, connection: UInt64) -> [HerdrCoreAgentAlert] {
+    /// Takes `state`, from the subscription numbered `subscription` to `core`, and returns the alerts it brings, in
+    /// core's order of the terminals.
+    mutating func take(_ state: HerdrCoreLive.State, core: HerdrCoreHello.Core, subscription: UInt64) -> [HerdrCoreAgentAlert] {
         // Only this computer's: a machine core added is another computer (`HerdrCoreListing`).
         let terminals = state.terminals.live.filter { !$0.address.contains("/") }
         let addresses = Set(terminals.map(\.address))
@@ -72,7 +73,7 @@ struct HerdrCoreAgents: Equatable, Sendable {
 
         let before = last
         last = Dictionary(terminals.map { ($0.address, Mark($0, after: before[$0.address])) }) { first, _ in first }
-        let origin = Origin(connection: connection, misses: state.misses)
+        let origin = Origin(subscription: subscription, misses: state.misses)
         defer { self.origin = origin }
         guard self.origin == origin else { return [] }
 
@@ -108,7 +109,7 @@ struct HerdrCoreAgents: Equatable, Sendable {
     }
 
     private struct Origin: Equatable, Sendable {
-        let connection: UInt64
+        let subscription: UInt64
         let misses: UInt64
     }
 

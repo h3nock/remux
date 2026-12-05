@@ -452,28 +452,211 @@ final class HerdrCoreLinksTests: XCTestCase {
         await screen.value
     }
 
-    /// Behind, every link closes and its uses wait; in front again, the links in use open.
-    func testLeavingTheFrontClosesTheLinksAndComingBackReopensThoseInUse() async throws {
+    // MARK: - The app away
+
+    /// Behind, a link keeps its connection and ends its subscription, so core sends it nothing; what it listed stays,
+    /// and it lists nothing more until it resumes. In front again it subscribes and reads the layout again on that
+    /// connection, and lists from the new snapshot.
+    func testLeavingPausesTheLinkAndComingBackSubscribesAgainOnTheSameConnection() async throws {
+        let opener = FakeOpener()
+        let transport = await opener.bridge()
+        let links = Self.links(opener)
+        let screen = Task { await links.hold(server) }
+        await transport.serve(try CoreTest.hello() + HerdrCoreLinkTests.subscribed(terminals: ["t1"]))
+        try await HerdrCoreLinkTests.serveDocument(transport, version: 3)
+        try await Self.waitUntil { links.link(server)?.listed != nil }
+
+        links.setActive(false)
+        try await CoreTest.waitForWritten(transport) { $0.contains(.close(3)) }
+        XCTAssertNil(links.link(server)?.listed)
+        XCTAssertEqual(links.link(server)?.live?.terminals.all.map(\.address), ["t1"], "what it listed went")
+        XCTAssertEqual(Self.generation(links.link(server)), 1)
+        XCTAssertFalse(links.isReconnecting(server))
+        let refresh = Task { await links.list(server) }
+        await refresh.value
+        try await Task.sleep(for: .milliseconds(50))
+        var subscriptions = try await Self.subscribeIDs(transport)
+        XCTAssertEqual(subscriptions.count, 1, "subscribed again behind the app")
+        let closed = await transport.isClosed
+        XCTAssertFalse(closed, "the connection went")
+
+        links.setActive(true)
+        try await Self.waitUntil { (try? await Self.subscribeIDs(transport))?.count == 2 }
+        subscriptions = try await Self.subscribeIDs(transport)
+        await Self.serveSubscription(transport, subscriptions[1], channel: 5, terminals: ["t2"])
+        try await Self.waitUntil { links.link(server)?.listed?.live.terminals.all.map(\.address) == ["t2"] }
+        XCTAssertEqual(Self.generation(links.link(server)), 1)
+        let opened = await opener.opened
+        XCTAssertEqual(opened, 1, "coming back opened a new connection")
+        screen.cancel()
+        await screen.value
+        try await Self.waitUntil { await transport.isClosed }
+    }
+
+    /// A link still opening when the app leaves finishes opening behind it, and isn't opened again on return: the
+    /// subscription that went with the hello is left, and closed once core answers it, and the link subscribes on
+    /// return on the connection it opened.
+    func testALinkOpeningWhenTheAppLeavesFinishesOpeningAndIsntOpenedAgain() async throws {
+        let opener = FakeOpener()
+        let transport = await opener.bridge()
+        let links = Self.links(opener)
+        let screen = Task { await links.hold(server) }
+        _ = try await transport.written(0)
+
+        links.setActive(false)
+        await transport.serve(try CoreTest.hello() + HerdrCoreLinkTests.subscribed(terminals: ["t1"]))
+        try await Self.waitUntil { Self.generation(links.link(server)) == 1 }
+        try await CoreTest.waitForWritten(transport) { $0.contains(.close(3)) }
+        XCTAssertNil(links.link(server)?.listed)
+
+        links.setActive(true)
+        try await Self.waitUntil { (try? await Self.subscribeIDs(transport))?.count == 2 }
+        let subscriptions = try await Self.subscribeIDs(transport)
+        await Self.serveSubscription(transport, subscriptions[1], channel: 5, terminals: ["t1"])
+        try await Self.waitUntil { links.link(server)?.listed != nil }
+        let opened = await opener.opened
+        XCTAssertEqual(opened, 1)
+        screen.cancel()
+        await screen.value
+    }
+
+    /// A connection that ended while the app was away, as one the SSH pool's check closes on return, fails the
+    /// subscription the link makes again; the link comes back from that as from any drop, at once after a connection
+    /// that stayed up.
+    func testAConnectionThatEndedWhileAwayFailsOnReturnAndComesBack() async throws {
         let opener = FakeOpener()
         let first = await opener.bridge()
         let second = await opener.bridge()
-        let links = Self.links(opener)
-        let screen = Task { await links.hold(server) }
-        await first.serve(try CoreTest.hello() + HerdrCoreLinkTests.subscribed(terminals: []))
-        try await opener.waitForOpenings(1)
+        let clock = ManualClock()
+        let links = Self.links(opener, clock: clock)
+        let screen = try await connectedScreen(links, on: first)
+        clock.advance(by: HerdrCoreLinks.RetryTiming().stable)
+
         links.setActive(false)
-        try await Self.waitUntil { await first.isClosed }
-        let refresh = Task { await links.list(server) }
-        await refresh.value
+        await first.finishServing()
+        try await Task.sleep(for: .milliseconds(50))
         var opened = await opener.opened
-        XCTAssertEqual(opened, 1, "nothing opens behind")
+        XCTAssertEqual(opened, 1, "opened again behind the app")
+
         links.setActive(true)
         try await opener.waitForOpenings(2)
-        screen.cancel()
-        await screen.value
-        try await Self.waitUntil { await second.isClosed }
+        await second.serve(try CoreTest.hello() + HerdrCoreLinkTests.subscribed(terminals: []))
+        try await Self.waitUntil { Self.generation(links.link(server)) == 2 }
         opened = await opener.opened
         XCTAssertEqual(opened, 2)
+        screen.cancel()
+        await screen.value
+    }
+
+    /// A link whose opening fails behind the app isn't tried again there; back in front it opens again, as a link
+    /// that failed before the app left does.
+    func testALinkThatFailsWhileAwayOpensAgainOnReturn() async throws {
+        let opener = FakeOpener()
+        await opener.fail(RemuxSSHConnectError.unreachable(underlying: POSIXError(.EHOSTUNREACH)))
+        let second = await opener.bridge()
+        await opener.hold()
+        let clock = ManualClock()
+        let links = Self.links(opener, clock: clock)
+        let screen = Task { await links.hold(server) }
+        try await opener.waitForOpenings(1)
+
+        links.setActive(false)
+        await opener.release()
+        try await Self.waitUntil { Self.isFailed(links.link(server)) }
+        clock.advance(by: .seconds(600))
+        try await Task.sleep(for: .milliseconds(50))
+        var opened = await opener.opened
+        XCTAssertEqual(opened, 1, "tried again behind the app")
+
+        links.setActive(true)
+        try await opener.waitForOpenings(2)
+        await second.serve(try CoreTest.hello() + HerdrCoreLinkTests.subscribed(terminals: []))
+        try await Self.waitUntil { Self.generation(links.link(server)) == 2 }
+        opened = await opener.opened
+        XCTAssertEqual(opened, 2)
+        screen.cancel()
+        await screen.value
+    }
+
+    /// Back and away again before the link went on: it subscribes to nothing behind the app, and subscribes once the
+    /// app is back.
+    func testAwayAgainBeforeTheLinkWentOnSubscribesToNothing() async throws {
+        let opener = FakeOpener()
+        let transport = await opener.bridge()
+        let links = Self.links(opener)
+        let screen = Task { await links.hold(server) }
+        await transport.serve(try CoreTest.hello() + HerdrCoreLinkTests.subscribed(terminals: ["t1"]))
+        try await HerdrCoreLinkTests.serveDocument(transport, version: 1)
+        try await Self.waitUntil { links.link(server)?.listed != nil }
+        links.setActive(false)
+        try await CoreTest.waitForWritten(transport) { $0.contains(.close(3)) }
+        // The link waits to resume.
+        try await Task.sleep(for: .milliseconds(50))
+
+        links.setActive(true)
+        links.setActive(false)
+        try await Task.sleep(for: .milliseconds(100))
+        let subscriptions = try await Self.subscribeIDs(transport)
+        XCTAssertEqual(subscriptions.count, 1, "subscribed behind the app")
+
+        links.setActive(true)
+        try await Self.waitUntil { (try? await Self.subscribeIDs(transport))?.count == 2 }
+        screen.cancel()
+        await screen.value
+    }
+
+    /// A link put in use while the app is away isn't opened behind it; back in front it opens.
+    func testALinkUsedWhileAwayOpensOnReturn() async throws {
+        let opener = FakeOpener()
+        let transport = await opener.bridge()
+        let links = Self.links(opener)
+        links.setActive(false)
+        let screen = Task { await links.hold(server) }
+        try await Task.sleep(for: .milliseconds(50))
+        let opened = await opener.opened
+        XCTAssertEqual(opened, 0, "opened behind the app")
+
+        links.setActive(true)
+        try await opener.waitForOpenings(1)
+        await transport.serve(try CoreTest.hello() + HerdrCoreLinkTests.subscribed(terminals: ["t1"]))
+        try await HerdrCoreLinkTests.serveDocument(transport, version: 1)
+        try await Self.waitUntil { links.link(server)?.listed != nil }
+        screen.cancel()
+        await screen.value
+    }
+
+    /// Quick flips between behind and in front leave one subscription on core: each one the link leaves is closed,
+    /// one core answers after the link left it included, whichever way the flips meet the link's own steps.
+    func testQuickFlipsLeaveOneSubscription() async throws {
+        let opener = FakeOpener()
+        let transport = await opener.bridge()
+        let links = Self.links(opener)
+        let screen = Task { await links.hold(server) }
+        await transport.serve(try CoreTest.hello() + HerdrCoreLinkTests.subscribed(terminals: ["t1"]))
+        try await Self.waitUntil { links.link(server)?.live != nil }
+
+        links.setActive(false)
+        links.setActive(true)
+        try await Self.waitUntil { (try? await Self.subscribeIDs(transport))?.count == 2 }
+        // Before core answers the subscription made on return.
+        links.setActive(false)
+        links.setActive(true)
+        try await Task.sleep(for: .milliseconds(100))
+        // Core answers each subscription, each on a channel of its own.
+        var answered: [UInt64: UInt32] = [1: 3]
+        for _ in 0..<2 {
+            for id in try await Self.subscribeIDs(transport) where answered[id] == nil {
+                let channel = UInt32(3 + 2 * answered.count)
+                answered[id] = channel
+                await Self.serveSubscription(transport, id, channel: channel, terminals: ["t1"])
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        try await Self.waitUntil { links.link(server)?.listed != nil }
+        let open = Set(answered.values).subtracting(try await Self.closedChannels(transport))
+        XCTAssertEqual(open.count, 1, "subscriptions open on core: \(open), of \(answered)")
+        screen.cancel()
+        await screen.value
     }
 
     /// While a server's settings are being saved its link is closed even with its page on screen: opening then
@@ -656,7 +839,8 @@ final class HerdrCoreLinksTests: XCTestCase {
         await screen.value
     }
 
-    /// Behind, a waiting retry is dropped and the link closes; back in front it opens at once.
+    /// Behind, a waiting retry is dropped and the link stays failed, coming back with the app; back in front it opens
+    /// at once.
     func testLeavingTheFrontDropsAWaitingRetry() async throws {
         let opener = FakeOpener()
         let first = await opener.bridge()
@@ -668,7 +852,7 @@ final class HerdrCoreLinksTests: XCTestCase {
         try await Self.waitUntil { Self.isFailed(links.link(server)) && links.isReconnecting(server) }
 
         links.setActive(false)
-        XCTAssertTrue(links.isReconnecting(server), "a link closed behind the app comes back with it")
+        XCTAssertTrue(links.isReconnecting(server), "a link failed behind the app comes back with it")
         clock.advance(by: .seconds(600))
         try await Task.sleep(for: .milliseconds(50))
         var opened = await opener.opened
@@ -813,6 +997,30 @@ final class HerdrCoreLinksTests: XCTestCase {
 
     private static func subscriptions(_ transport: FakeBridgeTransport) async throws -> Int {
         try await CoreTest.writtenFrames(transport).filter { method($0) == "events.subscribe" }.count
+    }
+
+    /// The ids of the subscriptions written, in order.
+    private static func subscribeIDs(_ transport: FakeBridgeTransport) async throws -> [UInt64] {
+        try await CoreTest.writtenFrames(transport).compactMap { frame in
+            guard frame.channel == 0, frame.kind == .data,
+                  let call = try? JSONDecoder().decode(HerdrCoreLinkTests.Call.self, from: Data(frame.payload)),
+                  call.method == "events.subscribe"
+            else { return nil }
+            return call.id
+        }
+    }
+
+    /// Answers the subscription `id` with `terminals` on `channel`, and the read of the layout asked with it, the call
+    /// after it.
+    private static func serveSubscription(_ transport: FakeBridgeTransport, _ id: UInt64, channel: UInt32, terminals: [String]) async {
+        let records = terminals.map { HerdrCoreTerminalsTests.record($0) }.joined(separator: ",")
+        await transport.serve(CoreTest.reply(id, #"{"channel":\#(channel),"seq":9,"terminals":[\#(records)]}"#)
+            + CoreTest.reply(id + 1, #"{"value":\#(HerdrCoreLinkTests.layout),"version":4}"#))
+    }
+
+    /// The channels Remux closed.
+    private static func closedChannels(_ transport: FakeBridgeTransport) async throws -> Set<UInt32> {
+        Set(try await CoreTest.writtenFrames(transport).filter { $0.kind == .close }.map(\.channel))
     }
 
     private static func method(_ frame: HerdrCoreFrame) -> String? {

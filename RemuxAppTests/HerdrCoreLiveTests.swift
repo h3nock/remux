@@ -451,6 +451,45 @@ final class HerdrCoreLiveTests: XCTestCase {
         XCTAssertEqual(frames.filter { $0.kind == .close }, [.close(3)])
     }
 
+    /// Ending a subscription closes its events channel and finishes its states without an error, while the connection
+    /// goes on; an edit asked after it is ended.
+    func testEndingASubscriptionClosesItsChannelAndFinishesItsStates() async throws {
+        let (transport, watcher, live) = try await following(version: 7, Self.tabbed)
+        live.end()
+        let frames = try await CoreTest.waitForWritten(transport) { $0.contains(.close(3)) }
+        XCTAssertEqual(frames.filter { $0.kind == .close }, [.close(3)])
+        let end = try await watcher.end()
+        XCTAssertNil(end)
+        let closed = await transport.isClosed
+        XCTAssertFalse(closed, "the connection ended with the subscription")
+        let after = await live.write(.renameTab(id: "t", name: "x"), in: try Self.layout(7, Self.tabbed))
+        XCTAssertEqual(after, .ended)
+    }
+
+    /// A subscription ended before core answers it is closed once the answer comes, and the next one on the same
+    /// connection follows core from its own snapshot.
+    func testASubscriptionEndedBeforeItsAnswerIsClosedWhenTheAnswerComes() async throws {
+        let (transport, connection) = try await opened()
+        let first = try await HerdrCoreLive.follow(connection)
+        let watcher = Watcher(first.states)
+        try await Self.waitForCalls(transport, Self.reads(1))
+        first.end()
+        let end = try await watcher.end()
+        XCTAssertNil(end)
+        await transport.serve(Self.subscribed(seq: 5, terminals: ["t1"]))
+        try await CoreTest.waitForWritten(transport) { $0.contains(.close(3)) }
+
+        let second = Watcher(try await HerdrCoreLive.follow(connection).states)
+        try await Self.waitForCalls(transport, Self.reads(1) + Self.reads(1))
+        let records = HerdrCoreTerminalsTests.record("t2")
+        await transport.serve(CoreTest.reply(3, #"{"channel":5,"seq":9,"terminals":[\#(records)]}"#)
+            + CoreTest.reply(4, Self.result(version: 3, Self.first)))
+        let state = try await second.state { $0.document != nil }
+        XCTAssertEqual(state.terminals.live.map(\.address), ["t2"])
+        let closes = try await CoreTest.writtenFrames(transport).filter { $0.kind == .close }
+        XCTAssertEqual(closes, [.close(3)])
+    }
+
     // MARK: - Helpers
 
     /// Closed when the test ends, so nothing it started, the manual clock's polling sleep included, outlives it.

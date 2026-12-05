@@ -452,7 +452,7 @@ enum CoreTest {
     @discardableResult
     static func waitForWritten(
         _ transport: FakeBridgeTransport,
-        until done: ([HerdrCoreFrame]) -> Bool
+        until done: @Sendable ([HerdrCoreFrame]) -> Bool
     ) async throws -> [HerdrCoreFrame] {
         for _ in 0..<200 {
             let frames = try await writtenFrames(transport)

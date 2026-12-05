@@ -60,8 +60,9 @@ final class HerdrCorePaneSurface: TerminalPaneInputSink {
 /// else the first, or the session's own terminal when it is one in no space; then the one picked from the Tabs sheet,
 /// the pane map or a swipe; and when the shown one goes, its neighbour. Going to another terminal leaves the one before
 /// at once, closing its stream as the desktop closes a pane that goes, and its picture stays until the next terminal
-/// has drawn. Only the session on screen has a terminal attached: going Home or to another session leaves it the same
-/// way, and coming back attaches again.
+/// has drawn. Only the session on screen, with the app not in the background, has a terminal attached: going Home or
+/// to another session leaves it the same way, and so does the app going away, while its link is paused
+/// (`HerdrCoreLinks`); coming back attaches again on the connection kept, at once, while the link subscribes again.
 ///
 /// A program that exits or is killed on screen moves the screen to its neighbour, as the desktop removes its pane; a
 /// session with no terminal left says why. A stream that ended otherwise waits for core's listing, as the desktop's
@@ -81,8 +82,10 @@ final class HerdrCoreScreenModel {
     private final class Attempt {
         let generation: UInt64
         let address: String
-        /// The program core listed in the terminal as the attach began; a kept terminal's next one is another.
-        let pid: UInt32?
+        /// The program core listed in the terminal as the attach began; a kept terminal's next one is another. Nil once
+        /// core refused the attach as unavailable before the link listed again on return: unknown, so whatever program
+        /// the link lists then is attached.
+        var pid: UInt32?
         /// Made for a kept terminal's next program, after an attach that waited for it.
         let resumes: Bool
         let pane: HerdrCorePane
@@ -114,8 +117,9 @@ final class HerdrCoreScreenModel {
         case sheet, map, swipe
     }
 
-    /// A switch that takes longer than this says where it goes, as a Herdr TUI session's does.
-    static let switchingCueDelay = Duration.milliseconds(500)
+    /// A switch that takes longer than this says where it goes, as a Herdr TUI session's does, and the terminal on
+    /// screen attached again on its connection says it is reconnecting.
+    static let cueDelay = Duration.milliseconds(500)
 
     private let session: HerdrCoreSessionID
     private let links: HerdrCoreLinks
@@ -130,8 +134,10 @@ final class HerdrCoreScreenModel {
     private var ended: Set<String> = []
     /// Why the last attach ended with its terminal, for the session's screen once none is left.
     private var lastEnd: TerminalDisconnectReason?
-    private var switchingCueTimer: Task<Void, Never>?
-    private var isSwitchingCueDue = false
+    /// Runs while the screen waits for an attach to draw, a switch's or the terminal on screen's again.
+    private var cueTimer: Task<Void, Never>?
+    /// That wait has taken longer than `cueDelay`.
+    private var isCueDue = false
     private var runtime: GhosttyKitRuntime?
     private var settings: TerminalSettings
     /// The theme's colours, which core answers the program's colour queries with.
@@ -221,13 +227,24 @@ final class HerdrCoreScreenModel {
 
     /// The session lost the connection its picture came from and is coming back: the link is coming back by itself
     /// (`HerdrCoreLinks.isReconnecting`), or it is back and the terminal on screen attaches on the new connection, once
-    /// that lists, until it has drawn. The last picture stays meanwhile, without input.
+    /// that lists, until it has drawn. The terminal on screen attached again on the connection it was drawn from, as on
+    /// return, says so too once core has taken `cueDelay` to answer, as one that died while the app was away never
+    /// does. The last picture stays meanwhile, without input.
     var isReconnecting: Bool {
         guard failure == nil else { return false }
         guard case .connected(let connected)? = link?.state else { return links.isReconnecting(target.server.id) }
-        guard isSelected, let surface, surface.generation != connected.generation else { return false }
+        guard isSelected, let surface else { return false }
+        guard surface.generation != connected.generation else { return isReattaching && isCueDue }
         guard let attempt, attempt.generation == connected.generation else { return true }
         return attempt.ending == nil
+    }
+
+    /// The terminal on screen is attached again on the connection it was drawn from, when the app comes back to the
+    /// front or the session back on screen, and core hasn't answered yet.
+    private var isReattaching: Bool {
+        guard let surface, let attempt, attempt.address == surface.address, attempt.generation == surface.generation
+        else { return false }
+        return attempt.ending == nil && attempt.terminal == nil
     }
 
     // MARK: - The link
@@ -266,24 +283,29 @@ final class HerdrCoreScreenModel {
         }
     }
 
-    /// Attaches the terminal the screen wants, after leaving any other: on a new connection, when another is picked,
-    /// when the session comes on screen, or when a kept terminal it waits on has its new program. A session with no
-    /// terminal left has ended.
+    /// Attaches the terminal the screen wants, after leaving any other: on a new connection once it lists, when another
+    /// is picked, when the session comes on screen, the app back in front included, or when a kept terminal it waits on
+    /// has its new program. A session with no terminal left has ended.
     private func reconcileAttach(on connected: HerdrCoreLink.Connected) {
-        guard failure == nil, runtime != nil, let listed = link?.listed else { return }
+        // Back from the background, at once from what the connection listed before, while the link subscribes again.
+        guard failure == nil, runtime != nil, let listed = link?.lastListed else { return }
         guard let wanted = view.shown else {
+            // Only the current subscription's listing says a session has none: one opened during a return has none
+            // shown until the link lists again.
+            guard link?.listed != nil else { return }
             failure = lastEnd ?? TerminalDisconnectReason(kind: .sessionEnded, message: "Herdr core lists no terminal of this session")
             if let attempt { leave(attempt) }
             return
         }
-        guard isSelected else { return }
+        guard isAttachable else { return }
         if let attempt, attempt.address != wanted { leave(attempt) }
         // The screen's size comes with its first layout, which attaches then.
         guard let measurement else { return }
         var restarted = false
         if let attempt {
-            // As the desktop reattaches a pane whose terminal has a program again (app `window.rs` `tend_terminals`).
-            let record = listed.live.terminals[wanted]
+            // As the desktop reattaches a pane whose terminal has a program again (app `window.rs` `tend_terminals`),
+            // which only the current subscription can say.
+            let record = link?.listed?.live.terminals[wanted]
             restarted = attempt.ending != nil && record?.isLive == true && record?.pid != nil && record?.pid != attempt.pid
             guard attempt.generation != connected.generation || restarted else { return }
         }
@@ -371,6 +393,10 @@ final class HerdrCoreScreenModel {
                 // Gone between being listed and being attached, as the desktop's pane goes (`terminal.rs` `attached`).
                 lastEnd = Self.reason(attachRefused: refusal)
                 ended.insert(attempt.address)
+            case .refused(let refusal) where refusal.kind == "unavailable" && link?.listed == nil:
+                // Attached on return from the listing before: the link's listing says whether the terminal waits for
+                // its next program, and attaches it again if it lists one.
+                attempt.pid = nil
             case .refused(let refusal) where refusal.kind == "unavailable" && isBetweenPrograms(attempt.address):
                 // A kept terminal waiting for its next program: core lists it when it has one.
                 break
@@ -398,12 +424,13 @@ final class HerdrCoreScreenModel {
         return isBetweenPrograms(wanted) || resuming ? wanted : nil
     }
 
-    /// Attaches what the screen wants, and tells the screen. Only the session on screen has a terminal attached: one
-    /// off screen leaves its attach, as a tab switch leaves the tab before, and keeps its last picture.
+    /// Attaches what the screen wants, and tells the screen. Only the session on screen has a terminal attached, while
+    /// the app isn't in the background: otherwise it leaves its attach, as a tab switch leaves the tab before, and keeps
+    /// its last picture.
     private func reconcile() {
-        if !isSelected, let attempt { leave(attempt) }
+        if !isAttachable, let attempt { leave(attempt) }
         if case .connected(let connected)? = link?.state { reconcileAttach(on: connected) }
-        reconcileSwitchingCue()
+        reconcileCue()
         reconcileActivity()
         didChange()
     }
@@ -435,31 +462,32 @@ final class HerdrCoreScreenModel {
         return drawn != wanted
     }
 
-    /// The tab a switch goes to, said once it has taken longer than `switchingCueDelay`, so a quick one, whose pick
+    /// The tab a switch goes to, said once it has taken longer than `cueDelay`, so a quick one, whose pick
     /// is its own feedback, shows nothing in between. A move to another terminal of the tab on screen says nothing, as
     /// a Herdr TUI session's move between panes doesn't.
     var switchingCue: String? {
-        guard isSwitchingCueDue, let wanted = view.shown, let index = view.index(of: wanted),
+        guard isCueDue, let wanted = view.shown, let index = view.index(of: wanted),
               surface.flatMap({ view.index(of: $0.address) }) != index
         else { return nil }
         return view.tabs[index].name
     }
 
-    /// Times the switching cue from the moment a switch starts until it ends; a switch to another terminal on the way
-    /// keeps the time of the first.
-    private func reconcileSwitchingCue() {
-        guard isSwitching else {
-            switchingCueTimer?.cancel()
-            switchingCueTimer = nil
-            isSwitchingCueDue = false
+    /// Times the cue from the moment the screen starts waiting for an attach to draw, a switch's or the terminal on
+    /// screen's again, until the wait ends: the switching cue says where a switch goes, and `isReconnecting` says the
+    /// terminal on screen is coming back. A switch to another terminal on the way keeps the time of the first.
+    private func reconcileCue() {
+        guard isSwitching || isReattaching else {
+            cueTimer?.cancel()
+            cueTimer = nil
+            isCueDue = false
             return
         }
-        guard switchingCueTimer == nil, !isSwitchingCueDue else { return }
-        switchingCueTimer = Task { [weak self] in
-            try? await Task.sleep(for: Self.switchingCueDelay)
+        guard cueTimer == nil, !isCueDue else { return }
+        cueTimer = Task { [weak self] in
+            try? await Task.sleep(for: Self.cueDelay)
             guard !Task.isCancelled, let self, !self.stopped else { return }
-            self.switchingCueTimer = nil
-            self.isSwitchingCueDue = true
+            self.cueTimer = nil
+            self.isCueDue = true
             self.didChange()
         }
     }
@@ -553,14 +581,18 @@ final class HerdrCoreScreenModel {
         reconcile()
     }
 
-    /// The links close in the background and open again on return (`HerdrCoreLinks.setActive`), and the session
-    /// attaches again on the new connection.
+    /// In the background the session leaves its attach while its link is paused (`HerdrCoreLinks.setActive`), and on
+    /// return attaches again the ordinary way, taking the size, while the link subscribes again on the same connection.
     func handleAppLifecyclePhase(_ phase: GhosttyAppLifecyclePhase) {
         guard !stopped else { return }
         appPhase = phase
-        reconcileActivity()
         updatePane()
-        didChange()
+        reconcile()
+    }
+
+    /// The session is shown and the app isn't in the background, so the terminal on screen may be attached.
+    private var isAttachable: Bool {
+        isSelected && appPhase != .background
     }
 
     /// Live settings: the renderer takes the new appearance in place, and core hears the new colours.
@@ -654,7 +686,7 @@ final class HerdrCoreScreenModel {
     func stop(_ reason: TerminalRuntimeStopReason = .sessionEnded) async {
         guard !stopped else { return }
         stopped = true
-        switchingCueTimer?.cancel()
+        cueTimer?.cancel()
         let attempt = attempt
         self.attempt = nil
         for surface in [surface, incoming].compactMap({ $0 }) + retired {

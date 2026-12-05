@@ -9,6 +9,10 @@ import Observation
 /// `retry()`, which its owner decides on (`HerdrCoreLinks`). Whatever an attempt brings is taken only while it is the
 /// current one, so a late result from an older attempt changes nothing. Its owner closes it: an open link keeps itself
 /// while its connection lasts.
+///
+/// While the app is away its owner pauses it: the connection stays, or goes on opening, and core sends nothing on it,
+/// since it sends a connection only what it subscribed to and the terminals attached on it (core `server.rs`
+/// `heartbeat`, `write_frames`). Resumed, it subscribes again on that connection.
 @MainActor
 @Observable
 final class HerdrCoreLink {
@@ -33,8 +37,8 @@ final class HerdrCoreLink {
     nonisolated static let defaultProgram = "herdr-core"
 
     private(set) var state = State.idle
-    /// The terminals and the layout, from the newest connection's snapshot on. They stay after that connection ends,
-    /// until the next one's snapshot, unless its hello names another core.
+    /// The terminals and the layout, from the newest snapshot on. They stay after that connection ends, and while the
+    /// link is paused, until the next snapshot, unless a new connection's hello names another core.
     private(set) var live: HerdrCoreLive.State?
     /// The agents in `live`'s terminals, as Herdr's desktop knows them; they go with `live` when a hello names another
     /// core.
@@ -52,11 +56,20 @@ final class HerdrCoreLink {
     @ObservationIgnored private var task: Task<Void, Never>?
     /// The core `live` came from.
     @ObservationIgnored private var liveCoreID: String?
-    /// The connection `live` came from.
+    /// The subscription `live` came from, and its connection's generation.
+    @ObservationIgnored private var liveSubscription: UInt64?
     @ObservationIgnored private var liveGeneration: UInt64?
-    /// Where the current connection's layout edits and what a person looks at go, from its subscription on, and that
-    /// connection's generation.
-    @ObservationIgnored private var following: (generation: UInt64, live: HerdrCoreLive.Following)?
+    /// The current connection's subscription while the link follows core on it: where layout edits and what a person
+    /// looks at go, that connection's generation, and the subscription's number. Nil while paused.
+    @ObservationIgnored private var following: (generation: UInt64, number: UInt64, live: HerdrCoreLive.Following)?
+    /// The number the last subscription took.
+    @ObservationIgnored private var subscriptions: UInt64 = 0
+    /// The current attempt's connection, from the moment it is made, and the attempt's number.
+    @ObservationIgnored private var connection: (generation: UInt64, connection: HerdrCoreConnection)?
+    /// The app is away: nothing is followed, and the connection's waits are stopped.
+    @ObservationIgnored private var isPaused = false
+    /// The current attempt, paused, waiting to follow core again.
+    @ObservationIgnored private var waitingToResume: CheckedContinuation<Void, Never>?
     /// The terminals a person is looking at, as `see(_:)` last said.
     @ObservationIgnored private var looking: Set<String> = []
 
@@ -70,9 +83,22 @@ final class HerdrCoreLink {
         RemoteProgramCommand.command(program: program, body: [#"exec "$resolved" connect"#])
     }
 
-    /// The current connection's core and its terminals and layout, once that connection's first read of the layout
-    /// has an answer, whatever it is; nil before, and while no connection is current.
+    /// The current connection's core and its terminals and layout, once its subscription's first read of the layout
+    /// has an answer, whatever it is; nil before, while the link is paused until the subscription it then makes has
+    /// one, and while no connection is current.
     var listed: (core: String, live: HerdrCoreLive.State)? {
+        guard case .connected(let connected) = state, let following, following.generation == connected.generation,
+              liveSubscription == following.number, let live,
+              live.document != nil || live.documentFailure != nil else { return nil }
+        return (connected.hello.core.id, live)
+    }
+
+    /// What the current connection listed last: `listed`, and while the link is paused and until the subscription it
+    /// makes on return has an answer, the listing before, from which the screen was drawn. A terminal can be attached
+    /// from it at once on return, as the desktop reattaches its panes while it subscribes again (app `window.rs`
+    /// `reconnected`); core takes the subscription's snapshot and an attach's size each whole, so the subscription
+    /// misses none of the attach's changes, whichever core takes first.
+    var lastListed: (core: String, live: HerdrCoreLive.State)? {
         guard case .connected(let connected) = state, liveGeneration == connected.generation, let live,
               live.document != nil || live.documentFailure != nil else { return nil }
         return (connected.hello.core.id, live)
@@ -132,8 +158,31 @@ final class HerdrCoreLink {
     /// Ends the attempt or the connection, and the link is idle.
     func close() {
         task?.cancel()
+        waitingToResume?.resume()
+        waitingToResume = nil
         state = .idle
         onChange?()
+    }
+
+    /// The app went away: the connection stays, or goes on opening, and core sends nothing on it. The subscription
+    /// ends, so the terminals and layout stay as they were, and nothing is listed until the link resumes; no wait on
+    /// the connection runs out meanwhile. A terminal attached on it is for whoever attached it to leave.
+    func pause() {
+        guard !isPaused else { return }
+        isPaused = true
+        connection?.connection.setAppActive(false)
+        following?.live.end()
+        following = nil
+    }
+
+    /// The app is back: on the connection kept, the subscription and a read of the layout go now, and every wait on
+    /// it starts over.
+    func resume() {
+        guard isPaused else { return }
+        isPaused = false
+        connection?.connection.setAppActive(true)
+        waitingToResume?.resume()
+        waitingToResume = nil
     }
 
     private func begin() {
@@ -160,36 +209,82 @@ final class HerdrCoreLink {
         }
         guard isCurrent(attempt) else { return await transport.close(.finished) }
         let connection = HerdrCoreConnection(transport: transport)
+        self.connection = (attempt, connection)
+        // Paused while the bridge opened: the hello is answered whenever the app is back, however long it was away.
+        if isPaused { connection.setAppActive(false) }
         var failure: any Error = HerdrCoreConnectionError.closed
         do {
             // The subscription and a read of the layout go in the hello's write, so what a person looks at, given
             // here and followed from here on, is in place before the snapshot can come.
-            let followed = try await HerdrCoreLive.follow(connection)
-            followed.look(at: looking)
-            if isCurrent(attempt) { following = (attempt, followed) }
+            var followed: (number: UInt64, live: HerdrCoreLive.Following)?
+            if !isPaused { followed = try await follow(connection, attempt) }
             let hello = try await connection.open()
             if isCurrent(attempt) {
                 connected(Connected(connection: connection, hello: hello, generation: attempt))
             }
-            for try await state in followed.states where isCurrent(attempt) {
-                live = state
-                liveCoreID = hello.core.id
-                liveGeneration = attempt
-                var agents = agents
-                let alerts = agents.take(state, core: hello.core, connection: attempt)
-                // Set only when it changes, so what follows the agents isn't told of every title.
-                if agents != self.agents { self.agents = agents }
-                onChange?()
-                if !alerts.isEmpty { onAlert?(alerts) }
+            while isCurrent(attempt) {
+                if let followed { try await take(followed, from: hello, attempt) }
+                // Paused: core sends nothing on the connection until the link resumes and subscribes again. A
+                // connection that ended meanwhile fails that subscription.
+                await resumed()
+                followed = nil
+                // Away again before this went on: it waits again, subscribing to nothing.
+                if isCurrent(attempt), !isPaused { followed = try await follow(connection, attempt) }
             }
         } catch {
             failure = error
         }
         if following?.generation == attempt { following = nil }
+        if self.connection?.generation == attempt { self.connection = nil }
         // A connection that ended has closed its bridge already; one whose subscription failed closes it here, before
         // anyone hears of the failure.
         await connection.close()
         fail(attempt, failure)
+    }
+
+    /// Subscribes on `connection` and asks for the layout, and follows core there from now on, unless the link paused
+    /// or left the attempt meanwhile, which ends the subscription at once.
+    private func follow(
+        _ connection: HerdrCoreConnection,
+        _ attempt: UInt64
+    ) async throws -> (number: UInt64, live: HerdrCoreLive.Following) {
+        subscriptions += 1
+        let number = subscriptions
+        let followed = try await HerdrCoreLive.follow(connection)
+        followed.look(at: looking)
+        if isCurrent(attempt), !isPaused {
+            following = (attempt, number, followed)
+        } else {
+            followed.end()
+        }
+        return (number, followed)
+    }
+
+    /// Takes the subscription's states while the link follows it: throws what ended the connection, and returns once
+    /// the subscription ended, or the attempt was left.
+    private func take(
+        _ followed: (number: UInt64, live: HerdrCoreLive.Following),
+        from hello: HerdrCoreHello,
+        _ attempt: UInt64
+    ) async throws {
+        for try await state in followed.live.states where isCurrent(attempt) && following?.number == followed.number {
+            live = state
+            liveCoreID = hello.core.id
+            liveSubscription = followed.number
+            liveGeneration = attempt
+            var agents = agents
+            let alerts = agents.take(state, core: hello.core, subscription: followed.number)
+            // Set only when it changes, so what follows the agents isn't told of every title.
+            if agents != self.agents { self.agents = agents }
+            onChange?()
+            if !alerts.isEmpty { onAlert?(alerts) }
+        }
+    }
+
+    /// Returns once the link resumes, or the attempt is left.
+    private func resumed() async {
+        guard isPaused, !Task.isCancelled else { return }
+        await withCheckedContinuation { waitingToResume = $0 }
     }
 
     private func connected(_ connected: Connected) {

@@ -96,6 +96,33 @@ final class HerdrCoreLinkAgentsTests: XCTestCase {
         link.close()
     }
 
+    /// What happened while the app was away alerts for nothing on return: the snapshot of the subscription made again
+    /// says what is so, as a connection's first does. The states after it alert again.
+    func testWhatHappenedWhileTheAppWasAwayAlertsForNothing() async throws {
+        let (link, transport, heard) = try await connectedLink([
+            HerdrCoreAgentsTests.record("t1", word: "working", turn: 0, seen: "0", space: "s"),
+        ])
+        link.pause()
+        try await CoreTest.waitForWritten(transport) { $0.contains(.close(3)) }
+        link.resume()
+        var again: [Call] = []
+        for _ in 0..<200 where again.isEmpty {
+            again = try await Self.calls("events.subscribe", transport).dropFirst().map { $0 }
+            if again.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        let subscribe = try XCTUnwrap(again.first)
+        let finished = HerdrCoreAgentsTests.record("t1", word: "idle", turn: 1, seen: "0", space: "s")
+        await transport.serve(CoreTest.reply(subscribe.id, #"{"channel":5,"seq":9,"terminals":[\#(finished)]}"#))
+        try await Self.wait(link, "the snapshot") { $0.agents["t1"]?.turn == 1 }
+        XCTAssertEqual(link.agents["t1"]?.status, .done)
+        XCTAssertEqual(heard.alerts, [], "what happened away alerted")
+
+        await transport.serve(CoreTest.frame(5, Self.event(10, "status", #"{"status":{"app":"labagent","state":"blocked"}}"#)))
+        try await Self.wait(link, "the block") { $0.agents["t1"]?.status == .blocked }
+        XCTAssertEqual(heard.alerts, [[HerdrCoreAgentAlert(terminal: "t1", status: .blocked)]])
+        link.close()
+    }
+
     /// The agents go with the terminals when a hello names another core.
     func testAConnectionToAnotherCoreDropsTheAgents() async throws {
         let opener = FakeOpener()
@@ -170,9 +197,14 @@ final class HerdrCoreLinkAgentsTests: XCTestCase {
 
     /// Every `terminal.label` written, in order.
     private static func labelCalls(_ transport: FakeBridgeTransport) async throws -> [Call] {
+        try await calls("terminal.label", transport)
+    }
+
+    /// Every call of `method` written, in order.
+    private static func calls(_ method: String, _ transport: FakeBridgeTransport) async throws -> [Call] {
         try await CoreTest.writtenFrames(transport).filter { $0.channel == 0 && $0.kind == .data }.compactMap {
             let request = try HerdrCoreJSON(parsing: $0.payload)
-            guard case .string("terminal.label")? = request["method"], case .number(let id)? = request["id"],
+            guard case .string(method)? = request["method"], case .number(let id)? = request["id"],
                   let params = request["params"]
             else { return nil }
             return Call(id: UInt64(id) ?? 0, params: String(decoding: params.bytes, as: UTF8.self))
