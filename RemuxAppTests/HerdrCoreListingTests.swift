@@ -180,6 +180,30 @@ final class HerdrCoreListingTests: XCTestCase {
         }
     }
 
+    /// A sub-agent with neither a pane nor a space label, the desktop's hidden child, isn't listed, nor is a session
+    /// for it found; one its labels put in a space, and one the layout places, are in their spaces as any terminal is.
+    /// A terminal in no space that nothing started is listed as before.
+    func testASubAgentWithNoPlaceIsntListed() throws {
+        let layout = #"{"spaces":[{"id":"s1","name":"work","tabs":[{"id":"a","root":{"id":"p1","type":"block","content":{"terminal":"t2"}}}]}]}"#
+        let listing = try Self.listing([
+            Self.record("t1", labels: ["herdr.space": "s1", "herdr.tab": "a"]),
+            Self.record("t2", parent: "t1"),
+            Self.record("t3", parent: "t1", labels: ["herdr.space": "s1", "herdr.tab": "a"]),
+            Self.record("t4", name: "helper", parent: "t1"),
+            Self.record("t5", name: "helper", parent: "t1", labels: ["herdr.space": ""]),
+            Self.record("t6", name: "loose"),
+            Self.record("t7", name: "loose", parent: ""),
+        ], layout: layout)
+        XCTAssertEqual(listing.spaces.map { $0.tabs.map(\.terminals) }, [[["t2", "t1", "t3"]]])
+        XCTAssertEqual(listing.terminals.map(\.address), ["t6", "t7"])
+        XCTAssertEqual(listing.sessions.map(\.core), [
+            HerdrCoreSessionID(core: "c0re", place: .space("s1")),
+            HerdrCoreSessionID(core: "c0re", place: .terminal("t6")),
+            HerdrCoreSessionID(core: "c0re", place: .terminal("t7")),
+        ])
+        XCTAssertNil(listing.terminal(at: .terminal("t4"), lastShown: nil))
+    }
+
     // MARK: - Helpers
 
     private static func listing(_ records: [String], layout: String) throws -> Listing {
@@ -198,11 +222,13 @@ final class HerdrCoreListingTests: XCTestCase {
         name: String? = nil,
         cwd: String = "/",
         title: String = "",
+        parent: String? = nil,
         labels: [String: String] = [:],
         foreground: String? = nil
     ) -> String {
         var fields: [String: Any] = ["address": address, "state": state, "cwd": cwd, "title": title, "labels": labels]
         if let name { fields["name"] = name }
+        if let parent { fields["parent"] = parent }
         var json = String(decoding: try! JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]), as: UTF8.self)
         if let foreground {
             json.removeLast()

@@ -1,0 +1,323 @@
+import Foundation
+import XCTest
+@testable import Remux
+
+private typealias Record = HerdrCoreComputerAgentsTests
+
+/// A computer's core agents as the app follows them: listed, kept as the last known while the link comes back, and
+/// what a person looks at, across every screen of the computer.
+@MainActor
+final class HerdrCoreAgentStoreTests: XCTestCase {
+    private let mac = SavedServer.ID()
+    private let box = SavedServer.ID()
+    private let api = HerdrCoreSessionID(core: "c0re", place: .space("s1"))
+
+    static func listed(_ records: [String]) throws -> (listing: HerdrCoreListing, live: HerdrCoreLive.State, agents: HerdrCoreAgents) {
+        let state = try Record.state(records)
+        var agents = HerdrCoreAgents()
+        _ = agents.take(state, core: Record.core, subscription: 1)
+        return (HerdrCoreListing(core: Record.core.id, live: state), state, agents)
+    }
+
+    /// A computer's agents show once its link lists them, stay as the last known while it comes back, and go when no
+    /// screen holds the link. A space's dot is its most urgent agent, dimmed while the state is the last known.
+    func testAComputersAgentsShowFromItsFirstListingUntilItIsLetGo() throws {
+        let store = HerdrCoreAgentStore()
+        store.follow(mac, serverName: "mac", runtimeState: .connecting, listed: nil)
+        XCTAssertNil(store.computers[mac], "nothing listed yet")
+
+        store.follow(mac, serverName: "mac", runtimeState: .connected, listed: try Self.listed([
+            Record.record("t1", word: "blocked", space: "s1"),
+            Record.record("t2", word: "working", space: "s1"),
+        ]))
+        XCTAssertEqual(store.computers[mac]?.agents.agents.map(\.address), ["t1", "t2"])
+        XCTAssertEqual(store.dot(of: api, on: mac), HerdrCoreAgentStore.Dot(status: .blocked, isStale: false))
+
+        store.follow(mac, serverName: "mac", runtimeState: .reconnecting(.transportLoss), listed: nil)
+        XCTAssertEqual(store.computers[mac]?.agents.agents.map(\.address), ["t1", "t2"])
+        XCTAssertEqual(store.dot(of: api, on: mac), HerdrCoreAgentStore.Dot(status: .blocked, isStale: true))
+        XCTAssertNil(store.dot(of: HerdrCoreSessionID(core: "c0re", place: .terminal("t1")), on: mac))
+        XCTAssertNil(store.dot(of: api, on: box))
+
+        store.drop(mac)
+        XCTAssertNil(store.computers[mac])
+    }
+
+    /// What changed while this phone was away from a computer alerts once it lists again, against the agents it knew
+    /// then: away is a stretch its link didn't list, however the link went, or the app in the background, whatever the
+    /// link did meanwhile. A first listing, and a listing that follows one, alert for nothing here: the link alerts for
+    /// what changes while it lists.
+    func testWhatChangedWhileAwayAlertsOnceTheComputerListsAgain() throws {
+        let store = HerdrCoreAgentStore()
+        let working = try Self.listed([Record.record("t1", word: "working", turn: 1, seen: "1", space: "s1")])
+        let blocked = try Self.listed([Record.record("t1", word: "blocked", turn: 2, seen: "1", space: "s1")])
+        let done = try Self.listed([Record.record("t1", word: "idle", turn: 3, seen: "1", space: "s1")])
+        XCTAssertEqual(store.follow(mac, serverName: "mac", runtimeState: .connected, listed: working), [], "first listing")
+        XCTAssertEqual(store.follow(mac, serverName: "mac", runtimeState: .connected, listed: blocked), [], "the link's")
+
+        XCTAssertEqual(store.follow(mac, serverName: "mac", runtimeState: .reconnecting(.transportLoss), listed: nil), [])
+        XCTAssertEqual(store.follow(mac, serverName: "mac", runtimeState: .connecting, listed: nil), [])
+        XCTAssertEqual(store.follow(mac, serverName: "mac", runtimeState: .connected, listed: done), [
+            HerdrCoreAgentAlert(terminal: "t1", status: .done),
+        ])
+        XCTAssertEqual(store.follow(mac, serverName: "mac", runtimeState: .connected, listed: done), [], "once")
+
+        store.appWentToBackground()
+        let asking = try Self.listed([Record.record("t1", word: "blocked", turn: 4, seen: "1", space: "s1")])
+        XCTAssertEqual(store.follow(mac, serverName: "mac", runtimeState: .connected, listed: asking), [
+            HerdrCoreAgentAlert(terminal: "t1", status: .blocked),
+        ], "back from the background with no stretch unlisted")
+
+        store.follow(mac, serverName: "mac", runtimeState: .reconnecting(.transportLoss), listed: nil)
+        store.drop(mac)
+        XCTAssertEqual(store.follow(mac, serverName: "mac", runtimeState: .connected, listed: working), [], "let go")
+    }
+
+    /// What a person looks at on a computer is every screen's: a screen that looks away, or ends, takes only its own,
+    /// so the link that shares it as seen hears every screen's at once, whatever order they change in.
+    func testWhatIsLookedAtIsEveryScreensOnItsComputer() {
+        let store = HerdrCoreAgentStore()
+        let first = UUID(), second = UUID()
+        XCTAssertEqual(store.look(first, at: "t1", on: mac), ["t1"])
+        XCTAssertEqual(store.look(second, at: "t2", on: mac), ["t1", "t2"])
+        XCTAssertEqual(store.look(first, at: nil, on: mac), ["t2"])
+        store.look(UUID(), at: "t9", on: box)
+        XCTAssertEqual(store.looking(on: mac), ["t2"])
+        XCTAssertEqual(store.looking(on: box), ["t9"])
+    }
+
+    /// The Home button's dot: blocked while an agent nobody looks at needs the person, else done while one has
+    /// finished, by each agent's own state.
+    func testTheHomeButtonSaysWhatNobodyIsLookingAt() throws {
+        let store = HerdrCoreAgentStore()
+        store.follow(mac, serverName: "mac", runtimeState: .connected, listed: try Self.listed([
+            Record.record("t1", word: "blocked", space: "s1"),
+            Record.record("t2", word: "idle", turn: 1, seen: "0", space: "s1"),
+            Record.record("t3", word: "working", space: "s1"),
+            Record.record("t4", word: "blocked", parent: "t3"),
+        ]))
+        XCTAssertEqual(store.waitingStatus, .blocked)
+        let screen = UUID()
+        store.look(screen, at: "t1", on: mac)
+        XCTAssertEqual(store.waitingStatus, .done)
+        store.look(screen, at: "t2", on: mac)
+        XCTAssertEqual(store.waitingStatus, .blocked)
+        store.drop(mac)
+        XCTAssertNil(store.waitingStatus)
+    }
+}
+
+/// A computer's core agents in the Agents list beside the open Herdr sessions' agents, in Herdr's desktop's order:
+/// pinned first, then by state, the newest change first.
+@MainActor
+final class SessionAgentsCoreProjectionTests: XCTestCase {
+    private let mac = SavedServer.ID()
+
+    private func computer(
+        _ records: [String],
+        runtimeState: TerminalRuntimeState = .connected,
+        now: ContinuousClock.Instant
+    ) throws -> HerdrCoreAgentStore.Computer {
+        let listed = try HerdrCoreAgentStoreTests.listed(records)
+        return HerdrCoreAgentStore.Computer(
+            serverName: "mac",
+            runtimeState: runtimeState,
+            agents: HerdrCoreComputerAgents(listing: listed.listing, live: listed.live, agents: listed.agents, after: nil, now: now)
+        )
+    }
+
+    /// Pinned agents come first, in a group of their own in priority order, each row saying its state; the rest are
+    /// in the group of their own state, a working parent whose helper with no pane is blocked among the working;
+    /// within a group the newest change comes first, whichever kind of session the agent is in.
+    func testCoreAgentsArePinnedFirstThenByStateAmongTheSessionsAgents() throws {
+        let start = ContinuousClock.now
+        let devbox = ActiveSessionSwitcherItem(
+            id: UUID(), backend: .herdr, sessionName: "default", serverName: "devbox", runtimeState: .connected, isSelected: false
+        )
+        let tui = try HerdrSnapshotJSON.presentation([("w1:p1", .working)], seen: start)
+        let mac = try computer([
+            Record.record("t1", word: "idle", space: "s1", tab: "a", pinned: true, cwd: "/src/api"),
+            Record.record("t2", word: "blocked", space: "s1", tab: "a", cwd: "/src/api"),
+            Record.record("t3", word: "working", space: "s2", cwd: "/src/web"),
+            Record.record("t4", word: "blocked", parent: "t3"),
+            Record.record("t5", word: "idle", turn: 1, seen: "0", space: "s1", tab: "a", pinned: true, cwd: "/src/api"),
+            Record.record("t6", word: "working", space: "s2", cwd: "/src/web"),
+        ], now: start + .seconds(1))
+        let projection = SessionAgentsProjection(activeSessions: [devbox], agents: { _ in tui }, computers: [self.mac: mac])
+
+        XCTAssertEqual(projection.sections.map(\.group), [.pinned, .blocked, .working])
+        XCTAssertEqual(projection.sections.map(\.group.title), ["Pinned", "Blocked", "Working"])
+        XCTAssertEqual(projection.sections.map { $0.entries.map(\.agent.paneID) }, [["t5", "t1"], ["t2"], ["t3", "t6", "w1:p1"]])
+        XCTAssertEqual(projection.entries.map(\.agent.state.status), [.done, .idle, .blocked, .working, .working, .working])
+        XCTAssertEqual(projection.entries.map(\.isPinned), [true, true, false, false, false, false])
+        XCTAssertEqual(projection.entries.first?.session.id, .computer(self.mac))
+        XCTAssertEqual(projection.summaries.first, "1 blocked · 1 done · 3 working · 1 idle")
+        XCTAssertTrue(projection.namesSessions)
+        XCTAssertEqual(projection.entries[2].placeLines(namesSession: true).first, "mac · api")
+        XCTAssertEqual(projection.entries[3].placeLines(namesSession: true).first, "mac · web › 1")
+        XCTAssertEqual(projection.entries[3].heading, "Claude Code")
+    }
+
+    /// A working parent whose sub-agent in its own pane is blocked: one blocked agent, the sub-agent, and the parent
+    /// working, as its own pane says it.
+    func testOneBlockedSubAgentIsOneBlockedAgent() throws {
+        let mac = try computer([
+            Record.record("t1", word: "working", space: "s1"),
+            Record.record("t2", word: "blocked", parent: "t1", space: "s2"),
+        ], now: .now)
+        let projection = SessionAgentsProjection(activeSessions: [], agents: { _ in nil }, computers: [self.mac: mac])
+        XCTAssertEqual(projection.sections.map(\.group), [.blocked, .working])
+        XCTAssertEqual(projection.sections.map { $0.entries.map(\.agent.paneID) }, [["t2"], ["t1"]])
+        XCTAssertEqual(projection.summaries.first, "1 blocked · 1 working")
+    }
+
+    /// A helper with no pane of its own is nowhere in the list: blocked, it leaves its parent's row, pinned or not, in
+    /// the parent's own state, and the counts without a blocked agent.
+    func testAHelperWithNoPaneLeavesItsParentsRowAsItIs() throws {
+        for pinned in [false, true] {
+            let mac = try computer([
+                Record.record("t1", word: "working", space: "s1", pinned: pinned),
+                Record.record("t2", word: "blocked", parent: "t1"),
+            ], now: .now)
+            let projection = SessionAgentsProjection(activeSessions: [], agents: { _ in nil }, computers: [self.mac: mac])
+            XCTAssertEqual(projection.entries.map(\.agent.paneID), ["t1"])
+            XCTAssertEqual(projection.entries.map(\.agent.state.status), [.working])
+            XCTAssertEqual(projection.sections.map(\.group), [pinned ? .pinned : .working])
+            XCTAssertEqual(projection.summaries.first, "1 working")
+        }
+    }
+
+    /// A row of a computer's agents is the agent in its group: pinning it moves it to a new row in the pinned group.
+    func testPinningMakesANewRow() throws {
+        let start = ContinuousClock.now
+        let before = try computer([Record.record("t1", word: "idle", space: "s1")], now: start)
+        let after = try computer([Record.record("t1", word: "idle", space: "s1", pinned: true)], now: start)
+        let unpinned = try XCTUnwrap(SessionAgentsProjection(activeSessions: [], agents: { _ in nil }, computers: [mac: before]).entries.first)
+        let pinned = try XCTUnwrap(SessionAgentsProjection(activeSessions: [], agents: { _ in nil }, computers: [mac: after]).entries.first)
+        XCTAssertEqual(unpinned.group, .idle)
+        XCTAssertEqual(pinned.group, .pinned)
+        XCTAssertNotEqual(unpinned.id, pinned.id)
+    }
+
+    /// Pin and Unpin are offered on a core agent's row while its computer is connected to take the write: never on a
+    /// Herdr TUI session's agent's row, nor on the dimmed row of a computer that isn't connected.
+    func testOnlyAConnectedComputersAgentsOfferPin() throws {
+        let devbox = ActiveSessionSwitcherItem(
+            id: UUID(), backend: .herdr, sessionName: "default", serverName: "devbox", runtimeState: .connected, isSelected: false
+        )
+        let tui = try HerdrSnapshotJSON.presentation([("w1:p1", .working)], seen: .now)
+        let records = [Record.record("t1", word: "idle", space: "s1")]
+        let connected = SessionAgentsProjection(
+            activeSessions: [devbox], agents: { _ in tui }, computers: [mac: try computer(records, now: .now)]
+        )
+        XCTAssertEqual(connected.entries.map(\.agent.paneID), ["w1:p1", "t1"])
+        XCTAssertEqual(connected.entries.map(\.canPin), [false, true])
+
+        let away = SessionAgentsProjection(
+            activeSessions: [],
+            agents: { _ in nil },
+            computers: [mac: try computer(records, runtimeState: .reconnecting(.transportLoss), now: .now)]
+        )
+        XCTAssertEqual(away.entries.map(\.session.isStale), [true])
+        XCTAssertEqual(away.entries.map(\.canPin), [false])
+    }
+}
+
+/// A core agent's alert as a banner: worded as the desktop words it, shown after the notification delay only while
+/// the agent is still in that state and nobody is looking at it (app `window.rs` `alert`).
+final class HerdrCoreAlertBannerTests: XCTestCase {
+    private let mac = SavedServer.ID()
+    private let start = ContinuousClock.now
+    private var policy = HerdrNotificationPolicy()
+    private var state = HerdrNotificationSessionState(isShown: false, agentStatuses: [:])
+
+    private var origin: HerdrNotificationPolicy.Origin {
+        HerdrNotificationPolicy.Origin(
+            source: .computer(mac),
+            sessionName: nil,
+            serverName: "mac",
+            bootID: nil,
+            place: HerdrNotificationPlace(workspace: "api", tab: "2")
+        )
+    }
+
+    private func alert(_ kind: HerdrSemanticNotification.Kind, _ title: String, at seconds: Double = 0) {
+        let state = state
+        policy.receive(
+            HerdrSemanticNotification(agentAlert: kind, title: title, terminal: "t1"),
+            from: origin,
+            at: start + .milliseconds(Int(seconds * 1000))
+        ) { _ in state }
+    }
+
+    private func advance(to seconds: Double) {
+        let state = state
+        policy.advance(to: start + .milliseconds(Int(seconds * 1000))) { _ in state }
+    }
+
+    func testABlockedAgentNobodyLooksAtShows() {
+        state.agentStatuses = ["t1": .blocked]
+        alert(.needsAttention, "Claude Code needs you")
+        advance(to: 0.5)
+        XCTAssertNil(policy.visible, "before the delay")
+        advance(to: 1)
+        XCTAssertEqual(policy.visible?.banner.notification.title, "Claude Code needs you")
+        XCTAssertEqual(policy.visible?.banner.notification.paneID, "t1")
+    }
+
+    /// An agent a person is looking at when its alert falls due shows nothing, as the desktop shows no toast for it.
+    func testAnAgentLookedAtShowsNothing() {
+        state = HerdrNotificationSessionState(isShown: true, agentStatuses: ["t1": .blocked], lookedAt: ["t1"])
+        alert(.needsAttention, "Claude Code needs you")
+        advance(to: 1)
+        XCTAssertNil(policy.visible)
+    }
+
+    /// A finished agent that another client marks seen before the delay is up, as the desktop does within half a
+    /// second of a turn that ends in front of it, shows nothing; nor one working again by then.
+    func testAFinishSeenOrResumedBeforeTheDelayShowsNothing() {
+        state.agentStatuses = ["t1": .done]
+        alert(.finished, "Claude Code finished")
+        state.agentStatuses = ["t1": .idle]
+        advance(to: 1)
+        XCTAssertNil(policy.visible)
+
+        state.agentStatuses = ["t1": .done]
+        alert(.finished, "Claude Code finished", at: 2)
+        state.agentStatuses = ["t1": .working]
+        advance(to: 3)
+        XCTAssertNil(policy.visible)
+
+        state.agentStatuses = ["t1": .done]
+        alert(.finished, "Claude Code finished", at: 4)
+        advance(to: 5)
+        XCTAssertEqual(policy.visible?.banner.notification.title, "Claude Code finished")
+    }
+
+    /// A computer whose agents aren't followed any more takes its banners with it.
+    func testAComputerLetGoTakesItsBanners() {
+        state.agentStatuses = ["t1": .blocked]
+        alert(.needsAttention, "Claude Code needs you")
+        advance(to: 1)
+        XCTAssertNotNil(policy.visible)
+        let state = state
+        policy.retire(.computer(mac), at: start + .seconds(2)) { _ in state }
+        XCTAssertNil(policy.visible)
+    }
+
+    /// The banner says the desktop's words, then the space and tab, after the computer when the session on screen is
+    /// on another.
+    func testTheBannerSaysTheDesktopsWords() {
+        for (kind, title) in [(HerdrSemanticNotification.Kind.needsAttention, "Claude Code needs you"), (.finished, "Codex finished")] {
+            let banner = HerdrNotificationPolicy.Banner(
+                id: 1,
+                origin: origin,
+                notification: HerdrSemanticNotification(agentAlert: kind, title: title, terminal: "t1"),
+                arrived: start
+            )
+            XCTAssertEqual(HerdrNotificationBannerContent(banner, fromShownSession: true).title, title)
+            XCTAssertEqual(HerdrNotificationBannerContent(banner, fromShownSession: true).place, "api › 2")
+            XCTAssertEqual(HerdrNotificationBannerContent(banner, fromShownSession: false).place, "mac · api › 2")
+        }
+    }
+}

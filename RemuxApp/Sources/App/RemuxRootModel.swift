@@ -546,6 +546,12 @@ final class RemuxRootModel: ObservableObject {
         case failed(String)
     }
 
+    /// One time a person was taken to an agent in a session; each is a new one.
+    struct TerminalReveal: Equatable {
+        let session: SavedWorkspace.ID
+        let count: UInt64
+    }
+
     @Published private(set) var state: State = .loading {
         didSet { reconcileRuntimeSelection() }
     }
@@ -559,9 +565,16 @@ final class RemuxRootModel: ObservableObject {
     @Published private(set) var activeSessions: [ActiveTerminalSession] = []
     @Published private(set) var isSetupActionInProgress = false
     @Published private(set) var sessionDiscoveries: [SavedServer.ID: ServerSessionDiscovery] = [:]
+    /// The last time a person was taken to an agent in an open session: that session's screen closes what it showed
+    /// over its terminal, a file's preview, so the agent is in front and readable. The banner's window has closed
+    /// whatever was presented by then (`HerdrNotificationBannerAnchor`); a row is tapped where nothing is.
+    @Published private(set) var terminalReveal: TerminalReveal?
 
-    /// The notifications of every open Herdr session, shown one at a time over whatever is on screen.
+    /// The notifications of every open Herdr session, and the alerts of each computer's Herdr core agents, shown one
+    /// at a time over whatever is on screen.
     let herdrNotifications = HerdrNotificationCenter()
+    /// The agents of each computer whose Herdr core link a screen holds.
+    let herdrCoreAgents = HerdrCoreAgentStore()
 
     var setupSessionID: UUID? {
         currentSetupID
@@ -606,6 +619,9 @@ final class RemuxRootModel: ObservableObject {
         },
         onChange: { [weak self] serverID, link in
             self?.herdrCoreLinkChanged(serverID, link)
+        },
+        onAlert: { [weak self] serverID, alerts in
+            self?.herdrCoreAlerted(serverID, alerts)
         }
     )
     /// The terminal each Herdr core session showed last, which it shows again when it next opens.
@@ -639,8 +655,8 @@ final class RemuxRootModel: ObservableObject {
             }
         )
         self.terminalScreenModelFactory = terminalScreenModelFactory ?? Self.makeDefaultTerminalScreenModel
-        herdrNotifications.sessions = { [weak self] workspaceID in
-            self?.herdrNotificationState(of: workspaceID)
+        herdrNotifications.sessions = { [weak self] source in
+            self?.herdrNotificationState(of: source)
         }
         networkPathObserver = makeNetworkPathObserver { [weak self] in
             Task { @MainActor in await self?.usablePathChanged() }
@@ -1798,15 +1814,67 @@ final class RemuxRootModel: ObservableObject {
     }
 
     /// A tapped notification banner opens its session, at its pane when it names one, as Herdr's client
-    /// goes to a notification's pane on its machine. The banner goes either way.
+    /// goes to a notification's pane on its machine; a core agent's opens its terminal, as the desktop's alert
+    /// focuses it (app `window.rs` `alert`, `agent.focus`). The banner goes either way.
     func openHerdrNotification(_ banner: HerdrNotificationPolicy.Banner) {
         herdrNotifications.dismiss(banner.id)
-        openHerdrSession(banner.origin.workspaceID, atPane: banner.notification.paneID, bootID: banner.origin.bootID)
+        switch banner.origin.source {
+        case .session(let workspaceID):
+            openHerdrSession(workspaceID, atPane: banner.notification.paneID, bootID: banner.origin.bootID)
+        case .computer(let serverID):
+            if let terminal = banner.notification.paneID { openHerdrCoreAgent(terminal, on: serverID) }
+        }
     }
 
-    /// Shows an open Herdr session, at `paneID` when given.
+    /// Opens an agent from a list: a Herdr TUI session's at its pane, a core agent at its terminal.
+    func openHerdrAgent(_ session: SessionAgentsProjection.Session, _ agent: HerdrAgentPresentation.Agent) {
+        switch session.id {
+        case .session(let workspaceID):
+            openHerdrSession(workspaceID, atPane: agent.paneID, bootID: session.bootID)
+        case .computer(let serverID):
+            openHerdrCoreAgent(agent.paneID, on: serverID)
+        }
+    }
+
+    /// Shows a core agent's terminal in its space, as the desktop goes to an agent (app `window.rs` `focus_agent`):
+    /// an open session of the space goes there, and a space not open opens there. The phone attaches to the terminal;
+    /// nothing moves on the computer.
+    func openHerdrCoreAgent(_ terminal: String, on serverID: SavedServer.ID) {
+        guard let space = herdrCoreAgents.computers[serverID]?.agents[terminal]?.space else { return }
+        if let session = activeSessions.first(where: { $0.target.server.id == serverID && $0.target.workspace.core == space }) {
+            herdrCoreModel(of: session.id)?.show(terminal, by: .agent)
+            reveal(session.id)
+            showActiveSession(session.id)
+            return
+        }
+        // The space opens at the terminal it showed last.
+        herdrCoreShownTerminals[space] = terminal
+        Task { await connectToDiscoveredSession(SessionLocator(core: space), on: serverID) }
+    }
+
+    /// Pins a core agent to the top of the agents' lists for every client of its computer, or unpins it, as the
+    /// desktop's `terminal.pin`. The lists show it once core sends the label back.
+    func pinHerdrCoreAgent(_ terminal: String, on serverID: SavedServer.ID, _ pinned: Bool) {
+        guard let link = herdrCoreLinks.link(serverID) else { return }
+        Task {
+            let taken = await link.pin(terminal, pinned)
+            GhosttyRuntimeTrace.flowEvent(HerdrCoreLinks.flow(serverID), event: "pin", fields: [
+                "terminal": terminal, "pinned": "\(pinned)", "taken": "\(taken)",
+            ])
+        }
+    }
+
+    /// Takes a person to an agent of an open Herdr session: the session, at `paneID` when given, in front of what it
+    /// showed over its terminal.
     func openHerdrSession(_ workspaceID: SavedWorkspace.ID, atPane paneID: String?, bootID: String?) {
+        guard RemuxActiveSessionCollection.containsWorkspace(workspaceID, in: activeSessions) else { return }
+        reveal(workspaceID)
         openHerdrSession(workspaceID, to: paneID.map { .place(.pane($0)) }, bootID: bootID)
+    }
+
+    /// A person is taken to an agent in the open session `id`: its screen closes what it shows over its terminal.
+    private func reveal(_ id: SavedWorkspace.ID) {
+        terminalReveal = TerminalReveal(session: id, count: (terminalReveal?.count ?? 0) &+ 1)
     }
 
     /// Shows an open Herdr session, taken to `destination` when given: the session goes there once it is on
@@ -1897,11 +1965,35 @@ final class RemuxRootModel: ObservableObject {
     }
 
     private func herdrCoreModelOnScreen(_ workspaceID: SavedWorkspace.ID) -> HerdrCoreScreenModel? {
-        guard state == .terminal(workspaceID),
-              let session = RemuxActiveSessionCollection.session(workspaceID, in: activeSessions),
+        guard state == .terminal(workspaceID) else { return nil }
+        return herdrCoreModel(of: workspaceID)
+    }
+
+    private func herdrCoreModel(of workspaceID: SavedWorkspace.ID) -> HerdrCoreScreenModel? {
+        guard let session = RemuxActiveSessionCollection.session(workspaceID, in: activeSessions),
               case .herdrCore(let model)? = terminalRuntimes[TerminalRuntimeAttemptKey(session: session)]
         else { return nil }
         return model
+    }
+
+    /// The dot of an open or saved Herdr core session's space, while its computer's agents are followed.
+    func herdrCoreAgentDot(ofSession workspaceID: SavedWorkspace.ID) -> HerdrCoreAgentStore.Dot? {
+        let workspace = RemuxActiveSessionCollection.session(workspaceID, in: activeSessions)?.target.workspace
+            ?? library.workspace(id: workspaceID)
+        guard let workspace else { return nil }
+        return herdrCoreAgents.dot(of: workspace.core, on: workspace.serverID)
+    }
+
+    /// The same for a session a server lists.
+    func herdrCoreAgentDot(of session: RemoteSessionIdentity) -> HerdrCoreAgentStore.Dot? {
+        herdrCoreAgents.dot(of: session.locator.core, on: session.serverID)
+    }
+
+    /// Where the agents of the session on screen come from, whose banners don't name it.
+    func herdrAgentSources(shownSession workspaceID: SavedWorkspace.ID?) -> Set<HerdrAgentSource> {
+        guard let workspaceID else { return [] }
+        let server = RemuxActiveSessionCollection.session(workspaceID, in: activeSessions)?.target.server.id
+        return Set([.session(workspaceID)] + (server.map { [.computer($0)] } ?? []))
     }
 
     /// An open Herdr session's agents.
@@ -1909,17 +2001,18 @@ final class RemuxRootModel: ObservableObject {
         herdrModel(of: workspaceID)?.agents
     }
 
-    /// What the terminal's Home button says of the open Herdr sessions' agents: blocked while one that isn't on
-    /// screen needs the user, else done while one has finished, else nothing. A session that isn't connected
-    /// counts by its agents' last known states, as the agents' list shows them.
+    /// What the terminal's Home button says of the open Herdr sessions' agents and the core agents: blocked while one
+    /// that isn't on screen needs the user, else done while one has finished, else nothing. A session that isn't
+    /// connected counts by its agents' last known states, as the agents' list shows them.
     var waitingAgentStatus: TerminalAgentStatus? {
-        activeSessions.lazy
+        let herdr = activeSessions.lazy
             .compactMap { session -> TerminalAgentStatus? in
                 guard let model = self.herdrModel(of: session.id) else { return nil }
                 let tabOnScreen = model.notificationState.flatMap { $0.isShown ? $0.focusedTabID : nil }
                 return model.agents.waitingStatus(tabOnScreen: tabOnScreen)
             }
             .max()
+        return [herdr, herdrCoreAgents.waitingStatus].compactMap { $0 }.max()
     }
 
     private func herdrModel(of workspaceID: SavedWorkspace.ID) -> HerdrScreenModel? {
@@ -1929,8 +2022,22 @@ final class RemuxRootModel: ObservableObject {
         return model
     }
 
-    private func herdrNotificationState(of workspaceID: SavedWorkspace.ID) -> HerdrNotificationSessionState? {
-        herdrModel(of: workspaceID)?.notificationState
+    private func herdrNotificationState(of source: HerdrAgentSource) -> HerdrNotificationSessionState? {
+        switch source {
+        case .session(let workspaceID):
+            return herdrModel(of: workspaceID)?.notificationState
+        case .computer(let serverID):
+            guard let computer = herdrCoreAgents.computers[serverID] else { return nil }
+            let looking = herdrCoreAgents.looking(on: serverID)
+            return HerdrNotificationSessionState(
+                isShown: !looking.isEmpty,
+                agentStatuses: Dictionary(
+                    computer.agents.agents.map { ($0.address, $0.state.status) },
+                    uniquingKeysWith: { first, _ in first }
+                ),
+                lookedAt: looking
+            )
+        }
     }
 
     /// Only the session's current model speaks for it; a replaced one's late events are dropped.
@@ -1944,14 +2051,14 @@ final class RemuxRootModel: ObservableObject {
         switch event {
         case .received(let notification, let bootID, let place):
             herdrNotifications.receive(notification, from: HerdrNotificationPolicy.Origin(
-                workspaceID: key.workspaceID,
+                source: .session(key.workspaceID),
                 sessionName: session.target.workspace.sessionName,
                 serverName: session.target.server.displayName,
                 bootID: bootID,
                 place: place
             ))
         case .serverRestarted:
-            herdrNotifications.retire(key.workspaceID)
+            herdrNotifications.retire(.session(key.workspaceID))
         case .bell:
             herdrNotifications.ringBell()
         }
@@ -2054,6 +2161,7 @@ final class RemuxRootModel: ObservableObject {
         if phase == .background {
             hasBeenInBackground = true
             cancelAllSessionRefreshes()
+            herdrCoreAgents.appWentToBackground()
             herdrCoreLinks.setActive(false)
         }
         // A connection can die silently while the app is suspended (the network changed, a router dropped it), and
@@ -2127,6 +2235,8 @@ final class RemuxRootModel: ObservableObject {
             let deletedServer = library.server(id: id)
             invalidateSessionRefresh(for: id)
             herdrCoreLinks.remove(id)
+            herdrCoreAgents.drop(id)
+            herdrNotifications.retire(.computer(id))
             try await dependencies.profileRepository.deleteServer(id: id)
             try dependencies.trustedHostStore.deleteIdentity(for: id)
             var snapshot = try await dependencies.profileRepository.loadSnapshot()
@@ -2710,13 +2820,72 @@ final class RemuxRootModel: ObservableObject {
         return try await dependencies.openHerdrCoreBridge(for: target(server: server, workspace: workspace, sshAuth: sshAuth))
     }
 
-    /// The server's Herdr core link changed: its discovery shows it, and its open sessions attach or say why they can't.
+    /// The server's Herdr core link changed: its discovery and its agents show it, it hears what a person looks at,
+    /// and its open sessions attach or say why they can't.
     private func herdrCoreLinkChanged(_ serverID: SavedServer.ID, _ link: HerdrCoreLink) {
         showHerdrCore(of: serverID, from: link)
+        showHerdrCoreAgents(of: serverID, from: link)
+        // A link made new for changed settings hears it here, on its first change.
+        link.see(herdrCoreAgents.looking(on: serverID))
         followHerdrCoreNames(on: serverID)
         for case .herdrCore(let model) in terminalRuntimes.values where model.target.server.id == serverID {
             model.linkChanged()
         }
+    }
+
+    /// The server's core agents, while a screen or a session holds its link: as it lists them, the last listed while
+    /// it comes back, and what changed while this phone was away alerts once it lists again. A refresh's use alone
+    /// shows none, so a list doesn't flash up and go each time Home refreshes.
+    private func showHerdrCoreAgents(of serverID: SavedServer.ID, from link: HerdrCoreLink) {
+        guard herdrCoreLinks.isHeld(serverID), let server = library.server(id: serverID) else {
+            herdrCoreAgents.drop(serverID)
+            herdrNotifications.retire(.computer(serverID))
+            return
+        }
+        let runtimeState: TerminalRuntimeState = switch link.state {
+        case .connected: .connected
+        case .failed(let error) where !herdrCoreLinks.isReconnecting(serverID):
+            .disconnected(HerdrCoreScreenModel.reason(linkFailedWith: error, on: server))
+        case .connecting, .failed, .idle:
+            herdrCoreLinks.isReconnecting(serverID) ? .reconnecting(.transportLoss) : .connecting
+        }
+        let whileAway = herdrCoreAgents.follow(
+            serverID,
+            serverName: server.displayName,
+            runtimeState: runtimeState,
+            listed: link.listed.map { (HerdrCoreListing(core: $0.core, live: $0.live), $0.live, link.agents) }
+        )
+        if !whileAway.isEmpty { herdrCoreAlerted(serverID, whileAway) }
+    }
+
+    /// A core agent became blocked or finished a turn nobody looked at: its banner, as the desktop's toast, unless a
+    /// person is looking at it when it falls due (`HerdrNotificationPolicy`).
+    private func herdrCoreAlerted(_ serverID: SavedServer.ID, _ alerts: [HerdrCoreAgentAlert]) {
+        guard let computer = herdrCoreAgents.computers[serverID] else { return }
+        for alert in alerts {
+            guard let agent = computer.agents[alert.terminal] else { continue }
+            let kind: HerdrSemanticNotification.Kind = alert.status == .blocked ? .needsAttention : .finished
+            herdrNotifications.receive(
+                HerdrSemanticNotification(
+                    agentAlert: kind,
+                    title: "\(agent.name) \(kind == .needsAttention ? "needs you" : "finished")",
+                    terminal: alert.terminal
+                ),
+                from: HerdrNotificationPolicy.Origin(
+                    source: .computer(serverID),
+                    sessionName: nil,
+                    serverName: computer.serverName,
+                    bootID: nil,
+                    place: HerdrNotificationPlace(workspace: agent.spaceName, tab: agent.tabName)
+                )
+            )
+        }
+    }
+
+    /// A core session's screen looks at another terminal, or at none: the computer's link shares what is looked at.
+    private func herdrCoreLooks(_ screen: UUID, at terminal: String?, on serverID: SavedServer.ID) {
+        let looking = herdrCoreAgents.look(screen, at: terminal, on: serverID)
+        herdrCoreLinks.link(serverID)?.see(looking)
     }
 
     /// The server's Herdr core spaces take their names as its core lists them now, open and saved, so a space renamed
@@ -2898,6 +3067,9 @@ final class RemuxRootModel: ObservableObject {
                 links: herdrCoreLinks,
                 remembered: herdrCoreShownTerminals[core],
                 onShown: { [weak self] address in self?.herdrCoreShownTerminals[core] = address },
+                onLooking: { [weak self, screen = UUID(), serverID = session.target.server.id] terminal in
+                    self?.herdrCoreLooks(screen, at: terminal, on: serverID)
+                },
                 onRuntimeStateChange: onRuntimeStateChange
             )
             // As a Herdr replacement does: its screen reports a size only when the size changes.
@@ -2955,7 +3127,7 @@ final class RemuxRootModel: ObservableObject {
         for (key, runtime) in removed {
             terminalRuntimes[key] = nil
             // As Herdr's client drops a machine's notifications when it lets the machine go.
-            if case .herdr = runtime { herdrNotifications.retire(key.workspaceID) }
+            if case .herdr = runtime { herdrNotifications.retire(.session(key.workspaceID)) }
         }
         for runtime in removed.values {
             // Teardown ordering (surface unregister/free before terminal

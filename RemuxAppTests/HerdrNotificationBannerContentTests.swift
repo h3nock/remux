@@ -19,7 +19,7 @@ final class HerdrNotificationBannerContentTests: XCTestCase {
         return HerdrNotificationPolicy.Banner(
             id: 1,
             origin: HerdrNotificationPolicy.Origin(
-                workspaceID: UUID(),
+                source: .session(UUID()),
                 sessionName: session,
                 serverName: server,
                 bootID: "boot",

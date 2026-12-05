@@ -99,7 +99,9 @@ final class HerdrCoreTerminalScreenAdapter: ObservableObject {
                 id: topLevelID(for: tab),
                 name: tab.name,
                 leafIDs: tab.terminals.map(surfaceID(for:)),
-                focusedLeafID: (tab.terminals.contains(shown) ? shown : view.focused(in: tab)).map(surfaceID(for:))
+                focusedLeafID: (tab.terminals.contains(shown) ? shown : view.focused(in: tab)).map(surfaceID(for:)),
+                // As the desktop's dot for a tab: its terminals' agents by their own states (app `model.rs`).
+                agentStatus: tab.terminals.compactMap { model.agent($0)?.status }.max()
             )
         }
         // A terminal that went stays on screen until the one the screen moves to has drawn.
@@ -128,7 +130,8 @@ final class HerdrCoreTerminalScreenAdapter: ObservableObject {
                 visibleFrame: address == shown ? full : nil,
                 isFocused: address == shown,
                 currentCommand: Self.paneName(of: address, in: root) ?? record?.foreground?.name ?? "",
-                currentPath: record.map(Self.folder) ?? ""
+                currentPath: record.map(Self.folder) ?? "",
+                agent: model.agent(address).map { TerminalAgentState($0.status) }
             )
         }
         return GhosttyTerminalViewportPresentationProjection(
@@ -216,6 +219,10 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
 
     func updateKeyboardViewport(_ request: GhosttyKeyboardViewportRequest?) {
         model?.updateKeyboardViewport(request)
+    }
+
+    func setTerminalCovered(_ covered: Bool) {
+        model?.setCovered(covered)
     }
 
     /// The session reads as ready once a terminal has drawn on its connected link, so the root sees it connect; a
@@ -513,17 +520,23 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
         )
     }
 
-    /// A tab's row: its name; a terminal mark for its focused terminal and up to two others, as Herdr TUI rows mark
-    /// panes without an agent (core's agents come with their status, later); and the name a person gave its focused
-    /// terminal's pane, else its folder, as a Herdr TUI row gives a pane's label, else its folder.
+    /// A tab's row, as a Herdr TUI session's: its name; the mark of what its focused terminal runs in front of what up
+    /// to two others run, an agent's own mark or a terminal's; and what its focused terminal is doing: an agent's title,
+    /// else the name a person gave its pane, else its folder. A tab's focused terminal is the one it goes to.
     private func contents(of tab: HerdrCoreSpaceView.Tab) -> GhosttyWindowSelectionSheetRenderProjection.Contents {
         let focused = (tab.terminals.first { $0 == model?.surface?.address } ?? model?.view.focused(in: tab))
+        let shown = [focused].compactMap { $0 } + tab.terminals.filter { $0 != focused }.prefix(2)
         let record = focused.flatMap { model?.record($0) }
         let name = focused.flatMap { Self.paneName(of: $0, in: model?.layoutRoot(ofTab: tab.id)) }
-        let activity = record.map { terminal in name ?? HerdrCoreListing.folderName(Self.folder(terminal)) }
+        let title = focused.flatMap { model?.agent($0) }.flatMap { _ in record.map { HerdrCoreListing.shownTitle($0.title) } }
+        let activity = record.map { terminal in
+            title.flatMap { $0.isEmpty ? nil : $0 } ?? name ?? HerdrCoreListing.folderName(Self.folder(terminal))
+        }
         return GhosttyWindowSelectionSheetRenderProjection.Contents(
             name: tab.name,
-            programs: Array(repeating: .terminal, count: min(tab.terminals.count, 3)),
+            programs: shown.map { address in
+                model?.agent(address) == nil ? .terminal : model?.record(address)?.agentProgram ?? .terminal
+            },
             activity: activity ?? ""
         )
     }

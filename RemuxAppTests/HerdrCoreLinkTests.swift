@@ -659,6 +659,52 @@ final class HerdrCoreLinksTests: XCTestCase {
         await screen.value
     }
 
+    /// Only a screen or an open session holds a link; a refresh's use, which lets go once the link has listed, doesn't,
+    /// even as the link lists for it, so what is shown of a held link alone isn't shown for a refresh.
+    func testARefreshAloneDoesntHoldTheLink() async throws {
+        let opener = FakeOpener()
+        let transport = await opener.bridge()
+        let heard = Heard()
+        let links = HerdrCoreLinks(open: { _ in try await opener.open() }) { serverID, link in
+            if link.listed != nil { heard.held.append(heard.links?.isHeld(serverID) ?? true) }
+        }
+        heard.links = links
+        let refresh = Task { await links.list(server) }
+        await transport.serve(try CoreTest.hello() + HerdrCoreLinkTests.subscribed(terminals: ["t1"]))
+        try await HerdrCoreLinkTests.serveDocument(transport, version: 3)
+        await refresh.value
+        XCTAssertFalse(heard.held.isEmpty)
+        XCTAssertFalse(heard.held.contains(true), "a refresh held the link")
+        XCTAssertFalse(links.isHeld(server))
+
+        _ = await opener.bridge()
+        let screen = Task { await links.hold(server) }
+        try await Self.waitUntil { links.isHeld(server) }
+        screen.cancel()
+        await screen.value
+        XCTAssertFalse(links.isHeld(server))
+    }
+
+    /// The owner hears the alerts of the server's link, whichever link it has: once settings make it a new one, the
+    /// old one's are nobody's.
+    func testAlertsAreHeardFromTheServersLinkOnly() async throws {
+        let opener = FakeOpener()
+        let heard = Heard()
+        let links = HerdrCoreLinks(open: { _ in try await opener.open() }, onChange: { _, _ in }) { _, alerts in
+            heard.alerts.append(alerts)
+        }
+        _ = await opener.bridge()
+        let first = links.use(server)
+        let alert = HerdrCoreAgentAlert(terminal: "t1", status: .blocked)
+        first.onAlert?([alert])
+        XCTAssertEqual(heard.alerts, [[alert]])
+        links.reset(server)
+        first.onAlert?([alert])
+        links.link(server)?.onAlert?([alert])
+        XCTAssertEqual(heard.alerts, [[alert], [alert]])
+        links.release(server)
+    }
+
     /// While a server's settings are being saved its link is closed even with its page on screen: opening then
     /// would sign in to the old address with the new credential. The refresh after the save opens it.
     func testAResetLinkStaysClosedUntilARefreshOpensIt() async throws {
@@ -1033,6 +1079,10 @@ final class HerdrCoreLinksTests: XCTestCase {
     @MainActor
     private final class Heard {
         var listings: [HerdrCoreListing] = []
+        /// Whether the link was held each time it was heard listed.
+        var held: [Bool] = []
+        var alerts: [[HerdrCoreAgentAlert]] = []
+        weak var links: HerdrCoreLinks?
     }
 
     private static func waitUntil(_ done: () async -> Bool) async throws {

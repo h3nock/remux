@@ -387,6 +387,41 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertTrue(opened, "the session opens the server's link again, once the refresh let it go")
     }
 
+    /// Taken to a core agent of a space open behind Home, by its banner or its row, the space comes on screen in front
+    /// of whatever it showed over its terminal: each time is a new reveal of that session.
+    func testOpeningACoreAgentPutsItsSessionInFrontOfWhatCoveredIt() async throws {
+        let pair = makePasswordBackedServer()
+        let layout = #"{"spaces":[{"id":"s1","name":"work","tabs":[]}]}"#
+        let harness = makeHarness(
+            servers: [pair.server],
+            identities: [pair.identity],
+            herdrCoreBridgeOpener: { _, _, _ in
+                try await Self.herdrCore(layout: layout, terminals: [
+                    HerdrCoreComputerAgentsTests.record("t1", word: "blocked", space: "s1"),
+                ])
+            }
+        )
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        await harness.model.load()
+        await harness.model.refreshSessionsAndWait(for: pair.server.id)
+        let locator = try XCTUnwrap(harness.model.sessionDiscovery(for: pair.server.id).herdrCore.sessions.first)
+            .locator(on: .herdrCore)
+        await harness.model.connectToDiscoveredSession(locator, on: pair.server.id)
+        let session = try XCTUnwrap(harness.model.activeSessions.first)
+        let listed = await waitUntil { harness.model.herdrCoreAgents.computers[pair.server.id]?.agents["t1"] != nil }
+        XCTAssertTrue(listed, "the agent wasn't listed")
+        XCTAssertNil(harness.model.terminalReveal)
+        await harness.model.showLibrary()
+
+        harness.model.openHerdrCoreAgent("t1", on: pair.server.id)
+        XCTAssertEqual(harness.model.state, .terminal(session.id))
+        let first = try XCTUnwrap(harness.model.terminalReveal)
+        XCTAssertEqual(first.session, session.id)
+        harness.model.openHerdrCoreAgent("t1", on: pair.server.id)
+        XCTAssertEqual(harness.model.terminalReveal?.session, session.id)
+        XCTAssertNotEqual(harness.model.terminalReveal, first, "a new one")
+    }
+
     /// A Herdr core session whose connection dropped, on a server that can't be reached yet, waits longer between
     /// tries; the network becoming usable again tries at once.
     func testANetworkThatComesBackTriesAWaitingHerdrCoreLinkAtOnce() async throws {
@@ -5828,6 +5863,7 @@ final class RemuxRootModelTests: XCTestCase {
         harness.model.openHerdrNotification(banner)
 
         XCTAssertEqual(harness.model.state, .terminal(workspace.id))
+        XCTAssertEqual(harness.model.terminalReveal?.session, workspace.id, "in front of what it showed over its terminal")
         XCTAssertNil(harness.model.herdrNotifications.banner)
         var writes: [ClientWrite] = []
         for position in beforeTap..<(beforeTap + 4) {

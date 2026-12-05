@@ -207,6 +207,10 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
     let herdrCoreScreen: (SavedWorkspace.ID) -> HerdrCoreTerminalScreenAdapter?
     /// An open Herdr session's agents, which its row follows as they change.
     let herdrAgents: (SavedWorkspace.ID) -> HerdrAgentPresentation?
+    /// An open or saved Herdr core session's space's dot, and a listed one's, while its computer's agents are
+    /// followed: core knows every space's agents, open on this phone or not.
+    var herdrCoreAgentDot: (SavedWorkspace.ID) -> HerdrCoreAgentStore.Dot? = { _ in nil }
+    var herdrCoreListedAgentDot: (RemoteSessionIdentity) -> HerdrCoreAgentStore.Dot? = { _ in nil }
 
     @State private var path: [Route] = []
     @State private var showsAllRecentSessions = false
@@ -239,7 +243,8 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
                                     ? nil
                                     : discoveryFailureMessage,
                                 onRefresh: onRefresh,
-                                onSelect: resumeAvailableSession
+                                onSelect: resumeAvailableSession,
+                                agentDot: herdrCoreListedAgentDot
                             )
                         case .newSession:
                             newSessionContent()
@@ -452,7 +457,7 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
             ActiveSessionSwitcherRow(
                 session: session,
                 disclosure: disclosure,
-                agentStatus: herdrAgents(session.id)?.status
+                agentStatus: herdrAgents(session.id)?.status ?? herdrCoreAgentDot(session.id)?.status
             )
         }
         .buttonStyle(.plain)
@@ -592,7 +597,7 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
         Button {
             resumeAvailableSession(session)
         } label: {
-            AvailableSessionSwitcherRow(session: session)
+            AvailableSessionSwitcherRow(session: session, agentDot: herdrCoreListedAgentDot(session.id))
         }
         .buttonStyle(.plain)
         .disabled(session.unavailableReason != nil)
@@ -655,7 +660,7 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
             dismiss()
             onResumeSession(session.id)
         } label: {
-            RecentSessionSwitcherRow(session: session)
+            RecentSessionSwitcherRow(session: session, agentDot: herdrCoreAgentDot(session.id))
         }
         .buttonStyle(.plain)
         .disabled(session.unavailableReason != nil)
@@ -911,6 +916,8 @@ private struct HerdrWorkspaceSwitcherRow: View {
 private struct AvailableSessionSwitcherRow: View {
     let session: AvailableSessionSwitcherItem
     var showsServerName = true
+    /// A Herdr core space's most urgent agent.
+    var agentDot: HerdrCoreAgentStore.Dot?
 
     /// The logo tells tmux from Herdr; a Herdr session can be listed while stopped, or unavailable, as
     /// Herdr's own list says.
@@ -932,11 +939,17 @@ private struct AvailableSessionSwitcherRow: View {
             SessionBackendLogo(backend: session.id.locator.backend, size: 28)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(session.name)
-                    .font(.headline)
-                    .foregroundStyle(TerminalSelectionSheetPalette.primary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                HStack(spacing: 7) {
+                    Text(session.name)
+                        .font(.headline)
+                        .foregroundStyle(TerminalSelectionSheetPalette.primary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    if let agentDot {
+                        TerminalAgentDot(status: agentDot.status, size: 9, isStale: agentDot.isStale)
+                    }
+                }
 
                 if let detail {
                     Text(detail)
@@ -959,7 +972,8 @@ private struct AvailableSessionSwitcherRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
-            ([session.name, session.id.locator.backend.displayName] + [detail, session.unavailableReason].compactMap { $0 })
+            ([session.name, session.id.locator.backend.displayName]
+                + [detail, session.unavailableReason, agentDot.map { "agent \($0.status.word)" }].compactMap { $0 })
                 .joined(separator: ", ")
         )
         .accessibilityValue(session.unavailableReason == nil ? "Available" : "")
@@ -970,17 +984,25 @@ private struct AvailableSessionSwitcherRow: View {
 
 private struct RecentSessionSwitcherRow: View {
     let session: RecentSessionSwitcherItem
+    /// A Herdr core space's most urgent agent.
+    var agentDot: HerdrCoreAgentStore.Dot?
 
     var body: some View {
         HStack(spacing: 12) {
             SessionBackendLogo(backend: session.backend, size: 28)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(session.sessionName)
-                    .font(.headline)
-                    .foregroundStyle(TerminalSelectionSheetPalette.primary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                HStack(spacing: 7) {
+                    Text(session.sessionName)
+                        .font(.headline)
+                        .foregroundStyle(TerminalSelectionSheetPalette.primary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    if let agentDot {
+                        TerminalAgentDot(status: agentDot.status, size: 9, isStale: agentDot.isStale)
+                    }
+                }
 
                 HStack(spacing: 6) {
                     if session.unavailableReason != nil {
@@ -1016,7 +1038,9 @@ private struct RecentSessionSwitcherRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
-            ([session.sessionName, session.serverName] + [session.unavailableReason.map { "Unavailable, \($0)" }].compactMap { $0 })
+            ([session.sessionName, session.serverName]
+                + [session.unavailableReason.map { "Unavailable, \($0)" }, agentDot.map { "agent \($0.status.word)" }]
+                .compactMap { $0 })
                 .joined(separator: ", ")
         )
         .accessibilityValue(SessionLastOpenedText.value(for: session.lastOpenedAt))
@@ -1057,6 +1081,7 @@ private struct AvailableSessionsBrowserView: View {
     let failureMessage: String?
     let onRefresh: () -> Void
     let onSelect: (AvailableSessionSwitcherItem) -> Void
+    let agentDot: (RemoteSessionIdentity) -> HerdrCoreAgentStore.Dot?
 
     @State private var query = ""
 
@@ -1081,7 +1106,8 @@ private struct AvailableSessionsBrowserView: View {
                             } label: {
                                 AvailableSessionSwitcherRow(
                                     session: session,
-                                    showsServerName: false
+                                    showsServerName: false,
+                                    agentDot: agentDot(session.id)
                                 )
                             }
                             .buttonStyle(.plain)

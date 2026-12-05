@@ -24,7 +24,7 @@ final class HerdrNotificationBannerWindowTests: XCTestCase {
         appWindow = window
         let anchor = HerdrNotificationBannerAnchor()
         window.rootViewController?.view.addSubview(anchor)
-        anchor.show(center: HerdrNotificationCenter(), shownWorkspaceID: nil, holdsUnsavedInput: false, onOpen: { _ in })
+        anchor.show(center: HerdrNotificationCenter(), shownSources: [], holdsUnsavedInput: false, onOpen: { _ in })
         defer { anchor.removeOverlay() }
         let overlay = try XCTUnwrap(
             scene.windows.first { String(describing: type(of: $0)) == "OverlayWindow" && !$0.isHidden },

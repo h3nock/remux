@@ -2671,7 +2671,7 @@ final class RemuxAppUITests: XCTestCase {
 
     private struct LiveHerdrCorePaneConfiguration: Decodable {
         struct Step: Decodable {
-            /// capture, server, open, show-all, switcher, disconnect, resume-latest, swipe-resume, keyboard, type, paste, rotate,
+            /// capture, server, open, show-all, switcher, disconnect, resume-latest, swipe-resume, swipe-row, keyboard, type, paste, rotate,
             /// harness, expect, gone, tap, home, background, activate, wait, ready, tabs, panes, pick-tab, pick-pane,
             /// close-sheet, flick, drag-hold.
             let action: String
@@ -2851,6 +2851,12 @@ final class RemuxAppUITests: XCTestCase {
                 XCTAssertTrue(target.waitForExistence(timeout: 10), "No row for \(step.text ?? "")")
                 target.swipeLeft()
                 XCTAssertTrue(app.buttons["Delete"].waitForExistence(timeout: 5), "The row didn't open on its actions.")
+            case "swipe-row":
+                // A row under `id` whose label holds `text` (the `index`th) slides open on its actions; a `tap` then
+                // takes one.
+                let target = row(step.id ?? "agents.agent", step)
+                XCTAssertTrue(target.waitForExistence(timeout: 10), "No row for \(step.text ?? "")")
+                target.swipeLeft()
             case "no-button":
                 XCTAssertFalse(app.buttons[step.text ?? ""].exists, "Shows a button \(step.text ?? "")")
             case "has-button":
@@ -2975,6 +2981,21 @@ final class RemuxAppUITests: XCTestCase {
                 for close in ["terminal.windows.close", "terminal.panes.close"] where app.buttons[close].exists {
                     app.buttons[close].tap()
                 }
+            case "preview":
+                // The file path on the terminal's first row held, then Preview from its menu, until the file shows.
+                let screen = app.otherElements["terminal.screen"].firstMatch
+                XCTAssertTrue(screen.waitForExistence(timeout: 5))
+                screen.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.02)).press(forDuration: 0.7)
+                let preview = waitForSelectionMenuItem("Preview", timeout: 5)
+                mark("tap")
+                preview.tap()
+                XCTAssertTrue(elementWithIdentifier("terminal.preview.content").waitForExistence(timeout: 20), "No preview")
+                mark("shown")
+            case "close-preview":
+                let close = app.buttons["terminal.preview.close"].firstMatch
+                XCTAssertTrue(close.waitForExistence(timeout: 5))
+                mark("tap")
+                close.tap()
             case "flick":
                 // `index` quick swipes across the terminal, toward `text` (left by default), `seconds` apart.
                 let screen = app.otherElements["terminal.screen"].firstMatch

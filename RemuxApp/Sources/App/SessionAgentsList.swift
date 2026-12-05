@@ -1,15 +1,22 @@
 import SwiftUI
 
-/// Every agent of the open Herdr sessions in one list, grouped by what each needs from the user: blocked, done,
-/// working, idle, in Herdr's order of urgency (`client/shell.rs` `status_priority`), the newest state change
-/// first in each group. An agent whose state isn't known yet reads as idle. An agent whose session isn't
-/// connected keeps the group and the place of its last known state: its session's status already says the
-/// link is down, and a list that regrouped on every reconnect would move every row twice. Its row is dimmed.
+/// Every agent of the open Herdr sessions, and of each computer whose Herdr core a screen holds, in one list, grouped
+/// by what each needs from the user: blocked, done, working, idle, in Herdr's order of urgency (`client/shell.rs`
+/// `status_priority`), the newest state change first in each group. An agent whose state isn't known yet reads as
+/// idle. An agent whose session isn't connected keeps the group and the place of its last known state: its session's
+/// status already says the link is down, and a list that regrouped on every reconnect would move every row twice. Its
+/// row is dimmed.
+///
+/// A core agent is in its place in Herdr's desktop's list (`defaults/mods/agents/main.js`): pinned ones first, in a
+/// group of their own, and each by its own state, which its row says wherever a row says one, on Home and in the
+/// pinned group. A sub-agent without a pane of its own isn't listed, and doesn't move its parent: it works for its
+/// parent, which answers it.
 struct SessionAgentsProjection: Equatable {
     struct Session: Equatable {
-        let id: SavedWorkspace.ID
+        let id: HerdrAgentSource
         let serverName: String
-        /// Nil for Herdr's default session, which a row doesn't name, as the banner doesn't.
+        /// Nil for Herdr's default session, which a row doesn't name, as the banner doesn't, and for a computer's
+        /// core, whose spaces name its agents' places.
         let sessionName: String?
         let runtimeState: TerminalRuntimeState
         /// The server boot the agents' pane ids belong to.
@@ -21,8 +28,9 @@ struct SessionAgentsProjection: Equatable {
         }
     }
 
-    /// A group of the list: a state.
+    /// A group of the list: the pinned agents, or a state.
     enum Group: Hashable {
+        case pinned
         case blocked
         case done
         case working
@@ -39,6 +47,7 @@ struct SessionAgentsProjection: Equatable {
 
         var title: String {
             switch self {
+            case .pinned: "Pinned"
             case .blocked: "Blocked"
             case .done: "Done"
             case .working: "Working"
@@ -46,8 +55,10 @@ struct SessionAgentsProjection: Equatable {
             }
         }
 
-        var status: TerminalAgentStatus {
+        /// The state its agents are in; nil for the pinned ones, whose rows each say theirs.
+        var status: TerminalAgentStatus? {
             switch self {
+            case .pinned: nil
             case .blocked: .blocked
             case .done: .done
             case .working: .working
@@ -57,10 +68,11 @@ struct SessionAgentsProjection: Equatable {
 
         fileprivate var rank: Int {
             switch self {
-            case .blocked: 0
-            case .done: 1
-            case .working: 2
-            case .idle: 3
+            case .pinned: 0
+            case .blocked: 1
+            case .done: 2
+            case .working: 3
+            case .idle: 4
             }
         }
     }
@@ -70,16 +82,19 @@ struct SessionAgentsProjection: Equatable {
         /// was and puts a new one in where it belongs, so the row fades between the two places. Sliding the
         /// same row there draws it across every row between them.
         struct ID: Hashable {
-            let session: SavedWorkspace.ID
+            let session: HerdrAgentSource
             let pane: String
             let group: Group
         }
 
         let session: Session
+        /// For a core agent, its terminal's address stands in for the pane, and its space for the workspace.
         let agent: HerdrAgentPresentation.Agent
         /// The title the agent's program sets for itself, word for word, when it sets one.
         let title: String?
         let group: Group
+        /// Pinned for every client of a computer's core (`herdr.pinned`).
+        var isPinned = false
 
         var id: ID { ID(session: session.id, pane: agent.paneID, group: group) }
 
@@ -88,6 +103,13 @@ struct SessionAgentsProjection: Equatable {
 
         /// The name the user gave the agent, unless the heading or the tab already says it.
         var givenName: String? { agent.givenName == heading ? nil : agent.givenName }
+
+        /// Whether its row offers Pin or Unpin: a core agent's, while its computer is connected to take the write. A
+        /// Herdr TUI session's agents can't be pinned.
+        var canPin: Bool {
+            guard case .computer = session.id else { return false }
+            return !session.isStale
+        }
     }
 
     struct Section: Identifiable, Equatable {
@@ -103,20 +125,21 @@ struct SessionAgentsProjection: Equatable {
     /// Every agent, in the list's order.
     let entries: [Entry]
     let sections: [Section]
-    /// The agents are from more than one session, so each row names its session.
+    /// The agents are from more than one session or computer, so each row names its own.
     let namesSessions: Bool
 
-    /// `agents` gives an open Herdr session's agents.
+    /// `agents` gives an open Herdr session's agents; `computers`, each computer's core's.
     init(
         activeSessions: [ActiveSessionSwitcherItem],
-        agents: (SavedWorkspace.ID) -> HerdrAgentPresentation?
+        agents: (SavedWorkspace.ID) -> HerdrAgentPresentation?,
+        computers: [SavedServer.ID: HerdrCoreAgentStore.Computer] = [:]
     ) {
         var ranked: [(entry: Entry, recency: HerdrAgentRecency?)] = []
         for item in activeSessions {
             guard let presentation = agents(item.id) else { continue }
             let isDefault = item.sessionName == HerdrNotificationBannerContent.defaultSessionName
             let session = Session(
-                id: item.id,
+                id: .session(item.id),
                 serverName: item.serverName,
                 sessionName: isDefault ? nil : item.sessionName,
                 runtimeState: item.runtimeState,
@@ -128,12 +151,49 @@ struct SessionAgentsProjection: Equatable {
                 ranked.append((entry, presentation.recency[agent.paneID]))
             }
         }
-        // Agents that tie stay in the Sessions list's order, each session's in Herdr's.
+        for (serverID, computer) in computers.sorted(by: { $0.value.serverName < $1.value.serverName }) {
+            let session = Session(
+                id: .computer(serverID),
+                serverName: computer.serverName,
+                sessionName: nil,
+                runtimeState: computer.runtimeState,
+                bootID: nil
+            )
+            for agent in computer.agents.agents {
+                let space = if case .space(let id) = agent.space.place { id } else { "" }
+                let shown = HerdrAgentPresentation.Agent(
+                    paneID: agent.address,
+                    workspaceID: space,
+                    tabID: "",
+                    name: agent.name,
+                    program: agent.program,
+                    workspaceName: agent.spaceName,
+                    tabName: agent.tabName,
+                    givenName: agent.givenName,
+                    state: agent.state
+                )
+                let entry = Entry(
+                    session: session,
+                    agent: shown,
+                    title: agent.title,
+                    group: agent.isPinned ? .pinned : Group(agent.state.status),
+                    isPinned: agent.isPinned
+                )
+                ranked.append((entry, HerdrAgentRecency(seen: agent.since, stateChange: 0)))
+            }
+        }
+        // Agents that tie stay in the Sessions list's order, each session's in Herdr's, then the computers'.
         let order = ranked.indices.sorted { leftIndex, rightIndex in
             let left = ranked[leftIndex]
             let right = ranked[rightIndex]
             if left.entry.group != right.entry.group {
                 return left.entry.group.rank < right.entry.group.rank
+            }
+            // Pinned agents are in priority order among themselves, as the desktop keeps them.
+            let leftState = Group(left.entry.agent.state.status)
+            let rightState = Group(right.entry.agent.state.status)
+            if leftState != rightState {
+                return leftState.rank < rightState.rank
             }
             switch (left.recency, right.recency) {
             case let (left?, right?) where left != right:
@@ -169,12 +229,14 @@ struct SessionAgentsProjection: Equatable {
         entries.count > Self.homeEntryCount
     }
 
-    /// What all the agents are doing, group by group in the list's order: "2 blocked · 5 working · 17 idle".
-    /// The whole line comes first, then the same with one more group left off its end each time, for a row
-    /// too narrow for the whole.
+    /// What all the agents are doing, state by state in the list's order, pinned ones included: "2 blocked · 5
+    /// working · 17 idle". The whole line comes first, then the same with one more state left off its end each time,
+    /// for a row too narrow for the whole.
     var summaries: [String] {
-        let parts = sections.map { section in
-            "\(section.entries.count) \(section.group.status.word)"
+        let states = entries.map { Group($0.agent.state.status) }
+        let parts = [Group.blocked, .done, .working, .idle].compactMap { group -> String? in
+            let count = states.filter { $0 == group }.count
+            return count == 0 ? nil : "\(count) \(group.status?.word ?? "")"
         }
         return parts.indices.reversed().map { parts[...$0].joined(separator: " · ") }
     }
@@ -242,14 +304,50 @@ struct AgentOpenGate {
     }
 }
 
+extension View {
+    /// Pin or Unpin on an agent's row, on Home as on the Agents page, as a tab's row offers its actions: by a swipe,
+    /// or by touch and hold. A swipe action can't be disabled, so neither is offered where the pin can't be written
+    /// (`Entry.canPin`).
+    func sessionAgentPinActions(
+        _ entry: SessionAgentsProjection.Entry,
+        onPin: @escaping (SessionAgentsProjection.Entry, Bool) -> Void
+    ) -> some View {
+        swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            sessionAgentPinButton(entry, onPin: onPin)
+        }
+        .contextMenu {
+            sessionAgentPinButton(entry, onPin: onPin)
+        }
+    }
+}
+
+@MainActor @ViewBuilder
+private func sessionAgentPinButton(
+    _ entry: SessionAgentsProjection.Entry,
+    onPin: @escaping (SessionAgentsProjection.Entry, Bool) -> Void
+) -> some View {
+    if entry.canPin {
+        Button {
+            Haptic.selection()
+            onPin(entry, !entry.isPinned)
+        } label: {
+            Label(entry.isPinned ? "Unpin" : "Pin", systemImage: entry.isPinned ? "pin.slash" : "pin")
+        }
+        .tint(RemuxAccent.fill)
+    }
+}
+
 /// The Agents page: a section for each group that has agents, each of which folds away under its header and
-/// keeps its count. A row opens the agent's pane.
+/// keeps its count. A row opens the agent's pane. A core agent's row pins it to the top of the list, or unpins it,
+/// for every client of its computer, as a tab's row offers its actions: by a swipe, or by touch and hold.
 ///
 /// The list follows the agents as they change. A row whose agent changes state leaves its section and appears
 /// at the top of its new one, and the rows between make room, in the list's own animation.
 struct SessionAgentsList: View {
     let projection: SessionAgentsProjection
     let onOpen: (SessionAgentsProjection.Session, HerdrAgentPresentation.Agent) -> Void
+    /// Pins a core agent, or unpins it.
+    var onPin: (SessionAgentsProjection.Entry, Bool) -> Void = { _, _ in }
 
     /// The groups folded by hand, for as long as the page is open.
     @State private var folded: Set<SessionAgentsProjection.Group> = []
@@ -266,11 +364,16 @@ struct SessionAgentsList: View {
                                 Haptic.selection()
                                 onOpen(entry.session, entry.agent)
                             } label: {
-                                SessionAgentRow(entry: entry, namesSession: projection.namesSessions, showsState: false)
+                                SessionAgentRow(
+                                    entry: entry,
+                                    namesSession: projection.namesSessions,
+                                    showsState: section.group.status == nil
+                                )
                             }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("agents.agent")
                             .libraryHomeListRowSurface()
+                            .sessionAgentPinActions(entry, onPin: onPin)
                         }
                     }
                 } header: {
@@ -298,9 +401,15 @@ struct SessionAgentsList: View {
     private func header(_ section: SessionAgentsProjection.Section) -> some View {
         let isFolded = folded.contains(section.group)
         return HStack(spacing: 6) {
-            Circle()
-                .fill(section.group.status.color)
-                .frame(width: 8, height: 8)
+            if let status = section.group.status {
+                Circle()
+                    .fill(status.color)
+                    .frame(width: 8, height: 8)
+            } else {
+                Image(systemName: "pin.fill")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
             Text(section.group.title)
             Text("\(section.entries.count)")
                 .monospacedDigit()
@@ -333,10 +442,14 @@ struct SessionAgentsList: View {
 }
 
 /// Home's Agents section: the list's first agents, each saying its state, since Home has no header to say it,
-/// and, when the list has more, a last row that says what all the agents are doing and opens the list.
+/// and, when the list has more, a last row that says what all the agents are doing and opens the list. A core
+/// agent's row pins it or unpins it as its row on the Agents page does, since Home is the only list of those who
+/// have three agents or fewer.
 struct SessionAgentsHomeRows: View {
     let projection: SessionAgentsProjection
     let onOpen: (SessionAgentsProjection.Session, HerdrAgentPresentation.Agent) -> Void
+    /// Pins a core agent, or unpins it.
+    var onPin: (SessionAgentsProjection.Entry, Bool) -> Void = { _, _ in }
     let onShowAll: () -> Void
 
     @State private var gate = AgentOpenGate()
@@ -352,6 +465,7 @@ struct SessionAgentsHomeRows: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("library.agents.agent")
             .libraryHomeListRowSurface()
+            .sessionAgentPinActions(entry, onPin: onPin)
         }
 
         if projection.hasMoreThanHomeShows {
@@ -400,9 +514,17 @@ private struct SessionAgentRow: View {
                 .opacity(entry.session.isStale ? 0.55 : 1)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(entry.heading)
-                    .font(.headline)
-                    .lineLimit(showsState ? 1 : 2)
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    // Home has no section to say an agent is pinned, which is why it comes first.
+                    if entry.isPinned {
+                        Image(systemName: "pin.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(entry.heading)
+                        .font(.headline)
+                        .lineLimit(showsState ? 1 : 2)
+                }
 
                 let lines = entry.placeLines(namesSession: namesSession)
                 if showsState || entry.session.isStale || !lines.isEmpty {
@@ -460,7 +582,7 @@ private struct SessionAgentRow: View {
     }
 
     private var accessibilityLabel: String {
-        var parts = [entry.heading, entry.agent.state.word]
+        var parts = [entry.heading, entry.agent.state.word] + (entry.isPinned ? ["pinned"] : [])
         parts += entry.placeLines(namesSession: namesSession).prefix(1)
         if entry.session.isStale {
             parts.append(TerminalRuntimeStatusPresentation.projection(for: entry.session.runtimeState).label)

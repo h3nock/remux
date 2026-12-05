@@ -115,6 +115,8 @@ final class HerdrCoreScreenModel {
     /// What picked a terminal, for the trace.
     enum Pick: String {
         case sheet, map, swipe
+        /// An agent opened from a list or a banner.
+        case agent
     }
 
     /// A switch that takes longer than this says where it goes, as a Herdr TUI session's does, and the terminal on
@@ -126,6 +128,10 @@ final class HerdrCoreScreenModel {
     private let onRuntimeStateChange: (TerminalRuntimeStateUpdate) -> Void
     /// Hears the terminal each attach shows, for the next open of the space.
     private let onShown: (String) -> Void
+    /// Hears the terminal a person is looking at whenever it changes, nil for none (`lookedAt`).
+    private let onLooking: (String?) -> Void
+    /// The terminal `onLooking` last heard of.
+    private var looked: String?
     /// The terminal this space showed last.
     private var remembered: String?
     /// The terminal on screen or going there, and the order terminals were shown in.
@@ -146,6 +152,8 @@ final class HerdrCoreScreenModel {
     private var stopped = false
     private(set) var isSelected = false
     private var appPhase = GhosttyAppLifecyclePhase.active
+    /// Something presented over the terminal keeps it from being read (`setCovered`).
+    private var isCovered = false
     private(set) var lastViewport: (size: CGSize, scale: CGFloat)?
     private(set) var measurement: GhosttyTerminalViewportMeasurement?
     /// The rows above the software keyboard while it is up.
@@ -175,6 +183,7 @@ final class HerdrCoreScreenModel {
         links: HerdrCoreLinks,
         remembered: String?,
         onShown: @escaping (String) -> Void,
+        onLooking: @escaping (String?) -> Void = { _ in },
         onRuntimeStateChange: @escaping (TerminalRuntimeStateUpdate) -> Void
     ) {
         self.target = target
@@ -183,6 +192,7 @@ final class HerdrCoreScreenModel {
         self.links = links
         self.remembered = remembered
         self.onShown = onShown
+        self.onLooking = onLooking
         self.onRuntimeStateChange = onRuntimeStateChange
         settings = target.terminalSettings
         terminalScreenAdapter.attach(to: self)
@@ -497,6 +507,21 @@ final class HerdrCoreScreenModel {
         link?.live?.terminals[address]
     }
 
+    /// The agent in a terminal, as the link knows it.
+    func agent(_ address: String) -> HerdrCoreAgent? {
+        link?.agents[address]
+    }
+
+    /// The terminal a person is looking at: drawn in front, live, in the session on screen with the app in front, as
+    /// the desktop counts a terminal in a pane of its active window (app `window.rs` `share_seen`). A picture kept from
+    /// before, while the screen switches or the session reconnects, isn't the terminal now; nor is one under a sheet,
+    /// a preview or a picker, which a person can't read (labels.md: "really in front of someone").
+    var lookedAt: String? {
+        guard isSelected, appPhase == .active, !isCovered, failure == nil, isAttached, let surface, surface.hasShownFrame
+        else { return nil }
+        return surface.address
+    }
+
     /// The layout's tree of one of the session's tabs.
     func layoutRoot(ofTab id: String?) -> HerdrCoreLayoutDocument.Node? {
         guard let id, case .space(let spaceID) = session.place else { return nil }
@@ -595,6 +620,14 @@ final class HerdrCoreScreenModel {
         isSelected && appPhase != .background
     }
 
+    /// A sheet, a preview or a picker over the terminal, or none: a person can't read the terminal under one, so it
+    /// isn't looked at (`lookedAt`) until it is back in front.
+    func setCovered(_ covered: Bool) {
+        guard !stopped, covered != isCovered else { return }
+        isCovered = covered
+        didChange()
+    }
+
     /// Live settings: the renderer takes the new appearance in place, and core hears the new colours.
     func applyTerminalSettings(_ settings: TerminalSettings) throws {
         guard !stopped, settings != self.settings else { return }
@@ -686,6 +719,7 @@ final class HerdrCoreScreenModel {
     func stop(_ reason: TerminalRuntimeStopReason = .sessionEnded) async {
         guard !stopped else { return }
         stopped = true
+        if looked != nil { onLooking(nil) }
         cueTimer?.cancel()
         let attempt = attempt
         self.attempt = nil
@@ -932,6 +966,10 @@ final class HerdrCoreScreenModel {
 
     private func didChange() {
         guard !stopped else { return }
+        if lookedAt != looked {
+            looked = lookedAt
+            onLooking(looked)
+        }
         terminalScreenAdapter.objectWillChange.send()
         let readiness = terminalScreenAdapter.terminalScreenPresentationProjection.readiness
         var state = TerminalReadinessProjector.runtimeState(readiness)
