@@ -2858,8 +2858,8 @@ final class RemuxRootModel: ObservableObject {
         if !whileAway.isEmpty { herdrCoreAlerted(serverID, whileAway) }
     }
 
-    /// A core agent became blocked or finished a turn nobody looked at: its banner, as the desktop's toast, unless a
-    /// person is looking at it when it falls due (`HerdrNotificationPolicy`).
+    /// A core agent became blocked or finished a turn nobody looked at: its banner at once, as the desktop's toast,
+    /// unless a person is looking at it (`HerdrNotificationPolicy`).
     private func herdrCoreAlerted(_ serverID: SavedServer.ID, _ alerts: [HerdrCoreAgentAlert]) {
         guard let computer = herdrCoreAgents.computers[serverID] else { return }
         for alert in alerts {
