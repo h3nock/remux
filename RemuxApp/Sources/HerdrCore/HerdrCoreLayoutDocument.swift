@@ -145,6 +145,17 @@ struct HerdrCoreLayoutDocument: Equatable, Sendable {
             }
         }
 
+        /// The id of the first block of the tree showing `address`, floating ones not, as the desktop finds a
+        /// terminal's pane (`model.rs` `pane_of`); nil for none, and for a block without an id.
+        func pane(of address: String) -> String? {
+            switch kind {
+            case .terminal(let shown): shown == address && !id.isEmpty ? id : nil
+            case .other: nil
+            case .row(let children), .column(let children), .stack(let children, _):
+                children.lazy.compactMap { $0.pane(of: address) }.first
+            }
+        }
+
         /// The terminals of its blocks in tree order, hidden ones included and floating ones not, as the desktop
         /// lists a tree's terminals (`layout.rs` `Node::terminals`, whose `walk` follows children only).
         var terminals: [String] {
@@ -277,17 +288,46 @@ struct HerdrCoreLayoutDocument: Equatable, Sendable {
         /// column left with one child gives way to it, and a tab left with no pane goes too. Its space stays, as
         /// for a tab.
         case removePane(terminal: String)
+        /// `terminal`, started already, put where the desktop's command that starts one puts its terminal
+        /// (`Place`), in a block of its own: `pane`, or the one a tree shows it in already, as a desktop that adopted
+        /// it first made for it (app `window.rs` `adopt_layout`), which moves there.
+        case place(terminal: String, pane: String, in: Place)
+
+        enum Place: Equatable, Sendable {
+            /// A new tab `id` of space `space`, named `name` trimmed: after tab `after` while the space has it, else
+            /// last, as the desktop's `tab.new` adds one after the tab it shows (`model.rs` `insert_tab`). Its tree is
+            /// a row of the tab's id holding the block (`Tab::new`).
+            case tab(id: String, name: String, space: String, after: String?)
+            /// Beside pane `pane`, as the desktop's `pane.split` puts a new pane (`layout.rs` `Node::split`): after it
+            /// in its row or column when that runs along `axis`, the two halving its share; else in a new row or
+            /// column `container`, which takes the pane's place and size.
+            case split(pane: String, axis: Axis, container: String)
+            /// A new space `id` after the others, named `name` trimmed, made for `folder`, with one unnamed tab `tab`,
+            /// as the desktop's `space.new` adds one (`model.rs` `insert_space`).
+            case space(id: String, name: String, folder: String, tab: String)
+        }
+
+        /// The way a split runs: a row puts the new pane on the right, a column below (`layout.rs` `Axis`).
+        enum Axis: String, Equatable, Sendable {
+            case row
+            case column
+        }
+
+        /// It puts a terminal that runs already, so it is written in the layout core holds then, whatever was read
+        /// since it was made, and again after each conflict (`HerdrCoreLive`): dropped, the terminal would stay
+        /// where its labels place it.
+        var places: Bool {
+            if case .place = self { true } else { false }
+        }
     }
 
     /// The document's own JSON with `edit` made and everything else as it was; nil when what `edit` names isn't in the
     /// document. A rename changes a name alone, so nothing under a tab's root moves, and one to the name the place has
     /// changes nothing.
     func applying(_ edit: Edit) -> HerdrCoreJSON? {
-        guard case .array(var spaces)? = value["spaces"] else { return nil }
-        // An id or a name left out is the empty one the desktop reads there (`mirror.rs`, `#[serde(default)]`).
-        func named(_ id: String) -> (HerdrCoreJSON) -> Bool {
-            { ($0["id"] ?? .string("")) == .string(id) }
-        }
+        // A document never written has no spaces (`mirror.rs` `Document`, `#[serde(default)]`): only a new space goes in.
+        guard case .array(var spaces) = value["spaces"] ?? .array([]) else { return nil }
+        let named = Self.named
         func rename(_ place: inout HerdrCoreJSON, _ name: String) {
             let name = HerdrCoreJSON.string(Self.trimmed(name))
             if (place["name"] ?? .string("")) != name { place.set("name", to: name) }
@@ -337,10 +377,112 @@ struct HerdrCoreLayoutDocument: Equatable, Sendable {
                     tabs.remove(at: found.tab)
                 }
             }
+        case .place(let terminal, let pane, let place):
+            guard Self.put(terminal, pane: pane, in: place, spaces: &spaces) else { return nil }
         }
-        var edited = value
+        var edited = value == .null ? HerdrCoreJSON.object([]) : value
         edited.set("spaces", to: .array(spaces))
         return edited
+    }
+
+    /// Whether a space or tab is `id`: an id or a name left out is the empty one the desktop reads there (`mirror.rs`,
+    /// `#[serde(default)]`).
+    private static func named(_ id: String) -> (HerdrCoreJSON) -> Bool {
+        { ($0["id"] ?? .string("")) == .string(id) }
+    }
+
+    /// `Edit.place`: false when the place isn't there to put the terminal in, or is taken, or the terminal's block
+    /// can't be taken out of where it is.
+    private static func put(_ terminal: String, pane: String, in place: Edit.Place, spaces: inout [HerdrCoreJSON]) -> Bool {
+        func tabsOf(_ space: Int) -> [HerdrCoreJSON] {
+            if case .array(let tabs)? = spaces[space]["tabs"] { tabs } else { [] }
+        }
+        func shows(_ terminal: String) -> Bool {
+            spaces.indices.contains { space in tabsOf(space).contains { $0["root"]?.walk().contains { $0.blockTerminal == terminal } == true } }
+        }
+        func newTab(_ id: String, holding block: HerdrCoreJSON) -> HerdrCoreJSON {
+            .object([
+                .init(key: "id", value: .string(id)),
+                .init(key: "name", value: .string("")),
+                .init(key: "root", value: .object([
+                    .init(key: "id", value: .string(id)),
+                    .init(key: "type", value: .string("row")),
+                    .init(key: "children", value: .array([block])),
+                ])),
+            ])
+        }
+        var block = takeOut(terminal, from: &spaces) ?? .object([
+            .init(key: "id", value: .string(pane)),
+            .init(key: "type", value: .string("block")),
+            .init(key: "content", value: .object([.init(key: "terminal", value: .string(terminal))])),
+        ])
+        // A terminal shows in one block: one the desktop couldn't take out stays where it is.
+        guard !shows(terminal) else { return false }
+        // Moved, it takes the size of its new place, as the desktop's `move_pane` moves a pane.
+        block.remove("size")
+        switch place {
+        case .tab(let id, let name, let space, let after):
+            guard let index = spaces.firstIndex(where: named(space)),
+                  !spaces.indices.contains(where: { tabsOf($0).contains(where: named(id)) })
+            else { return false }
+            var made = newTab(id, holding: block)
+            made.set("name", to: .string(trimmed(name)))
+            var tabs = tabsOf(index)
+            let at = after.flatMap { after in tabs.firstIndex(where: named(after)) }.map { $0 + 1 } ?? tabs.endIndex
+            tabs.insert(made, at: at)
+            spaces[index].set("tabs", to: .array(tabs))
+        case .split(let target, let axis, let container):
+            // The first tab holding the pane, as the desktop finds it (`model.rs` `tab_of`).
+            guard let space = spaces.indices.first(where: { space in
+                tabsOf(space).contains { $0["root"]?.walk().contains { $0.nodeID == target } == true }
+            }) else { return false }
+            var tabs = tabsOf(space)
+            guard let index = tabs.firstIndex(where: { $0["root"]?.walk().contains { $0.nodeID == target } == true }),
+                  var root = tabs[index]["root"], root.split(target, along: axis.rawValue, with: block, container: container)
+            else { return false }
+            tabs[index].set("root", to: root)
+            spaces[space].set("tabs", to: .array(tabs))
+        case .space(let id, let name, let folder, let tab):
+            let made: [HerdrCoreJSON.Member] = [
+                .init(key: "id", value: .string(id)),
+                .init(key: "name", value: .string(trimmed(name))),
+                .init(key: "folder", value: .string(folder)),
+                .init(key: "tabs", value: .array([newTab(tab, holding: block)])),
+            ]
+            guard let index = spaces.firstIndex(where: named(id)) else {
+                spaces.append(.object(made))
+                return true
+            }
+            // A desktop that adopted the terminal first made the space for it, which moving it out left empty; one
+            // holding anything else is another's.
+            guard tabsOf(index).isEmpty else { return false }
+            for member in made { spaces[index].set(member.key, to: member.value) }
+        }
+        return true
+    }
+
+    /// Takes the first block of the trees that shows `terminal` out of its tab, as the desktop's `pane.close` takes a
+    /// pane out (`model.rs` `remove_pane`, `layout.rs` `Node::remove`), and returns it: its share goes back to its
+    /// neighbour, a row or column left with one child gives way to it, and a tab left with no pane goes. Its space
+    /// stays. Nil when no tree shows it, or it is a tab's root, which the desktop can't take out either.
+    private static func takeOut(_ terminal: String, from spaces: inout [HerdrCoreJSON]) -> HerdrCoreJSON? {
+        for space in spaces.indices {
+            guard case .array(var tabs)? = spaces[space]["tabs"] else { continue }
+            for index in tabs.indices {
+                guard var root = tabs[index]["root"], let block = root.walk().first(where: { $0.blockTerminal == terminal })
+                else { continue }
+                guard root.removeNode(block.nodeID) else { return nil }
+                root.collapse()
+                if root.walk().contains(where: \.isPane) {
+                    tabs[index].set("root", to: root)
+                } else {
+                    tabs.remove(at: index)
+                }
+                spaces[space].set("tabs", to: .array(tabs))
+                return block
+            }
+        }
+        return nil
     }
 
     /// A new id for a place in the layout, as the desktop makes one (`model.rs` `fresh_id`): `prefix`, `tb` for a tab,
@@ -543,6 +685,52 @@ extension HerdrCoreJSON {
     /// written shortest.
     private static func text(_ weight: Float) -> String {
         String(Double(weight))
+    }
+}
+
+extension HerdrCoreJSON {
+    /// Puts `new` beside node `target` of this tree, as `layout.rs` `Node::split` does: after it in its parent when
+    /// that runs along `axis` (`row` or `column`), the target's share halved between the two, a target sized in pixels
+    /// keeping its size and the new one taking half of 1; else, in the target's place, a new `axis` node `container`
+    /// holding the target and `new`, which takes the target's size. Whether the target was found and split.
+    mutating func split(_ target: String, along axis: String, with new: HerdrCoreJSON, container: String) -> Bool {
+        if nodeID == target { return wrap(along: axis, with: new, container: container) }
+        guard var children = nodeChildren else { return false }
+        if let index = children.firstIndex(where: { $0.nodeID == target }) {
+            if self["type"] == .string(axis) {
+                let share = (children[index].weight ?? 1) / 2
+                let half = HerdrCoreJSON.object([Member(key: "weight", value: .number(Self.text(share)))])
+                if children[index].weight != nil { children[index].set("size", to: half) }
+                var new = new
+                new.set("size", to: half)
+                children.insert(new, at: index + 1)
+            } else if !children[index].wrap(along: axis, with: new, container: container) {
+                return false
+            }
+        } else {
+            guard let index = children.indices.first(where: { children[$0].walk().contains { $0.nodeID == target } }),
+                  children[index].split(target, along: axis, with: new, container: container)
+            else { return false }
+        }
+        set("children", to: .array(children))
+        return true
+    }
+
+    /// This node, in a new `axis` node `container` that takes its place and size, beside `new`. Not one holding
+    /// `options`, which the desktop reads only on a tab's root.
+    private mutating func wrap(along axis: String, with new: HerdrCoreJSON, container: String) -> Bool {
+        guard (self["options"] ?? .null) == .null else { return false }
+        var old = self
+        let size = old["size"] ?? .null
+        old.remove("size")
+        var wrapper = HerdrCoreJSON.object([
+            Member(key: "id", value: .string(container)),
+            Member(key: "type", value: .string(axis)),
+            Member(key: "children", value: .array([old, new])),
+        ])
+        if size != .null { wrapper.set("size", to: size) }
+        self = wrapper
+        return true
     }
 }
 
