@@ -888,7 +888,8 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         await harness.transport.serve(
             CoreTest.reply(run.id, Self.made("t3", tab: tab)) + CoreTest.frame(3, Self.created("t3", tab: tab)) + CoreTest.frame(3, finished)
         )
-        try await Self.waitUntil("the run wasn't answered") { harness.model.view.shown == "t1" && harness.model.view.tabs.count == 2 }
+        // Listed, gone to, and gone: the screen is on its neighbour.
+        try await Self.waitUntil("the ended terminal's tab stayed") { harness.model.view.shown == "t2" && harness.model.view.tabs.count == 2 }
         try await Task.sleep(for: .milliseconds(150))
         let reads = try await Self.calls(harness.transport, "terminal.read")
         XCTAssertEqual(reads.count, 0)
