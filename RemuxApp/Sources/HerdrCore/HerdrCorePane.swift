@@ -67,6 +67,10 @@ struct HerdrCoreDisplay: Encodable, Equatable, Sendable {
 /// core's, as the desktop sends its own (app `hc.rs` `automatic_input`). It takes no pictures, so it answers no picture
 /// question. What the person types goes through the input route, which closes the moment the pane ends however it
 /// ends: its owner leaves it, its program ends, or its connection does.
+///
+/// A program's copy (OSC 52) goes to its owner for the phone's clipboard while the person allows it, by the desktop's
+/// rule (`HerdrPaneProducer.copiedText`): the last one of each chunk, as the desktop writes its clipboard after each
+/// (app `terminal.rs` `ingest`). A program never reads the phone's clipboard.
 actor HerdrCorePane: HerdrRendererHost {
     enum Event: Sendable {
         /// The terminal, once core's first chunk is in it, at the grid core drew that for.
@@ -75,6 +79,8 @@ actor HerdrCorePane: HerdrRendererHost {
         case resized(columns: UInt16, rows: UInt16)
         /// A chunk is in the terminal, so what its program shows may have changed, as a full-screen program's start.
         case changed
+        /// A program copied text, for the phone's clipboard.
+        case copied(String)
         /// Nothing follows.
         case ended(Ending)
     }
@@ -126,6 +132,8 @@ actor HerdrCorePane: HerdrRendererHost {
     /// The stream's channel while typing may go to it.
     private nonisolated let route = Mutex<UInt32?>(nil)
     private nonisolated let wanted: Mutex<Wanted>
+    /// The person allows programs to copy: read before each chunk is fed, as the desktop reads its setting.
+    private nonisolated let copies: Atomic<Bool>
     private let makeProducer: ProducerFactory
     /// The connection's hello offers AUTOMATIC_INPUT frames.
     private let offersAutomaticInput: Bool
@@ -150,19 +158,24 @@ actor HerdrCorePane: HerdrRendererHost {
     private var fed = 0
     private var ending: Ending?
 
-    /// `offersAutomaticInput`: the connection's hello offers AUTOMATIC_INPUT frames.
+    /// `offersAutomaticInput`: the connection's hello offers AUTOMATIC_INPUT frames. `copies`: the person allows
+    /// programs to copy.
     init(
         connection: HerdrCoreConnection,
         offersAutomaticInput: Bool,
         address: String,
         geometry: Geometry,
         display: HerdrCoreDisplay,
-        makeProducer: @escaping ProducerFactory = { try HerdrPaneProducer(columns: $0, rows: $1, images: false, answers: true) }
+        copies: Bool,
+        makeProducer: @escaping ProducerFactory = {
+            try HerdrPaneProducer(columns: $0, rows: $1, images: false, answers: true, copies: true)
+        }
     ) {
         self.connection = connection
         self.offersAutomaticInput = offersAutomaticInput
         self.address = address
         wanted = Mutex(Wanted(geometry: geometry, display: display))
+        self.copies = Atomic(copies)
         self.display = display
         self.makeProducer = makeProducer
         (updates, continuation) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
@@ -278,6 +291,11 @@ actor HerdrCorePane: HerdrRendererHost {
         Task { await apply() }
     }
 
+    /// The person allowed programs to copy, or stopped them, from the next chunk on.
+    nonisolated func allowCopies(_ allowed: Bool) {
+        copies.store(allowed, ordering: .relaxed)
+    }
+
     /// A person touched the terminal: core hears the phone's grid again, changed or not, once the stream is open.
     nonisolated func touched() {
         wanted.withLock { $0.touches &+= 1 }
@@ -390,10 +408,15 @@ actor HerdrCorePane: HerdrRendererHost {
 
     private func take(_ bytes: [UInt8]) {
         guard let producer, let terminal, let channel, let grid else { return }
+        producer.allowCopies(copies.load(ordering: .relaxed))
         guard producer.feed(bytes) == GHOSTTY_TERMINAL_PRODUCER_RESULT_OK else { return end(.undrawable) }
         // Credit once the bytes are in the terminal, not as they arrive.
         connection.credit(channel, bytes: bytes.count)
         answer(producer.takeReplies())
+        if let copy = producer.takeCopy() {
+            GhosttyRuntimeTrace.flowEvent(Self.flow, event: "copied", fields: ["terminal": address, "bytes": "\(copy.utf8.count)"])
+            continuation.yield(.copied(copy))
+        }
         fed += bytes.count
         if GhosttyRuntimeTrace.latencyEnabled {
             GhosttyRuntimeTrace.observeInboundData(Data(bytes), source: "herdrCore")

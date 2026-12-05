@@ -159,6 +159,10 @@ struct TerminalSettings: Equatable, Codable, Sendable {
     /// Vibrate when the user presses toolbar keys and Remux's buttons.
     var vibratesForKeysAndButtons: Bool
 
+    /// A program in a Herdr session may put text on the iPhone's clipboard (OSC 52). On by default, as Herdr's desktop
+    /// has its `clipboard_write`. Defaults to `true` when absent from persisted settings.
+    var allowProgramsToCopy: Bool
+
     init(
         fontSize: Float32?,
         theme: TerminalTheme,
@@ -166,7 +170,8 @@ struct TerminalSettings: Equatable, Codable, Sendable {
         zoomMultipaneWindowsByDefault: Bool = false,
         toolbarKeys: TerminalToolbarKeys = .default,
         vibratesForBellsAndAgents: Bool = true,
-        vibratesForKeysAndButtons: Bool = true
+        vibratesForKeysAndButtons: Bool = true,
+        allowProgramsToCopy: Bool = true
     ) {
         self.fontSize = Self.normalizedFontSize(fontSize)
         self.theme = theme
@@ -175,6 +180,7 @@ struct TerminalSettings: Equatable, Codable, Sendable {
         self.toolbarKeys = toolbarKeys
         self.vibratesForBellsAndAgents = vibratesForBellsAndAgents
         self.vibratesForKeysAndButtons = vibratesForKeysAndButtons
+        self.allowProgramsToCopy = allowProgramsToCopy
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -187,6 +193,7 @@ struct TerminalSettings: Equatable, Codable, Sendable {
         case toolbarKeys = "toolbarKeyPages"
         case vibratesForBellsAndAgents
         case vibratesForKeysAndButtons
+        case allowProgramsToCopy
     }
 
     // Custom decoding keeps older persisted settings (written before these keys
@@ -212,7 +219,8 @@ struct TerminalSettings: Equatable, Codable, Sendable {
             vibratesForKeysAndButtons: try container.decodeIfPresent(
                 Bool.self,
                 forKey: .vibratesForKeysAndButtons
-            ) ?? true
+            ) ?? true,
+            allowProgramsToCopy: try container.decodeIfPresent(Bool.self, forKey: .allowProgramsToCopy) ?? true
         )
     }
 

@@ -6632,6 +6632,28 @@ final class HerdrScreenModelTests: XCTestCase {
         XCTAssertEqual(harness.pasteboard.writes, ["copied text", "next"], "a hidden session wrote the clipboard")
     }
 
+    /// While the person doesn't allow programs to copy, a program's copy goes nowhere and no notice shows, as in a
+    /// Herdr core session; allowed again, the next copy goes.
+    func testAProgramsCopyGoesNowhereWhileTheSettingDoesntAllowIt() async throws {
+        var settings = TerminalSettings.default
+        settings.allowProgramsToCopy = false
+        let harness = await makeHarness(settings: settings)
+        let session = try await shownSession(harness)
+
+        await session.bridge.serve(HerdrServerScript.clipboard(Data("blocked".utf8).base64EncodedString()))
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(harness.pasteboard.writes, [])
+        XCTAssertNotEqual(
+            harness.model.terminalScreenAdapter.terminalScreenPresentationProjection.statusOverlay,
+            .notice(HerdrScreenModel.copiedNotice)
+        )
+
+        settings.allowProgramsToCopy = true
+        try harness.model.applyTerminalSettings(settings)
+        await session.bridge.serve(HerdrServerScript.clipboard(Data("allowed".utf8).base64EncodedString()))
+        try await harness.waitUntil("the copy didn't reach the clipboard") { harness.pasteboard.writes == ["allowed"] }
+    }
+
     /// A copy Herdr sent just before the app went to the background, taken by the model only after it
     /// did, isn't written: the session is no longer on screen.
     func testACopyTakenAfterTheAppWentToTheBackgroundIsntWritten() async throws {

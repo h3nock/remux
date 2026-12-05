@@ -2139,9 +2139,11 @@ final class HerdrScreenModel {
     /// left the screen has no one to write for. As in Herdr's client, a payload that isn't base64 is
     /// dropped, and the copy notice shows only after a write that wasn't a duplicate
     /// (`client/clipboard_forwarding.rs`, `selection.rs` `write_osc52_bytes`). The iPhone clipboard holds
-    /// text, so bytes that aren't UTF-8 are dropped too.
+    /// text, so bytes that aren't UTF-8 are dropped too. Nothing is written while the person doesn't allow programs
+    /// to copy, as in a Herdr core session.
     private func clipboardWritten(_ attemptID: UInt64, base64: String) {
         guard let attempt, attempt.id == attemptID, isCurrent(attempt), isOnScreen,
+              currentTerminalSettings.allowProgramsToCopy,
               let bytes = Data(base64Encoded: base64), let text = String(data: bytes, encoding: .utf8),
               clipboard.write(text)
         else { return }

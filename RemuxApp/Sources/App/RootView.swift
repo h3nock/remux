@@ -2377,6 +2377,20 @@ private struct TerminalSettingsView: View {
             }
 
             Section {
+                Toggle("Allow programs to copy", isOn: allowProgramsToCopyBinding)
+                    .tint(.accentColor)
+                    .accessibilityIdentifier("settings.allow-programs-to-copy")
+            } header: {
+                Text("Clipboard")
+            } footer: {
+                Text(
+                    "In Herdr sessions, text a program on the computer copies goes to this device's clipboard. "
+                        + "Programs can never read the clipboard."
+                )
+            }
+            .libraryHomeListRowSurface()
+
+            Section {
                 Toggle("Allow older RSA host keys", isOn: allowInsecureRSAHostKeysBinding)
                     .tint(.accentColor)
                     .accessibilityIdentifier("settings.allow-insecure-rsa")
@@ -2472,6 +2486,16 @@ private struct TerminalSettingsView: View {
             get: { settings.vibratesForKeysAndButtons },
             set: { value in
                 settings.vibratesForKeysAndButtons = value
+                sourceSettings = settings
+            }
+        )
+    }
+
+    private var allowProgramsToCopyBinding: Binding<Bool> {
+        Binding(
+            get: { settings.allowProgramsToCopy },
+            set: { value in
+                settings.allowProgramsToCopy = value
                 sourceSettings = settings
             }
         )
