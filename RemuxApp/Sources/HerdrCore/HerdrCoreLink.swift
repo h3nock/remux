@@ -143,6 +143,45 @@ final class HerdrCoreLink {
         }
     }
 
+    /// Starts `terminal` on the current connection, as the desktop's `terminal.run` does (app `hc.rs` `run`), and
+    /// returns what core answered. Sent once, and never again: whether it ran when no answer came is core's listing's
+    /// to say, on this connection or the next.
+    func run(_ terminal: HerdrCoreNewTerminal) async -> HerdrCoreRunOutcome {
+        guard case .connected(let connected) = state else { return .unanswered }
+        do {
+            let started = try await connected.connection.call("terminal.run", terminal, returning: Started.self).value
+            return .started(started.address)
+        } catch let refusal as HerdrCoreCallError {
+            return .refused(refusal)
+        } catch {
+            return .unanswered
+        }
+    }
+
+    /// `terminal.run`'s result: the new terminal's record, of which only the address is read.
+    private struct Started: Decodable, Sendable {
+        let address: String
+    }
+
+    /// The text a terminal shows, with `lines` of history above its screen, as core's `terminal.read` gives it; nil
+    /// when core doesn't give it.
+    func read(_ address: String, lines: Int) async -> String? {
+        guard case .connected(let connected) = state else { return nil }
+        let read = try? await connected.connection.call(
+            "terminal.read", Read(terminal: address, lines: lines), returning: Text.self
+        ).value
+        return read?.text
+    }
+
+    private struct Read: Encodable, Sendable {
+        let terminal: String
+        let lines: Int
+    }
+
+    private struct Text: Decodable, Sendable {
+        let text: String
+    }
+
     /// Opens core, once, from idle.
     func open() {
         guard case .idle = state else { return }
@@ -312,6 +351,47 @@ final class HerdrCoreLink {
         guard case .bridge(.program(let failure))? = error as? HerdrCoreConnectionError else { return error }
         return HerdrCoreProgramFailure(failure)
     }
+}
+
+/// A new terminal for a tab of a space, started as Herdr's desktop starts one (app `window.rs` `spawn`, `hc.rs`
+/// `run`): that computer's own shell, with the desktop's terminal identity, kept through a lost program, and labelled
+/// with its space and tab, which places it there on every screen; a desktop with no pane for it adopts it into its
+/// layout (`window.rs` `reconcile`, `adopt_layout`). It starts at the grid it will be attached at, and with the display
+/// that answers its program's questions until then. A core older than these fields ignores the ones it lacks.
+struct HerdrCoreNewTerminal: Encodable, Equatable, Sendable {
+    struct Size: Encodable, Equatable, Sendable {
+        let cols: UInt16
+        let rows: UInt16
+    }
+
+    /// None: core starts that computer's shell.
+    let argv: [String] = []
+    /// Nil starts it where core runs.
+    let cwd: String?
+    let env = ["TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "herdr"]
+    let labels: [String: String]
+    let keep = true
+    let size: Size
+    let display: HerdrCoreDisplay
+
+    /// In tab `tab` of space `space`, unseen as the desktop starts each (`herdr.seen` 0), in `folder`.
+    init(space: String, tab: String, folder: String?, grid: (columns: UInt16, rows: UInt16), display: HerdrCoreDisplay) {
+        cwd = folder
+        labels = [HerdrCoreLabel.space: space, HerdrCoreLabel.tab: tab, HerdrCoreLabel.seen: "0"]
+        size = Size(cols: grid.columns, rows: grid.rows)
+        self.display = display
+    }
+}
+
+/// What core answered a `terminal.run`. It is asked once whatever the answer: where none came, and where core
+/// refused it after all, its listing says whether the terminal runs (core keeps one whose start it gave up waiting
+/// on, `api/run.rs` `start`).
+enum HerdrCoreRunOutcome: Equatable, Sendable {
+    /// It runs at this address.
+    case started(String)
+    case refused(HerdrCoreCallError)
+    /// No answer came in time, or before the connection ended, or there was no connection to ask on.
+    case unanswered
 }
 
 /// herdr-core on the server didn't give Remux a connection.

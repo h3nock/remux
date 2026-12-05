@@ -75,6 +75,10 @@ struct HerdrCoreTerminal: Decodable, Equatable, Sendable {
     var reason: String?
     var exitCode: Int32?
     var signal: Int32?
+    /// When core made it, and when its program last ended, by the clock of the computer core runs on (`created_ms`,
+    /// `finished_ms`); nil when the record doesn't say.
+    let created: Date?
+    var finished: Date?
     var status: Status?
     /// When the status's word last changed, by the clock of the computer core runs on (`status_ms`); nil if the
     /// program never said one, or the record doesn't say.
@@ -94,6 +98,8 @@ struct HerdrCoreTerminal: Decodable, Equatable, Sendable {
         case columns = "cols"
         case exitCode = "exit_code"
         case statusChanged = "status_ms"
+        case created = "created_ms"
+        case finished = "finished_ms"
     }
 
     init(from decoder: Decoder) throws {
@@ -110,6 +116,8 @@ struct HerdrCoreTerminal: Decodable, Equatable, Sendable {
         reason = container.loose(.reason)
         exitCode = container.loose(.exitCode)
         signal = container.loose(.signal)
+        created = container.time(.created)
+        finished = container.time(.finished)
         status = container.loose(.status)
         statusChanged = container.time(.statusChanged)
         turn = container.loose(.turn) ?? 0
@@ -183,16 +191,19 @@ struct HerdrCoreEvent: HerdrCoreSequenced, Equatable {
         let reason: String?
         let exitCode: Int32?
         let signal: Int32?
+        let finished: Date?
 
-        init(reason: String?, exitCode: Int32? = nil, signal: Int32? = nil) {
+        init(reason: String?, exitCode: Int32? = nil, signal: Int32? = nil, finished: Date? = nil) {
             self.reason = reason
             self.exitCode = exitCode
             self.signal = signal
+            self.finished = finished
         }
 
         private enum CodingKeys: String, CodingKey {
             case reason, signal
             case exitCode = "exit_code"
+            case finished = "finished_ms"
         }
 
         init(from decoder: Decoder) throws {
@@ -200,6 +211,7 @@ struct HerdrCoreEvent: HerdrCoreSequenced, Equatable {
             reason = container.loose(.reason)
             exitCode = container.loose(.exitCode)
             signal = container.loose(.signal)
+            finished = container.time(.finished)
         }
     }
 
@@ -341,6 +353,7 @@ private extension HerdrCoreTerminal {
         reason = end.reason
         exitCode = end.exitCode
         signal = end.signal
+        finished = end.finished
         self.state = state
         foreground = nil
     }

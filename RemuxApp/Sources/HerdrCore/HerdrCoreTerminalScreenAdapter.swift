@@ -7,8 +7,9 @@ import GhosttyKit
 /// and the pane map every session uses, with the terminal on screen filling the terminal area, as a zoomed Herdr TUI
 /// tab draws one pane and maps the rest. The phone's terminal is a whole terminal as tmux's panes are, so typing,
 /// pastes, the mouse, the selection and links go to it, and it encodes them for the program as Herdr's desktop does.
-/// A pick in the sheet or the map, or a swipe, moves the screen there, and a tab's row renames it; creating, closing,
-/// renaming a pane and zooming come later, and the sheets leave them out until then.
+/// A pick in the sheet or the map, or a swipe, moves the screen there, a tab's row renames it, and New Tab starts a
+/// terminal in a new tab of the space; splitting, closing, renaming a pane and zooming come later, and the sheets leave
+/// them out until then.
 @MainActor
 final class HerdrCoreTerminalScreenAdapter: ObservableObject {
     private weak var model: HerdrCoreScreenModel?
@@ -415,15 +416,16 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
         return .queued
     }
 
-    /// New tabs, splits, zoom and closing come later; until then the sheets leave them out.
-    var canCreateTopLevel: Bool { false }
+    /// A space's session makes tabs; splits, zoom and closing come later, and until then the sheets leave them out.
+    var canCreateTopLevel: Bool { model?.makesTabs ?? false }
     var canSplitPane: Bool { false }
     var canZoomPane: Bool { false }
     var canCloseTopLevel: Bool { false }
     var canClosePane: Bool { false }
 
+    /// New Tab: a terminal in a new tab of the space (`HerdrCoreScreenModel.newTab`).
     func createTopLevel(inGroup group: UUID?) -> GhosttyTerminalActionOutcome {
-        .missingTarget(.host)
+        model?.newTab() == true ? .queued : .missingTarget(.host)
     }
 
     func createTopLevelGroup(from group: UUID?) -> GhosttyTerminalActionOutcome {
@@ -462,7 +464,7 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
     func answerAskedCloseConfirmation(agreed: Bool) {}
 
     func createTopLevelInteractionEffect() -> GhosttyTopologyActionInteractionEffect {
-        .none
+        GhosttyTerminalPresentationProjector.createTopLevelInteractionEffect()
     }
 
     func splitFocusedPaneInteractionEffect() -> GhosttyTopologyActionInteractionEffect {
