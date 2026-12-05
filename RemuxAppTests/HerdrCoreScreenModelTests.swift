@@ -851,6 +851,50 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(runs.count, 1)
     }
 
+    /// The new terminal's program exits with an error at once: its tab goes, the screen goes to its neighbour as when
+    /// any terminal on screen goes, and says the terminal failed to start, with the last line it wrote, as the
+    /// desktop's toast does.
+    func testANewTerminalWhoseProgramFailsAtOnceSaysItFailedToStart() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        XCTAssertTrue(harness.model.newTab())
+        let run = try await Self.call(harness.transport, "terminal.run")
+        let tab = try Self.tab(of: run)
+        let finished = CoreTest.event(7, type: "finished", terminal: "t3", data: #"{"exit_code":3,"finished_ms":1500,"reason":"exited","signal":null}"#)
+        await harness.transport.serve(
+            CoreTest.reply(run.id, Self.made("t3", tab: tab)) + CoreTest.frame(3, Self.created("t3", tab: tab)) + CoreTest.frame(3, finished)
+        )
+
+        let read = try await Self.call(harness.transport, "terminal.read")
+        XCTAssertEqual(read.params["terminal"] as? String, "t3")
+        XCTAssertEqual(read.params["lines"] as? Int, 5)
+        await harness.transport.serve(CoreTest.reply(read.id, #"{"complete":true,"how":"screen","text":"zsh: bad option\nno shell here\n\n"}"#))
+        let adapter = harness.model.terminalScreenAdapter
+        try await Self.waitUntil("the failed start wasn't told") { adapter.commandFailureEvent != nil }
+        XCTAssertEqual(adapter.commandFailureEvent?.message, "Terminal failed to start (exit code 3): no shell here")
+        XCTAssertEqual(harness.model.view.shown, "t2")
+        XCTAssertEqual(harness.model.view.tabs.map(\.id), ["a", "b"])
+    }
+
+    /// A new terminal whose program ends with an error later than 2 s after it started, as a shell left with `exit`
+    /// after a failed command does, started fine: nothing is told.
+    func testANewTerminalThatEndsLaterIsNoFailedStart() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        XCTAssertTrue(harness.model.newTab())
+        let run = try await Self.call(harness.transport, "terminal.run")
+        let tab = try Self.tab(of: run)
+        let finished = CoreTest.event(7, type: "finished", terminal: "t3", data: #"{"exit_code":1,"finished_ms":2002,"reason":"exited","signal":null}"#)
+        await harness.transport.serve(
+            CoreTest.reply(run.id, Self.made("t3", tab: tab)) + CoreTest.frame(3, Self.created("t3", tab: tab)) + CoreTest.frame(3, finished)
+        )
+        try await Self.waitUntil("the run wasn't answered") { harness.model.view.shown == "t1" && harness.model.view.tabs.count == 2 }
+        try await Task.sleep(for: .milliseconds(150))
+        let reads = try await Self.calls(harness.transport, "terminal.read")
+        XCTAssertEqual(reads.count, 0)
+        XCTAssertNil(harness.model.terminalScreenAdapter.commandFailureEvent)
+    }
+
     /// A space's session offers New Tab whatever its link's state, and asks core nothing while the link isn't
     /// connected; a terminal's session, in no space, offers none.
     func testNewTabIsASpacesAndAsksNothingWhileTheLinkIsDown() async throws {

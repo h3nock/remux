@@ -163,6 +163,25 @@ final class HerdrCoreLink {
         let address: String
     }
 
+    /// The text a terminal shows, with `lines` of history above its screen, as core's `terminal.read` gives it; nil
+    /// when core doesn't give it.
+    func read(_ address: String, lines: Int) async -> String? {
+        guard case .connected(let connected) = state else { return nil }
+        let read = try? await connected.connection.call(
+            "terminal.read", Read(terminal: address, lines: lines), returning: Text.self
+        ).value
+        return read?.text
+    }
+
+    private struct Read: Encodable, Sendable {
+        let terminal: String
+        let lines: Int
+    }
+
+    private struct Text: Decodable, Sendable {
+        let text: String
+    }
+
     /// Opens core, once, from idle.
     func open() {
         guard case .idle = state else { return }

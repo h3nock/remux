@@ -59,11 +59,11 @@ final class HerdrCorePaneSurface: TerminalPaneInputSink {
 /// Which terminal is on screen is the phone's own (`HerdrCoreSpaceView`): at first the one last shown in this space,
 /// else the first, or the session's own terminal when it is one in no space; then the one picked from the Tabs sheet,
 /// the pane map or a swipe, or the one a New Tab started once core lists it; and when the shown one goes, its
-/// neighbour. Going to another terminal leaves the one before
-/// at once, closing its stream as the desktop closes a pane that goes, and its picture stays until the next terminal
-/// has drawn. Only the session on screen, with the app not in the background, has a terminal attached: going Home or
-/// to another session leaves it the same way, and so does the app going away, while its link is paused
-/// (`HerdrCoreLinks`); coming back attaches again on the connection kept, at once, while the link subscribes again.
+/// neighbour. Going to another terminal leaves the one before at once, closing its stream as the desktop closes a pane
+/// that goes, and its picture stays until the next terminal has drawn. Only the session on screen, with the app not in
+/// the background, has a terminal attached: going Home or to another session leaves it the same way, and so does the
+/// app going away, while its link is paused (`HerdrCoreLinks`); coming back attaches again on the connection kept, at
+/// once, while the link subscribes again.
 ///
 /// A program that exits or is killed on screen moves the screen to its neighbour, as the desktop removes its pane; a
 /// session with no terminal left says why. A stream that ended otherwise waits for core's listing, as the desktop's
@@ -178,6 +178,8 @@ final class HerdrCoreScreenModel {
     /// The tab the last New Tab started a terminal for, until core lists a terminal there or a person picks another
     /// first (`newTab()`).
     private var making: String?
+    /// The terminals New Tab started, until core lists them finished (`noticeFailedStarts()`).
+    private var started: Set<String> = []
 
     /// Takes a use of the server's link now, so the link stays open from the tap on.
     init(
@@ -295,6 +297,7 @@ final class HerdrCoreScreenModel {
             view.show(made)
             GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "made", fields: ["terminal": made, "tab": making])
         }
+        noticeFailedStarts()
     }
 
     /// A space's tabs, called as the desktop calls them; a terminal in no space is one tab of its own.
@@ -645,10 +648,41 @@ final class HerdrCoreScreenModel {
         Task { [weak self] in
             let outcome = await link.run(terminal)
             GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "run", fields: ["tab": tab, "outcome": "\(outcome)"])
-            guard let self, !self.stopped, case .refused(let refusal) = outcome else { return }
-            self.terminalScreenAdapter.presentFailure("Herdr core didn't start the terminal: \(refusal.message)")
+            guard let self, !self.stopped else { return }
+            switch outcome {
+            case .started(let address):
+                self.started.insert(address)
+                self.noticeFailedStarts()
+            case .refused(let refusal):
+                self.terminalScreenAdapter.presentFailure("Herdr core didn't start the terminal: \(refusal.message)")
+            case .unanswered:
+                break
+            }
         }
         return true
+    }
+
+    /// A terminal New Tab started that core lists finished: one whose program exited with an error within 2 s of
+    /// starting failed to start, and the screen says so with the last line it wrote, as the desktop tells one it
+    /// started (app `window.rs` `notify_launch_failure`, `launch_failure`).
+    private func noticeFailedStarts() {
+        guard let link else { return }
+        for address in started {
+            guard let terminal = record(address), !terminal.isLive else { continue }
+            started.remove(address)
+            guard let code = terminal.failedStartCode else { continue }
+            Task { [weak self] in
+                let output = await link.read(address, lines: 5)
+                guard let self, !self.stopped else { return }
+                self.terminalScreenAdapter.presentFailure(Self.failedStart(code: code, output: output))
+            }
+        }
+    }
+
+    /// A failed start as the screen tells it: its exit code and the last line its program wrote.
+    private static func failedStart(code: Int32, output: String?) -> String {
+        let last = output?.split(whereSeparator: \.isNewline).last { !$0.allSatisfy(\.isWhitespace) }
+        return "Terminal failed to start (exit code \(code))" + (last.map { ": \($0)" } ?? "")
     }
 
     /// Where a new terminal of the space starts, as the desktop picks it (app `window.rs` `folder_for`): where the
@@ -1102,5 +1136,16 @@ final class HerdrCoreScreenModel {
         case .refused, .incompatible: TerminalDisconnectReason(kind: .backendUnavailable(.herdrCore), message: message)
         case .wire: TerminalDisconnectReason(kind: .runtime, message: message)
         }
+    }
+}
+
+private extension HerdrCoreTerminal {
+    /// Its program's exit code when it failed to start as the desktop tells it (app `window.rs` `launch_failure`): it
+    /// exited with an error within 2 s of core making it.
+    var failedStartCode: Int32? {
+        guard reason == "exited", let exitCode, exitCode != 0, let created, let finished,
+              (0...2).contains(finished.timeIntervalSince(created))
+        else { return nil }
+        return exitCode
     }
 }
