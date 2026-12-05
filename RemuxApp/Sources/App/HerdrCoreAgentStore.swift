@@ -29,27 +29,46 @@ final class HerdrCoreAgentStore {
     private(set) var computers: [SavedServer.ID: Computer] = [:]
     /// What each screen showing a core session looks at, by screen.
     private var looks: [UUID: (server: SavedServer.ID, terminal: String)] = [:]
+    /// The computers whose agents are the last this phone knew from before it was away: their link wasn't listing,
+    /// or the app was in the background, since they last listed.
+    @ObservationIgnored private var away: Set<SavedServer.ID> = []
 
     /// Takes a computer's link as it is now: its agents as `listed`, else those it listed last, which stay while it
-    /// comes back. A computer is shown once it has listed.
+    /// comes back. A computer is shown once it has listed. Returns what should alert for what changed while this phone
+    /// was away from it, once it lists again, against the agents it knew then (`HerdrCoreComputerAgents.alerts`): the
+    /// link alerts only for what changes while it lists.
+    @discardableResult
     func follow(
         _ serverID: SavedServer.ID,
         serverName: String,
         runtimeState: TerminalRuntimeState,
         listed: (listing: HerdrCoreListing, live: HerdrCoreLive.State, agents: HerdrCoreAgents)?,
         now: ContinuousClock.Instant = .now
-    ) {
+    ) -> [HerdrCoreAgentAlert] {
         let previous = computers[serverID]
         let agents = listed.map {
             HerdrCoreComputerAgents(listing: $0.listing, live: $0.live, agents: $0.agents, after: previous?.agents, now: now)
         } ?? previous?.agents
-        guard let agents else { return }
+        guard let agents else { return [] }
         let computer = Computer(serverName: serverName, runtimeState: runtimeState, agents: agents)
         if computer != previous { computers[serverID] = computer }
+        guard listed != nil else {
+            away.insert(serverID)
+            return []
+        }
+        guard away.remove(serverID) != nil, let previous else { return [] }
+        return agents.alerts(after: previous.agents)
+    }
+
+    /// The app went to the background: every computer's agents are the last known until it lists again, whatever
+    /// its link does meanwhile.
+    func appWentToBackground() {
+        away.formUnion(computers.keys)
     }
 
     /// The computer's link isn't held any more, or the computer is gone.
     func drop(_ serverID: SavedServer.ID) {
+        away.remove(serverID)
         if computers[serverID] != nil { computers[serverID] = nil }
     }
 

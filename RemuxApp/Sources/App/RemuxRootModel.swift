@@ -546,6 +546,12 @@ final class RemuxRootModel: ObservableObject {
         case failed(String)
     }
 
+    /// One time a person was taken to an agent in a session; each is a new one.
+    struct TerminalReveal: Equatable {
+        let session: SavedWorkspace.ID
+        let count: UInt64
+    }
+
     @Published private(set) var state: State = .loading {
         didSet { reconcileRuntimeSelection() }
     }
@@ -559,6 +565,10 @@ final class RemuxRootModel: ObservableObject {
     @Published private(set) var activeSessions: [ActiveTerminalSession] = []
     @Published private(set) var isSetupActionInProgress = false
     @Published private(set) var sessionDiscoveries: [SavedServer.ID: ServerSessionDiscovery] = [:]
+    /// The last time a person was taken to an agent in an open session: that session's screen closes what it showed
+    /// over its terminal, a file's preview, so the agent is in front and readable. The banner's window has closed
+    /// whatever was presented by then (`HerdrNotificationBannerAnchor`); a row is tapped where nothing is.
+    @Published private(set) var terminalReveal: TerminalReveal?
 
     /// The notifications of every open Herdr session, and the alerts of each computer's Herdr core agents, shown one
     /// at a time over whatever is on screen.
@@ -1833,6 +1843,7 @@ final class RemuxRootModel: ObservableObject {
         guard let space = herdrCoreAgents.computers[serverID]?.agents[terminal]?.space else { return }
         if let session = activeSessions.first(where: { $0.target.server.id == serverID && $0.target.workspace.core == space }) {
             herdrCoreModel(of: session.id)?.show(terminal, by: .agent)
+            reveal(session.id)
             showActiveSession(session.id)
             return
         }
@@ -1853,9 +1864,17 @@ final class RemuxRootModel: ObservableObject {
         }
     }
 
-    /// Shows an open Herdr session, at `paneID` when given.
+    /// Takes a person to an agent of an open Herdr session: the session, at `paneID` when given, in front of what it
+    /// showed over its terminal.
     func openHerdrSession(_ workspaceID: SavedWorkspace.ID, atPane paneID: String?, bootID: String?) {
+        guard RemuxActiveSessionCollection.containsWorkspace(workspaceID, in: activeSessions) else { return }
+        reveal(workspaceID)
         openHerdrSession(workspaceID, to: paneID.map { .place(.pane($0)) }, bootID: bootID)
+    }
+
+    /// A person is taken to an agent in the open session `id`: its screen closes what it shows over its terminal.
+    private func reveal(_ id: SavedWorkspace.ID) {
+        terminalReveal = TerminalReveal(session: id, count: (terminalReveal?.count ?? 0) &+ 1)
     }
 
     /// Shows an open Herdr session, taken to `destination` when given: the session goes there once it is on
@@ -2142,6 +2161,7 @@ final class RemuxRootModel: ObservableObject {
         if phase == .background {
             hasBeenInBackground = true
             cancelAllSessionRefreshes()
+            herdrCoreAgents.appWentToBackground()
             herdrCoreLinks.setActive(false)
         }
         // A connection can die silently while the app is suspended (the network changed, a router dropped it), and
@@ -2814,7 +2834,8 @@ final class RemuxRootModel: ObservableObject {
     }
 
     /// The server's core agents, while a screen or a session holds its link: as it lists them, the last listed while
-    /// it comes back. A refresh's use alone shows none, so a list doesn't flash up and go each time Home refreshes.
+    /// it comes back, and what changed while this phone was away alerts once it lists again. A refresh's use alone
+    /// shows none, so a list doesn't flash up and go each time Home refreshes.
     private func showHerdrCoreAgents(of serverID: SavedServer.ID, from link: HerdrCoreLink) {
         guard herdrCoreLinks.isHeld(serverID), let server = library.server(id: serverID) else {
             herdrCoreAgents.drop(serverID)
@@ -2828,12 +2849,13 @@ final class RemuxRootModel: ObservableObject {
         case .connecting, .failed, .idle:
             herdrCoreLinks.isReconnecting(serverID) ? .reconnecting(.transportLoss) : .connecting
         }
-        herdrCoreAgents.follow(
+        let whileAway = herdrCoreAgents.follow(
             serverID,
             serverName: server.displayName,
             runtimeState: runtimeState,
             listed: link.listed.map { (HerdrCoreListing(core: $0.core, live: $0.live), $0.live, link.agents) }
         )
+        if !whileAway.isEmpty { herdrCoreAlerted(serverID, whileAway) }
     }
 
     /// A core agent became blocked or finished a turn nobody looked at: its banner, as the desktop's toast, unless a

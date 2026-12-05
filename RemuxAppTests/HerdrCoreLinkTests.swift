@@ -659,8 +659,6 @@ final class HerdrCoreLinksTests: XCTestCase {
         await screen.value
     }
 
-    /// While a server's settings are being saved its link is closed even with its page on screen: opening then
-    /// would sign in to the old address with the new credential. The refresh after the save opens it.
     /// Only a screen or an open session holds a link; a refresh's use, which lets go once the link has listed, doesn't,
     /// even as the link lists for it, so what is shown of a held link alone isn't shown for a refresh.
     func testARefreshAloneDoesntHoldTheLink() async throws {
@@ -707,6 +705,8 @@ final class HerdrCoreLinksTests: XCTestCase {
         links.release(server)
     }
 
+    /// While a server's settings are being saved its link is closed even with its page on screen: opening then
+    /// would sign in to the old address with the new credential. The refresh after the save opens it.
     func testAResetLinkStaysClosedUntilARefreshOpensIt() async throws {
         let opener = FakeOpener()
         let first = await opener.bridge()

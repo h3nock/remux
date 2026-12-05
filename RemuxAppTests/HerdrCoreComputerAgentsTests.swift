@@ -104,6 +104,61 @@ final class HerdrCoreComputerAgentsTests: XCTestCase {
         XCTAssertNil(computer.status(ofSpace: HerdrCoreSessionID(core: "c0re", place: .space("s3"))))
     }
 
+    /// A sub-agent with a pane of its own has its own row and says its own state there: its parent's row doesn't take
+    /// it, so one blocked sub-agent is one blocked agent. A sub-agent with no pane under it raises it, and not the
+    /// parent above it.
+    func testASubAgentWithItsOwnPlaceSpeaksForItself() throws {
+        let computer = try Self.computer([
+            Self.record("t1", word: "working", space: "s1"),
+            Self.record("t2", word: "blocked", parent: "t1", space: "s2"),
+            Self.record("t3", word: "idle", turn: 1, seen: "1", space: "s3"),
+            Self.record("t4", word: "idle", turn: 1, seen: "1", parent: "t3", space: "s3"),
+            Self.record("t5", word: "blocked", parent: "t4"),
+            Self.record("t6", word: "idle", turn: 1, seen: "1", parent: "t3"),
+            Self.record("t7", word: "idle", turn: 1, seen: "1", parent: "t6", space: "s3"),
+            Self.record("t8", word: "working", parent: "t7"),
+        ])
+        XCTAssertEqual(computer.agents.map(\.address), ["t1", "t2", "t3", "t4", "t7"])
+        XCTAssertEqual(computer.agents.map(\.urgency), [.working, .blocked, .idle, .blocked, .working])
+        XCTAssertEqual(computer.agents.map(\.isSubAgent), [false, true, false, true, true])
+    }
+
+    /// Back after it was away, this phone alerts for what changed since it last knew the agents, as the link alerts
+    /// for a change: an agent that became blocked, or stopped working again to ask, and a turn finished since that
+    /// nobody looked at, the blocked first. An agent still as it was, a finish someone looked at, a sub-agent, and a new
+    /// agent that isn't blocked alert for nothing.
+    func testWhatChangedWhileAwayAlerts() throws {
+        let earlier = try Self.computer([
+            Self.record("t1", word: "working", turn: 1, seen: "1", space: "s1"),
+            Self.record("t2", word: "blocked", turn: 1, seen: "1", space: "s1"),
+            Self.record("t3", word: "blocked", turn: 1, seen: "1", space: "s1"),
+            Self.record("t4", word: "working", turn: 1, seen: "1", space: "s1"),
+            Self.record("t5", word: "idle", turn: 1, seen: "1", space: "s1"),
+            Self.record("t6", word: "idle", turn: 2, seen: "1", space: "s1"),
+            Self.record("t7", word: "working", turn: 1, seen: "1", space: "s1"),
+            Self.record("t8", word: "working", turn: 1, seen: "1", parent: "t7", space: "s1"),
+        ])
+        let later = try Self.computer([
+            Self.record("t1", word: "blocked", turn: 2, seen: "1", space: "s1"),
+            Self.record("t2", word: "blocked", turn: 1, seen: "1", space: "s1"),
+            Self.record("t3", word: "blocked", turn: 3, seen: "1", space: "s1"),
+            Self.record("t4", word: "idle", turn: 2, seen: "2", space: "s1"),
+            Self.record("t5", word: "idle", turn: 2, seen: "1", space: "s1"),
+            Self.record("t6", word: "idle", turn: 2, seen: "1", space: "s1"),
+            Self.record("t7", word: "working", turn: 1, seen: "1", space: "s1"),
+            Self.record("t8", word: "blocked", turn: 2, seen: "1", parent: "t7", space: "s1"),
+            Self.record("t9", word: "blocked", turn: 1, space: "s1"),
+            Self.record("t10", word: "idle", turn: 3, seen: "1", space: "s1"),
+        ], after: earlier)
+        XCTAssertEqual(later.alerts(after: earlier), [
+            HerdrCoreAgentAlert(terminal: "t1", status: .blocked),
+            HerdrCoreAgentAlert(terminal: "t3", status: .blocked),
+            HerdrCoreAgentAlert(terminal: "t9", status: .blocked),
+            HerdrCoreAgentAlert(terminal: "t5", status: .done),
+        ])
+        XCTAssertEqual(later.alerts(after: later), [])
+    }
+
     /// An agent keeps when this phone saw it take its place in the order while it keeps that place, done and idle
     /// counting as one, as the desktop stamps its rows: looking at a finished agent isn't the agent doing anything.
     func testAnAgentKeepsItsTimeWhileItKeepsItsPlace() throws {

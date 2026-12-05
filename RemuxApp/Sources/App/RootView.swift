@@ -656,6 +656,7 @@ private struct RemuxWorkspaceShell: View {
                 ActiveTerminalSessionView(
                     entry: entry,
                     isSelected: isSelected,
+                    reveal: model.terminalReveal.flatMap { $0.session == entry.id ? $0.count : nil },
                     isAppSheetPresented: (isSessionSwitcherPresented || model.connectionSetup != nil)
                         && isSelected,
                     composer: composer,
@@ -928,6 +929,9 @@ struct RemuxAppLifecycleProjection: Equatable {
 private struct ActiveTerminalSessionView: View {
     let entry: ActiveTerminalScreenEntry
     let isSelected: Bool
+    /// Changes each time a person is taken to an agent in this session (`RemuxRootModel.terminalReveal`); nil while
+    /// the last one was elsewhere.
+    let reveal: UInt64?
     let isAppSheetPresented: Bool
     let composer: GhosttyComposerModel
     let shortcutStore: ShortcutStore
@@ -947,6 +951,7 @@ private struct ActiveTerminalSessionView: View {
     init(
         entry: ActiveTerminalScreenEntry,
         isSelected: Bool,
+        reveal: UInt64?,
         isAppSheetPresented: Bool,
         composer: GhosttyComposerModel,
         shortcutStore: ShortcutStore,
@@ -962,6 +967,7 @@ private struct ActiveTerminalSessionView: View {
     ) {
         self.entry = entry
         self.isSelected = isSelected
+        self.reveal = reveal
         self.isAppSheetPresented = isAppSheetPresented
         self.composer = composer
         self.shortcutStore = shortcutStore
@@ -1000,6 +1006,9 @@ private struct ActiveTerminalSessionView: View {
                 )
                 .zIndex(1)
             }
+        }
+        .onChange(of: reveal) { _, reveal in
+            if reveal != nil { previewSession.close() }
         }
     }
 

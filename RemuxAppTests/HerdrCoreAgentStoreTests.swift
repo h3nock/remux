@@ -43,6 +43,36 @@ final class HerdrCoreAgentStoreTests: XCTestCase {
         XCTAssertNil(store.computers[mac])
     }
 
+    /// What changed while this phone was away from a computer alerts once it lists again, against the agents it knew
+    /// then: away is a stretch its link didn't list, however the link went, or the app in the background, whatever the
+    /// link did meanwhile. A first listing, and a listing that follows one, alert for nothing here: the link alerts for
+    /// what changes while it lists.
+    func testWhatChangedWhileAwayAlertsOnceTheComputerListsAgain() throws {
+        let store = HerdrCoreAgentStore()
+        let working = try Self.listed([Record.record("t1", word: "working", turn: 1, seen: "1", space: "s1")])
+        let blocked = try Self.listed([Record.record("t1", word: "blocked", turn: 2, seen: "1", space: "s1")])
+        let done = try Self.listed([Record.record("t1", word: "idle", turn: 3, seen: "1", space: "s1")])
+        XCTAssertEqual(store.follow(mac, serverName: "mac", runtimeState: .connected, listed: working), [], "first listing")
+        XCTAssertEqual(store.follow(mac, serverName: "mac", runtimeState: .connected, listed: blocked), [], "the link's")
+
+        XCTAssertEqual(store.follow(mac, serverName: "mac", runtimeState: .reconnecting(.transportLoss), listed: nil), [])
+        XCTAssertEqual(store.follow(mac, serverName: "mac", runtimeState: .connecting, listed: nil), [])
+        XCTAssertEqual(store.follow(mac, serverName: "mac", runtimeState: .connected, listed: done), [
+            HerdrCoreAgentAlert(terminal: "t1", status: .done),
+        ])
+        XCTAssertEqual(store.follow(mac, serverName: "mac", runtimeState: .connected, listed: done), [], "once")
+
+        store.appWentToBackground()
+        let asking = try Self.listed([Record.record("t1", word: "blocked", turn: 4, seen: "1", space: "s1")])
+        XCTAssertEqual(store.follow(mac, serverName: "mac", runtimeState: .connected, listed: asking), [
+            HerdrCoreAgentAlert(terminal: "t1", status: .blocked),
+        ], "back from the background with no stretch unlisted")
+
+        store.follow(mac, serverName: "mac", runtimeState: .reconnecting(.transportLoss), listed: nil)
+        store.drop(mac)
+        XCTAssertEqual(store.follow(mac, serverName: "mac", runtimeState: .connected, listed: working), [], "let go")
+    }
+
     /// What a person looks at on a computer is every screen's: a screen that looks away, or ends, takes only its own,
     /// so the link that shares it as seen hears every screen's at once, whatever order they change in.
     func testWhatIsLookedAtIsEveryScreensOnItsComputer() {
@@ -126,6 +156,19 @@ final class SessionAgentsCoreProjectionTests: XCTestCase {
         XCTAssertEqual(projection.entries[2].placeLines(namesSession: true).first, "mac · api")
         XCTAssertEqual(projection.entries[3].placeLines(namesSession: true).first, "mac · web › 1")
         XCTAssertEqual(projection.entries[3].heading, "Claude Code")
+    }
+
+    /// A working parent whose sub-agent in its own pane is blocked: one blocked agent, the sub-agent, and the parent
+    /// working, as its own pane says it.
+    func testOneBlockedSubAgentIsOneBlockedAgent() throws {
+        let mac = try computer([
+            Record.record("t1", word: "working", space: "s1"),
+            Record.record("t2", word: "blocked", parent: "t1", space: "s2"),
+        ], now: .now)
+        let projection = SessionAgentsProjection(activeSessions: [], agents: { _ in nil }, computers: [self.mac: mac])
+        XCTAssertEqual(projection.sections.map(\.group), [.blocked, .working])
+        XCTAssertEqual(projection.sections.map { $0.entries.map(\.agent.paneID) }, [["t2"], ["t1"]])
+        XCTAssertEqual(projection.summaries.first, "1 blocked · 1 working")
     }
 
     /// A pinned parent whose helper, which has no row, is blocked says blocked on its row, as it does unpinned.
