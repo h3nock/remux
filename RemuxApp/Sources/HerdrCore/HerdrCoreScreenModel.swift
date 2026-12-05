@@ -788,7 +788,10 @@ final class HerdrCoreScreenModel {
             let outcome = await link?.close(question.plan, on: core) ?? .refused(.disconnected)
             links.release(server)
             var fields = Self.traceFields(question.plan)
-            fields["outcome"] = "\(outcome)"
+            fields["outcome"] = switch outcome {
+            case .closed(let carried, let refused): "closed(scope: \(carried.scope), refused: \(refused))"
+            default: "\(outcome)"
+            }
             GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "closed", fields: fields)
             guard let self, !self.stopped else { return }
             if let message = Self.message(outcome) { self.terminalScreenAdapter.presentFailure(message) }

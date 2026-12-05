@@ -1109,6 +1109,35 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(harness.log.closed, 1)
     }
 
+    /// A terminal in no space the person closed leaves the screen once its kill is asked, as there is no layout to
+    /// write; the close keeps the link until core has answered it.
+    func testATerminalInNoSpaceThePersonClosedLeavesTheScreenOnceItsKillIsAsked() async throws {
+        let harness = try await makeHarness(extra: [HerdrCoreTerminalsTests.record("t3", pid: 13)])
+        let loose = makeSession(
+            on: harness.model.target.server, links: harness.links, opener: harness.opener, transport: harness.transport,
+            box: harness.box, place: .terminal("t3")
+        )
+        _ = try await shownTerminal(loose, "t3", channel: 4)
+        let read = try await Self.call(harness.transport, "doc.get", index: 1)
+        await harness.transport.serve(CoreTest.reply(read.id, #"{"value":\#(Self.layout),"version":1}"#))
+
+        let question = try XCTUnwrap(loose.model.sessionCloseQuestion())
+        XCTAssertEqual(question.plan.place, .terminal("t3"))
+        XCTAssertNil(question.plan.edit)
+        loose.model.close(question)
+        let kill = try await Self.call(harness.transport, "terminal.kill")
+        XCTAssertEqual(kill.params["terminal"] as? String, "t3")
+        try await Self.waitUntil("the closed terminal stayed on screen") { loose.log.closed == 1 }
+        XCTAssertNil(loose.log.states.last?.disconnectedReason, "the closed session said it ended")
+        await loose.model.stop()
+        await harness.model.stop()
+        XCTAssertTrue(harness.links.isHeld(harness.server), "the link closed under the close's kill")
+        await harness.transport.serve(CoreTest.reply(kill.id, HerdrCoreTerminalsTests.record("t3", state: "finished")))
+        try await Self.waitUntil("the close kept the link once answered") { !harness.links.isHeld(harness.server) }
+        XCTAssertEqual(loose.log.closed, 1)
+        XCTAssertEqual(harness.log.closed, 0, "the space's session was taken for closed")
+    }
+
     /// A close of the space that core met with another screen's layout, without the space, ends nothing and doesn't
     /// take the session off the screen: it says why, and that the session has ended.
     func testASpaceCloseCoreDidntTakeLeavesTheSessionSayingItEnded() async throws {
