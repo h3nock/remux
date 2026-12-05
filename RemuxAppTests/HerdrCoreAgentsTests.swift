@@ -241,6 +241,23 @@ final class HerdrCoreAgentsTests: XCTestCase {
         ])
     }
 
+    /// An agent in a floating block alerts for nothing, as the desktop alerts only for one in a pane; once its block is
+    /// a pane, its next change alerts.
+    func testAnAgentInAFloatingBlockAlertsForNothing() throws {
+        let floating = #"{"spaces":[{"id":"s1","name":"api","tabs":[{"id":"a","root":{"id":"p","type":"block","content":{"mod":"board"},"floating":[{"id":"f","content":{"terminal":"t1"}}]}}]}]}"#
+        let paned = #"{"spaces":[{"id":"s1","name":"api","tabs":[{"id":"a","root":{"id":"p","type":"block","content":{"terminal":"t1"}}}]}]}"#
+        var agents = HerdrCoreAgents()
+        func take(_ word: String, turn: UInt64, layout: String) throws -> [HerdrCoreAgentAlert] {
+            agents.take(try Self.state([Self.record("t1", word: word, turn: turn, seen: "0")], layout: layout), core: Self.core, subscription: 1)
+        }
+        _ = try take("working", turn: 0, layout: floating)
+        XCTAssertEqual(try take("blocked", turn: 0, layout: floating), [])
+        XCTAssertEqual(try take("idle", turn: 1, layout: floating), [])
+        XCTAssertEqual(agents["t1"]?.status, .done, "an agent all the same, for its tile")
+        _ = try take("working", turn: 1, layout: paned)
+        XCTAssertEqual(try take("blocked", turn: 1, layout: paned), [HerdrCoreAgentAlert(terminal: "t1", status: .blocked)])
+    }
+
     /// The state after a `missed`, and the first of another subscription, a new connection's or one made again on the
     /// same connection after the app was away, alert for nothing: what changed in between is lost. The states after
     /// them alert again.

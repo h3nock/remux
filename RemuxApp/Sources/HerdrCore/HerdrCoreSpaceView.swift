@@ -17,6 +17,8 @@ struct HerdrCoreSpaceView {
         let name: String
         /// Its live terminals, in the layout's order.
         let terminals: [String]
+        /// Those in its floating blocks (`HerdrCoreListing.Tab.floating`).
+        var floating: [String] = []
     }
 
     /// The session's tabs that hold a terminal, as last followed.

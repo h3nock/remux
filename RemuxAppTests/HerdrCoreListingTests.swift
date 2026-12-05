@@ -26,7 +26,7 @@ final class HerdrCoreListingTests: XCTestCase {
         XCTAssertEqual(listing.core, "c0re")
         XCTAssertEqual(listing.spaces, [
             Listing.Space(id: "s1", name: "work", automaticName: "/", tabs: [Listing.Tab(id: "a", terminals: ["t1"])]),
-            Listing.Space(id: "s2", name: "work", automaticName: "~", tabs: [Listing.Tab(id: "b", terminals: ["t2"])]),
+            Listing.Space(id: "s2", name: "work", automaticName: "~", tabs: [Listing.Tab(id: "b", terminals: ["t2"], floating: ["t2"])]),
             Listing.Space(id: "s3", name: "empty", automaticName: "~", tabs: []),
         ])
         XCTAssertEqual(listing.terminals, [])

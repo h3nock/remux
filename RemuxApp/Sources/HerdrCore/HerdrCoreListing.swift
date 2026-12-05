@@ -31,6 +31,13 @@ struct HerdrCoreListing: Equatable, Sendable {
         var name: String = ""
         /// Live terminals, in the tree's order, then its floating blocks', then the ones placed by their labels.
         var terminals: [String]
+        /// Those of `terminals` in its floating blocks. Each is a tile in the tab's Panes sheet like any other, but no
+        /// agent: the desktop lists, alerts for and counts in its dots only what is in a pane (app `window.rs` `agents`,
+        /// `model.rs` `alert_for`, `space_json`).
+        var floating: [String] = []
+
+        /// Its terminals in panes, the ones placed by their labels included, as the desktop adopts those into panes.
+        var panes: [String] { terminals.filter { !floating.contains($0) } }
     }
 
     /// A live terminal in no space that no other terminal started.
@@ -57,7 +64,8 @@ struct HerdrCoreListing: Equatable, Sendable {
                 name: space.name,
                 folder: space.folder,
                 tabs: space.tabs.map { tab in
-                    Tab(id: tab.id, name: tab.name, terminals: (tab.root.terminals + tab.root.floatingTerminals).filter(isLive))
+                    let floating = tab.root.floatingTerminals.filter(isLive)
+                    return Tab(id: tab.id, name: tab.name, terminals: tab.root.terminals.filter(isLive) + floating, floating: floating)
                 },
                 // The desktop names an unnamed space after the first terminal of its trees (`space_name`).
                 first: space.tabs.lazy.flatMap(\.root.terminals).first

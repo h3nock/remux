@@ -36,20 +36,22 @@ final class HerdrCoreComputerAgentsTests: XCTestCase {
         return String(decoding: try! JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]), as: UTF8.self)
     }
 
-    static func state(_ records: [String]) throws -> HerdrCoreLive.State {
+    static func state(_ records: [String], layout: String? = nil) throws -> HerdrCoreLive.State {
         let snapshot = #"{"seq":1,"terminals":[\#(records.joined(separator: ","))]}"#
         return HerdrCoreLive.State(
-            terminals: HerdrCoreTerminals(try JSONDecoder().decode(HerdrCoreTerminalSnapshot.self, from: Data(snapshot.utf8)))
+            terminals: HerdrCoreTerminals(try JSONDecoder().decode(HerdrCoreTerminalSnapshot.self, from: Data(snapshot.utf8))),
+            document: try layout.map { try HerdrCoreLayoutDocumentTests.read(#"{"value":\#($0),"version":1}"#) }
         )
     }
 
     /// The computer's agents for `records`, as the store takes them from a link that took them.
     static func computer(
         _ records: [String],
+        layout: String? = nil,
         after previous: HerdrCoreComputerAgents? = nil,
         now: ContinuousClock.Instant = .now
     ) throws -> HerdrCoreComputerAgents {
-        let state = try state(records)
+        let state = try state(records, layout: layout)
         var agents = HerdrCoreAgents()
         _ = agents.take(state, core: core, subscription: 1)
         return HerdrCoreComputerAgents(
@@ -77,6 +79,31 @@ final class HerdrCoreComputerAgentsTests: XCTestCase {
         XCTAssertEqual(computer["t1"]?.space, HerdrCoreSessionID(core: "c0re", place: .space("s1")))
         XCTAssertNil(computer["t4"])
         XCTAssertNil(computer["t5"])
+    }
+
+    /// An agent in a floating block is a tile in its tab's Panes sheet but no agent of the lists, nor of its space's
+    /// dot, nor of what alerts on return, as the desktop's come from panes alone; once its block is a pane it is one.
+    func testAnAgentInAFloatingBlockIsntListedUntilItIsAPane() throws {
+        let records = [
+            Self.record("t1", word: "working", space: "s1"),
+            Self.record("t2", word: "blocked", turn: 1, seen: "0", space: "s1"),
+        ]
+        func layout(_ root: String) -> String {
+            #"{"spaces":[{"id":"s1","name":"api","tabs":[{"id":"a","root":\#(root)}]}]}"#
+        }
+        let floating = layout(#"{"id":"p1","type":"block","content":{"terminal":"t1"},"floating":[{"id":"f","content":{"terminal":"t2"}}]}"#)
+        let paned = layout(#"{"id":"r","type":"row","children":[{"id":"p1","type":"block","content":{"terminal":"t1"}},{"id":"p2","type":"block","content":{"terminal":"t2"}}]}"#)
+        let space = HerdrCoreSessionID(core: "c0re", place: .space("s1"))
+
+        let floated = try Self.computer(records, layout: floating)
+        XCTAssertEqual(HerdrCoreListing(core: "c0re", live: try Self.state(records, layout: floating)).spaces.first?.tabs.first?.terminals, ["t1", "t2"], "still a tile")
+        XCTAssertEqual(floated.agents.map(\.address), ["t1"])
+        XCTAssertEqual(floated.status(ofSpace: space), .working)
+        XCTAssertEqual(floated.alerts(after: HerdrCoreComputerAgents()), [])
+
+        let docked = try Self.computer(records, layout: paned, after: floated)
+        XCTAssertEqual(docked.agents.map(\.address), ["t1", "t2"])
+        XCTAssertEqual(docked.status(ofSpace: space), .blocked)
     }
 
     /// A sub-agent with no pane of its own changes nothing of its parent, all the way down: blocked or working, it

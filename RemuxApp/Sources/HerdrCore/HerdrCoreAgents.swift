@@ -101,10 +101,10 @@ struct HerdrCoreAgents: Equatable, Sendable {
                 else { continue }
                 status = .done
             }
-            // Only an agent in one of the spaces is the person's business, as only one in a pane is the desktop's
-            // (`model.rs` `alert_for`).
+            // Only an agent in a pane of one of the spaces is the person's business, as only one in a pane is the
+            // desktop's (`model.rs` `alert_for`): not one in a floating block.
             if placed == nil {
-                placed = Set(HerdrCoreListing(core: core.id, live: state).spaces.lazy.flatMap(\.tabs).flatMap(\.terminals))
+                placed = Set(HerdrCoreListing(core: core.id, live: state).spaces.lazy.flatMap(\.tabs).flatMap(\.panes))
             }
             guard placed?.contains(terminal.address) == true else { continue }
             alerts.append(HerdrCoreAgentAlert(terminal: terminal.address, status: status))
