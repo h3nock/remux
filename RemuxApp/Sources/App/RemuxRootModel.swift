@@ -2246,6 +2246,28 @@ final class RemuxRootModel: ObservableObject {
         scheduleLibrarySSHPrewarm(snapshot: library)
     }
 
+    /// A Herdr core session the person closed, once its core took the close: it goes as Disconnect takes it. A space
+    /// leaves the library too, as core holds the layout without it: a program in it still ending, which a Herdr window
+    /// houses again under the same space meanwhile, is then listed as any session, not as the one closed. A terminal
+    /// in no space keeps its entry: its close lands as its kill is asked, and a kill core refuses leaves it running.
+    func leaveClosedSession(_ id: SavedWorkspace.ID) {
+        disconnectActiveSession(id)
+        guard let workspace = library.workspace(id: id), case .space? = workspace.core?.place else { return }
+        Task {
+            do {
+                try await dependencies.profileRepository.deleteWorkspace(id: id)
+                updateLibrary(try await dependencies.profileRepository.loadSnapshot())
+            } catch {
+                // Kept, the entry shows while its computer lists the space, as before the close.
+                GhosttyRuntimeTrace.flowEvent(
+                    HerdrCoreLinks.flow(workspace.serverID),
+                    event: "closedSpaceForgetFailed",
+                    fields: ["error": String(describing: error)]
+                )
+            }
+        }
+    }
+
     func deleteServer(_ id: SavedServer.ID) async {
         do {
             let deletedServer = library.server(id: id)
@@ -3086,8 +3108,7 @@ final class RemuxRootModel: ObservableObject {
                 onLooking: { [weak self, screen = UUID(), serverID = session.target.server.id] terminal in
                     self?.herdrCoreLooks(screen, at: terminal, on: serverID)
                 },
-                // A session the person closed goes as Disconnect takes it, to the next one or Home.
-                onClosed: { [weak self, id = session.id] in self?.disconnectActiveSession(id) },
+                onClosed: { [weak self, id = session.id] in self?.leaveClosedSession(id) },
                 onRuntimeStateChange: onRuntimeStateChange
             )
             // As a Herdr replacement does: its screen reports a size only when the size changes.

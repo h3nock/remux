@@ -133,8 +133,8 @@ final class HerdrCoreScreenModel {
     private let onShown: (String) -> Void
     /// Hears the terminal a person is looking at whenever it changes, nil for none (`lookedAt`).
     private let onLooking: (String?) -> Void
-    /// Hears that the session a person closed, its space or its terminal in no space, has gone as they agreed: it
-    /// leaves the screen as Disconnect leaves it, where a session that ended otherwise says so.
+    /// Hears that core took the close of the session itself, its space or its terminal in no space, that the person
+    /// agreed to (`RemuxRootModel.leaveClosedSession`), where a session that ended otherwise says so.
     private let onClosed: () -> Void
     /// A close of the session itself the person agreed to: asked of core, with the programs it ends, then answered as
     /// closed.
