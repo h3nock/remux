@@ -82,8 +82,10 @@ final class HerdrCoreScreenModel {
     private final class Attempt {
         let generation: UInt64
         let address: String
-        /// The program core listed in the terminal as the attach began; a kept terminal's next one is another.
-        let pid: UInt32?
+        /// The program core listed in the terminal as the attach began; a kept terminal's next one is another. Nil once
+        /// core refused the attach as unavailable before the link listed again on return: unknown, so whatever program
+        /// the link lists then is attached.
+        var pid: UInt32?
         /// Made for a kept terminal's next program, after an attach that waited for it.
         let resumes: Bool
         let pane: HerdrCorePane
@@ -284,8 +286,9 @@ final class HerdrCoreScreenModel {
         guard let measurement else { return }
         var restarted = false
         if let attempt {
-            // As the desktop reattaches a pane whose terminal has a program again (app `window.rs` `tend_terminals`).
-            let record = listed.live.terminals[wanted]
+            // As the desktop reattaches a pane whose terminal has a program again (app `window.rs` `tend_terminals`),
+            // which only the current subscription can say.
+            let record = link?.listed?.live.terminals[wanted]
             restarted = attempt.ending != nil && record?.isLive == true && record?.pid != nil && record?.pid != attempt.pid
             guard attempt.generation != connected.generation || restarted else { return }
         }
@@ -373,6 +376,10 @@ final class HerdrCoreScreenModel {
                 // Gone between being listed and being attached, as the desktop's pane goes (`terminal.rs` `attached`).
                 lastEnd = Self.reason(attachRefused: refusal)
                 ended.insert(attempt.address)
+            case .refused(let refusal) where refusal.kind == "unavailable" && link?.listed == nil:
+                // Attached on return from the listing before: the link's listing says whether the terminal waits for
+                // its next program, and attaches it again if it lists one.
+                attempt.pid = nil
             case .refused(let refusal) where refusal.kind == "unavailable" && isBetweenPrograms(attempt.address):
                 // A kept terminal waiting for its next program: core lists it when it has one.
                 break

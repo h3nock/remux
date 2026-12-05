@@ -58,6 +58,25 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertTrue(harness.model.surface?.renderer === shown, "the picture went before the new attach drew")
     }
 
+    /// The link drops and opens again: a session that isn't shown stays unattached on the new connection until it is
+    /// shown.
+    func testANewConnectionAttachesNothingForASessionOffScreen() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        harness.model.setSelected(false)
+        let second = await harness.opener.bridge()
+        await harness.transport.finishServing()
+        try await Self.serveCore(second)
+        try await Self.waitUntil("the new connection didn't list") { harness.model.isConnected && harness.links.link(harness.server)?.listed != nil }
+        try await Task.sleep(for: .milliseconds(200))
+        let attaches = try await Self.calls(second, "terminal.attach")
+        XCTAssertEqual(attaches.count, 0, "a reconnect attached a session nobody looks at")
+
+        harness.model.setSelected(true)
+        let attach = try await Self.call(second, "terminal.attach")
+        XCTAssertEqual(attach.params["terminal"] as? String, "t1")
+    }
+
     /// The link pauses behind the app and resumes on return: a session that isn't shown stays unattached once the link
     /// lists again, until it is shown.
     func testComingBackAttachesNothingForASessionOffScreen() async throws {
@@ -138,6 +157,74 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         let attach = try await Self.call(harness.transport, "terminal.attach", index: 2)
         XCTAssertEqual(attach.params["terminal"] as? String, "t2")
         XCTAssertNil(harness.model.failure)
+    }
+
+    /// A kept terminal that lost its program while the app was away is refused on return before the link lists again:
+    /// the screen waits for the listing, which shows it waiting for its next program, and attaches it again once core
+    /// starts one.
+    func testAKeptTerminalThatLostItsProgramWhileAwayIsWaitedForOnReturn() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4)
+
+        Self.appLeaves(harness)
+        Self.appReturns(harness)
+        try await Self.refuseAsBetweenPrograms(try await Self.call(harness.transport, "terminal.attach", index: 1), on: harness.transport)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNil(harness.model.failure, "judged by the listing before the app left")
+        Self.assertWaitsWithThePicture(harness, shown)
+
+        try await Self.serveSubscription(harness.transport, index: 1, channel: 5, records: [HerdrCoreTerminalsTests.record("t1"), HerdrCoreTerminalsTests.record("t2", pid: 12)])
+        try await Self.waitUntil("the link didn't list again") { harness.links.link(harness.server)?.listed != nil }
+        try await Task.sleep(for: .milliseconds(100))
+        var attaches = try await Self.calls(harness.transport, "terminal.attach")
+        XCTAssertEqual(attaches.count, 2, "attached a terminal with no program")
+        XCTAssertNil(harness.model.failure)
+        Self.assertWaitsWithThePicture(harness, shown)
+
+        let restarted = #"{"jsonrpc":"2.0","method":"event","params":{"data":\#(HerdrCoreTerminalsTests.record("t1", pid: 21)),"seq":10,"terminal":"t1","type":"restarted"}}"#
+        await harness.transport.serve(CoreTest.frame(5, restarted + "\n"))
+        let again = try await Self.call(harness.transport, "terminal.attach", index: 2)
+        XCTAssertEqual(again.params["terminal"] as? String, "t1")
+        attaches = try await Self.calls(harness.transport, "terminal.attach")
+        XCTAssertEqual(attaches.count, 3)
+    }
+
+    /// Refused as unavailable on return while the link lists the terminal's program still: once the link lists, the
+    /// screen attaches once more, and a second refusal is the session's failure, as one is in front.
+    func testAnAttachRefusedOnReturnWhileItsProgramRunsFailsOnceTheLinkLists() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+
+        Self.appLeaves(harness)
+        Self.appReturns(harness)
+        try await Self.refuseAsBetweenPrograms(try await Self.call(harness.transport, "terminal.attach", index: 1), on: harness.transport)
+        try await Self.serveSubscription(harness.transport, index: 1, channel: 5)
+        let again = try await Self.call(harness.transport, "terminal.attach", index: 2)
+        XCTAssertEqual(again.params["terminal"] as? String, "t1")
+        XCTAssertNil(harness.model.failure)
+
+        try await Self.refuseAsBetweenPrograms(again, on: harness.transport)
+        try await Self.waitUntil("a second refusal wasn't a failure") { harness.model.failure != nil }
+    }
+
+    /// Back in front only for a moment, the app goes behind again without becoming active: the attach that went is left
+    /// and closed once core answers it, and the link, still paused, subscribes to nothing.
+    func testAGlimpseOfTheAppLeavesNoViewerAndNoSubscription() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4)
+
+        Self.appLeaves(harness)
+        harness.model.handleAppLifecyclePhase(.inactive)
+        let attach = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        harness.model.handleAppLifecyclePhase(.background)
+        await Self.answer(attach, on: harness.transport, channel: 9, "$ glimpse")
+        try await CoreTest.waitForWritten(harness.transport) { $0.contains(.close(9)) }
+
+        let subscriptions = try await Self.calls(harness.transport, "events.subscribe")
+        XCTAssertEqual(subscriptions.count, 1, "subscribed while the app stayed away")
+        XCTAssertTrue(harness.model.surface?.renderer === shown, "the last picture went")
+        XCTAssertNil(harness.model.failure)
+        XCTAssertNil(harness.model.linkFailure)
     }
 
     /// Quick flips between behind and in front, with core's answers on their way, leave one viewer and one
@@ -641,10 +728,28 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         harness.model.handleAppLifecyclePhase(.background)
     }
 
-    /// The app comes back to the front, as the root tells it.
+    /// The app comes back to the front, as iOS and the root tell it: the session hears the app inactive first, then
+    /// the links and the session hear it active.
     private static func appReturns(_ harness: Harness) {
+        harness.model.handleAppLifecyclePhase(.inactive)
         harness.links.setActive(true)
         harness.model.handleAppLifecyclePhase(.active)
+    }
+
+    /// The session waits as it does in front for a kept terminal's next program: its last picture stays with the Tabs
+    /// and Panes, and the keys go nowhere.
+    private static func assertWaitsWithThePicture(_ harness: Harness, _ shown: TerminalPaneRenderer) {
+        XCTAssertEqual(harness.model.stateTraceLabel, "lost")
+        XCTAssertEqual(harness.model.runtimePhase, .running)
+        XCTAssertTrue(harness.model.surface?.renderer === shown, "the last picture went")
+        XCTAssertTrue(harness.model.terminalScreenAdapter.terminalInteractionProjection.isInputAvailable, "the wait took the Tabs and Panes")
+        XCTAssertFalse(harness.model.isInputAvailable)
+    }
+
+    /// Core refuses `attach` of t1 as a kept terminal waiting for its next program.
+    private static func refuseAsBetweenPrograms(_ attach: Call, on transport: FakeBridgeTransport) async throws {
+        let refusal = #"{"code":-32000,"data":{"hint":"retry after the restarted event","kind":"unavailable"},"message":"t1 is lost, waiting for its new shell"}"#
+        await transport.serve(CoreTest.frame(0, #"{"error":\#(refusal),"id":\#(attach.id),"jsonrpc":"2.0"}"#))
     }
 
     /// Answers the `index`th subscription with `records` (t1 and t2) on `channel`, and the read of the layout asked with

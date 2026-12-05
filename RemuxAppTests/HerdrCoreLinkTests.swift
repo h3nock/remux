@@ -578,6 +578,26 @@ final class HerdrCoreLinksTests: XCTestCase {
         await screen.value
     }
 
+    /// A link put in use while the app is away isn't opened behind it; back in front it opens.
+    func testALinkUsedWhileAwayOpensOnReturn() async throws {
+        let opener = FakeOpener()
+        let transport = await opener.bridge()
+        let links = Self.links(opener)
+        links.setActive(false)
+        let screen = Task { await links.hold(server) }
+        try await Task.sleep(for: .milliseconds(50))
+        let opened = await opener.opened
+        XCTAssertEqual(opened, 0, "opened behind the app")
+
+        links.setActive(true)
+        try await opener.waitForOpenings(1)
+        await transport.serve(try CoreTest.hello() + HerdrCoreLinkTests.subscribed(terminals: ["t1"]))
+        try await HerdrCoreLinkTests.serveDocument(transport, version: 1)
+        try await Self.waitUntil { links.link(server)?.listed != nil }
+        screen.cancel()
+        await screen.value
+    }
+
     /// Quick flips between behind and in front leave one subscription on core: each one the link leaves is closed,
     /// one core answers after the link left it included, whichever way the flips meet the link's own steps.
     func testQuickFlipsLeaveOneSubscription() async throws {
