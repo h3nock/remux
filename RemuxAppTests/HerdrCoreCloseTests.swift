@@ -227,8 +227,8 @@ final class HerdrCoreCloseTests: XCTestCase {
                        "“build” will close, and 2 programs will end.")
         XCTAssertEqual(HerdrCoreCloseQuestion(plan: try Self.plan(.pane("t5"))).confirmation.message,
                        "Tab 1 will close, and 1 program will end.")
-        XCTAssertEqual(HerdrCoreCloseQuestion(plan: try Self.plan(.pane("t7"))).confirmation, GhosttyCloseConfirmation(
-            title: "Close Pane?", message: "The pane will close, and 1 program will end.", action: "Close Pane"
+        XCTAssertEqual(HerdrCoreCloseQuestion(plan: try Self.plan(.pane("t7")), pane: "api").confirmation, GhosttyCloseConfirmation(
+            title: "Close Pane?", message: "“api” will close, and 1 program will end.", action: "Close Pane"
         ))
         XCTAssertEqual(HerdrCoreCloseQuestion(plan: try Self.plan(.pane("t9"))).confirmation, GhosttyCloseConfirmation(
             title: "Close Session?", message: "“loose” and 1 program it started will end.", action: "Close Session"

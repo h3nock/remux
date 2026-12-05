@@ -133,6 +133,17 @@ final class HerdrCoreScreenModel {
     private let onShown: (String) -> Void
     /// Hears the terminal a person is looking at whenever it changes, nil for none (`lookedAt`).
     private let onLooking: (String?) -> Void
+    /// Hears that the session a person closed, its space or its terminal in no space, has gone as they agreed: it
+    /// leaves the screen as Disconnect leaves it, where a session that ended otherwise says so.
+    private let onClosed: () -> Void
+    /// A close of the session itself the person agreed to: asked of core, with the programs it ends, then answered as
+    /// closed.
+    private var sessionClose: SessionClose?
+
+    private enum SessionClose {
+        case asked(ends: Set<String>)
+        case closed
+    }
     /// The terminal `onLooking` last heard of.
     private var looked: String?
     /// The terminal this space showed last.
@@ -192,6 +203,7 @@ final class HerdrCoreScreenModel {
         remembered: String?,
         onShown: @escaping (String) -> Void,
         onLooking: @escaping (String?) -> Void = { _ in },
+        onClosed: @escaping () -> Void = {},
         clipboard: TerminalClipboard = .general,
         onRuntimeStateChange: @escaping (TerminalRuntimeStateUpdate) -> Void
     ) {
@@ -203,6 +215,7 @@ final class HerdrCoreScreenModel {
         self.remembered = remembered
         self.onShown = onShown
         self.onLooking = onLooking
+        self.onClosed = onClosed
         self.onRuntimeStateChange = onRuntimeStateChange
         settings = target.terminalSettings
         terminalScreenAdapter.attach(to: self)
@@ -330,6 +343,21 @@ final class HerdrCoreScreenModel {
             // Only the current subscription's listing says a session has none: one opened during a return has none
             // shown until the link lists again.
             guard link?.listed != nil else { return }
+            switch sessionClose {
+            case .asked(let ends)? where link?.listed?.live.closing.isDisjoint(with: ends) != false:
+                // Nothing is said until core takes the close.
+                if let attempt { leave(attempt) }
+                return
+            case .asked?, .closed?:
+                // Core took it: it holds the layout without the session, and its programs are asked to end
+                // (`HerdrCoreLive.State.closing`), as the desktop takes a space off once it closes it; or core answered.
+                if let attempt { leave(attempt) }
+                GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "sessionClosed", fields: [:])
+                onClosed()
+                return
+            case nil:
+                break
+            }
             failure = lastEnd ?? TerminalDisconnectReason(kind: .sessionEnded, message: "Herdr core lists no terminal of this session")
             if let attempt { leave(attempt) }
             return
@@ -746,7 +774,8 @@ final class HerdrCoreScreenModel {
         switch planned {
         case .success(let plan):
             GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "closeAsked", fields: Self.traceFields(plan))
-            return HerdrCoreCloseQuestion(plan: plan)
+            guard case .pane(let address) = target, plan.scope == .pane else { return HerdrCoreCloseQuestion(plan: plan) }
+            return HerdrCoreCloseQuestion(plan: plan, pane: terminalScreenAdapter.paneTitle(of: address))
         case .failure(let refusal):
             GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "closeRefused", fields: ["refusal": "\(refusal)"])
             if let message = refusal.message { terminalScreenAdapter.presentFailure(message) }
@@ -754,16 +783,34 @@ final class HerdrCoreScreenModel {
         }
     }
 
-    /// Closes what the person agreed to, worked out again first; the screen says what kept it from closing.
+    /// Closes what the person agreed to, worked out again first; the screen says what kept it from closing. A close
+    /// of the session itself, its space or its terminal in no space, takes the session off the screen once core takes
+    /// it (`onClosed`); short of that, the session says what came of it as it says any end. The close holds the link
+    /// until core has answered it, so a session that leaves the screen meanwhile doesn't cut its kills.
     func close(_ question: HerdrCoreCloseQuestion) {
         let core = session.core
-        Task { [weak self, link] in
+        let server = target.server.id
+        switch question.plan.scope {
+        case .space, .terminal: sessionClose = .asked(ends: question.plan.ends)
+        case .tab, .pane: break
+        }
+        GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "closeAgreed", fields: Self.traceFields(question.plan))
+        _ = links.use(server)
+        Task { [weak self, link, links] in
             let outcome = await link?.close(question.plan, on: core) ?? .refused(.disconnected)
+            links.release(server)
             var fields = Self.traceFields(question.plan)
             fields["outcome"] = "\(outcome)"
             GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "closed", fields: fields)
-            guard let self, !self.stopped, let message = Self.message(outcome) else { return }
-            self.terminalScreenAdapter.presentFailure(message)
+            guard let self, !self.stopped else { return }
+            if let message = Self.message(outcome) { self.terminalScreenAdapter.presentFailure(message) }
+            guard self.sessionClose != nil else { return }
+            if case .closed = outcome, Self.message(outcome) == nil {
+                self.sessionClose = .closed
+            } else {
+                self.sessionClose = nil
+            }
+            self.linkChanged()
         }
     }
 

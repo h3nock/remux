@@ -490,6 +490,9 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
         .accessibilityAction(named: Text("Disconnect from Remux")) {
             onDisconnectSession(session.id)
         }
+        .accessibilityActions {
+            closeCoreSessionAction(session)
+        }
     }
 
     /// A Herdr core session is one of its core's spaces, which its row renames as a Herdr session's row renames a

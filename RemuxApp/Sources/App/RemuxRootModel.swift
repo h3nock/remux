@@ -3086,6 +3086,8 @@ final class RemuxRootModel: ObservableObject {
                 onLooking: { [weak self, screen = UUID(), serverID = session.target.server.id] terminal in
                     self?.herdrCoreLooks(screen, at: terminal, on: serverID)
                 },
+                // A session the person closed goes as Disconnect takes it, to the next one or Home.
+                onClosed: { [weak self, id = session.id] in self?.disconnectActiveSession(id) },
                 onRuntimeStateChange: onRuntimeStateChange
             )
             // As a Herdr replacement does: its screen reports a size only when the size changes.

@@ -319,6 +319,8 @@ enum HerdrCoreCloseOutcome: Equatable, Sendable {
 /// A close as the person is asked it: the plan, and its question.
 struct HerdrCoreCloseQuestion: Equatable, Sendable {
     let plan: HerdrCoreClosePlan
+    /// For a pane's close, the pane as its tile names it.
+    var pane: String? = nil
 
     /// The question, in the words of the neighbouring sessions' (`HerdrCloseConfirmation.dialog`): what closes, and how
     /// many programs end with it.
@@ -339,7 +341,11 @@ struct HerdrCoreCloseQuestion: Equatable, Sendable {
                 action: "Close Tab"
             )
         case .pane:
-            return GhosttyCloseConfirmation(title: "Close Pane?", message: "The pane will close\(ending).", action: "Close Pane")
+            return GhosttyCloseConfirmation(
+                title: "Close Pane?",
+                message: "\(pane.map { "“\($0)”" } ?? "The pane") will close\(ending).",
+                action: "Close Pane"
+            )
         case .terminal(let name):
             let others = plan.ends.count - 1
             return GhosttyCloseConfirmation(
