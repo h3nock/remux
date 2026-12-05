@@ -103,7 +103,8 @@ enum HerdrCoreLayoutWrite: Equatable, Sendable {
     case notFound
     /// Core refused it for another reason than a newer layout, and holds the one shown.
     case refused(HerdrCoreCallError)
-    /// Neither the write nor the read after it was answered: core's next change of the layout says whether it holds it.
+    /// Core didn't answer: neither the write nor the read after it, or, for a write that ends terminals, the write
+    /// itself, whatever the layout read back. Core's next change of the layout says whether it holds it.
     case unanswered
     /// The connection ended first: the next connection's read says whether core holds it.
     case ended
@@ -394,9 +395,9 @@ private actor Keeper {
     /// last read or written, at its version. What core holds then is what's shown: the written layout at once, as the
     /// desktop takes its own write (`Outcome::Written`); after a conflict, or a write whose fate isn't known, what core
     /// holds now, read straight away, as the desktop's next read takes it. A write that ends `closing` counts as
-    /// written only by core's answer, or, for one whose answer was lost, by reading back what it wrote: after a
-    /// conflict the same layout is another screen's, which may have taken those terminals out to keep them running
-    /// (app `window.rs` `TerminalChange::Park`). Throws only what ended the connection.
+    /// written only by core's own answer: the same layout read back after a conflict, or after an answer lost, which
+    /// may be a conflict that came late, can be another screen's, which may have taken those terminals out to keep
+    /// them running (app `window.rs` `TerminalChange::Park`). Throws only what ended the connection.
     private func perform(
         _ edit: HerdrCoreLayoutDocument.Edit,
         in layout: HerdrCoreLayoutDocument,
@@ -437,12 +438,13 @@ private actor Keeper {
         }
         // The desktop says the layout changed elsewhere whenever what core holds isn't what it meant to write, after a
         // conflict and after a write core never answered alike (app `window.rs` `documents_updated`).
-        guard now.value != value || (conflicted && !closing.isEmpty) else {
-            wrote(now, closing: closing)
+        if now.value == value, closing.isEmpty {
+            wrote(now)
             return .written
         }
         took(result)
-        return .changedElsewhere
+        // A close core never answered claims nothing, whatever core holds now.
+        return conflicted || closing.isEmpty ? .changedElsewhere : .unanswered
     }
 
     /// A close the layout took: each terminal asked to end, and its call.

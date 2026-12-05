@@ -545,22 +545,31 @@ final class HerdrCoreLiveTests: XCTestCase {
         XCTAssertEqual(state.closing, [])
     }
 
-    /// A close's write whose answer was lost is settled by reading back: core holding the layout it wrote, its
-    /// terminals are asked to end, once.
-    func testAnUnansweredWriteTheLayoutHoldsEndsTheClosesTerminals() async throws {
-        let clock = ManualClock()
-        let (transport, watcher, live) = try await following(version: 7, Self.twoTabs, clock: clock)
-        let asked = try HerdrCoreClosePlan(.tab(id: "a", holding: "t1"), in: try await watcher.state { _ in true })
-        async let outcome = live.close(asked)
-        try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set"])
-        clock.advance(by: .seconds(11))
-        try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set", "doc.get"])
-        await transport.serve(CoreTest.reply(5, Self.result(version: 8, Self.oneTab)))
-        let killed = try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set", "doc.get", "terminal.kill"])
-        XCTAssertEqual(killed.last?.params, #"{"terminal":"t1"}"#)
-        await transport.serve(CoreTest.reply(6, HerdrCoreTerminalsTests.record("t1", state: "finished")))
-        let done = await outcome
-        XCTAssertEqual(done, .closed(refused: [:]))
+    /// A close's write whose answer was lost ends nothing, even when the layout read back is the one it meant: that
+    /// may be another screen's, as a conflict that comes late shows. What core holds is shown, and the screen claims
+    /// nothing.
+    func testAnUnansweredCloseWriteEndsNothingWhateverTheLayoutHolds() async throws {
+        // Read back as the close meant it, which a late conflict leaves with another screen's Park, and otherwise.
+        for readBack in [Self.oneTab, Self.twoTabs] {
+            let clock = ManualClock()
+            let (transport, watcher, live) = try await following(version: 7, Self.twoTabs, clock: clock)
+            let asked = try HerdrCoreClosePlan(.tab(id: "a", holding: "t1"), in: try await watcher.state { _ in true })
+            async let outcome = live.close(asked)
+            try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set"])
+            clock.advance(by: .seconds(11))
+            try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set", "doc.get"])
+            await transport.serve(CoreTest.frame(0, Self.conflict(4)))
+            await transport.serve(CoreTest.reply(5, Self.result(version: 8, readBack)))
+            try await Task.sleep(for: .milliseconds(100))
+            let calls = try await Self.calls(transport)
+            XCTAssertEqual(calls.map(\.method), Self.reads(2) + ["doc.set", "doc.get"])
+            // A kill that went anyway is answered, so the close can finish and say what came of it.
+            if calls.contains(where: { $0.method == "terminal.kill" }) { await transport.serve(CoreTest.reply(6, "{}")) }
+            let done = await outcome
+            XCTAssertEqual(done, .notWritten(.unanswered), "nothing is claimed of a close core never answered")
+            let state = try await watcher.state { $0.document?.version == 8 }
+            XCTAssertEqual(state.closing, [])
+        }
     }
 
     /// A terminal its labels placed, which the layout doesn't hold, ends without a write.
