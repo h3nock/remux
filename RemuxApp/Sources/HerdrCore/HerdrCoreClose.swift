@@ -87,6 +87,8 @@ struct HerdrCoreClosePlan: Equatable, Sendable {
     let ends: Set<String>
     /// The tabs that leave the layout with it, by id, those with no program in them included.
     let tabs: Set<String>
+    /// The session it takes off: the space it closes, or the terminal in no space it ends; nil for a tab or a pane.
+    let place: HerdrCoreSessionID.Place?
 
     /// Whether this plan, worked out again once the person agreed to `asked`, does no more than they agreed to: it
     /// ends no other program, and takes no more of the layout: no other tab, as one added to a space since, nor a
@@ -129,6 +131,7 @@ struct HerdrCoreClosePlan: Equatable, Sendable {
         kills = part.kills
         ends = model.ending(part.kills)
         tabs = part.tabs
+        place = part.place
     }
 
     /// The layout as the desktop would hold it, for working a plan out.
@@ -219,14 +222,16 @@ struct HerdrCoreClosePlan: Equatable, Sendable {
             return nil
         }
 
-        typealias Part = (scope: Scope, edit: HerdrCoreLayoutDocument.Edit?, kills: [String], tabs: Set<String>)
+        typealias Part = (
+            scope: Scope, edit: HerdrCoreLayoutDocument.Edit?, kills: [String], tabs: Set<String>, place: HerdrCoreSessionID.Place?
+        )
 
         func space(_ space: Int) -> Part {
             let listed = listing.spaces[space]
             let kills = Self.unique(tabs[space].flatMap { $0.tree + $0.labelled })
             let edit = space < document.spaces.count ? HerdrCoreLayoutDocument.Edit.removeSpace(id: listed.id) : nil
             let gone = Set(listed.tabs.compactMap(\.id))
-            return (.space(name: listed.name, tabs: tabs[space].filter(\.isShown).count), edit, kills, gone)
+            return (.space(name: listed.name, tabs: tabs[space].filter(\.isShown).count), edit, kills, gone, .space(listed.id))
         }
 
         func tab(_ index: Int, in space: Int) -> Part {
@@ -235,7 +240,7 @@ struct HerdrCoreClosePlan: Equatable, Sendable {
             let tab = tabs[space][index]
             let listed = listing.spaces[space].tabs[index]
             let edit = tab.isStored ? listed.id.map(HerdrCoreLayoutDocument.Edit.removeTab(id:)) : nil
-            return (.tab(name: listed.name, number: index + 1), edit, Self.unique(tab.tree + tab.labelled), Set([listed.id].compactMap { $0 }))
+            return (.tab(name: listed.name, number: index + 1), edit, Self.unique(tab.tree + tab.labelled), Set([listed.id].compactMap { $0 }), nil)
         }
 
         func pane(_ address: String, in index: Int, of space: Int) throws(HerdrCoreCloseRefusal) -> Part {
@@ -247,13 +252,13 @@ struct HerdrCoreClosePlan: Equatable, Sendable {
                 throw .notClosable
             }
             guard tab.panes > 1 else { return self.tab(index, in: space) }
-            return (.pane, tab.tree.contains(address) ? .removePane(terminal: address) : nil, [address], [])
+            return (.pane, tab.tree.contains(address) ? .removePane(terminal: address) : nil, [address], [], nil)
         }
 
         /// A terminal in no space, listed as a session of its own.
         func loose(_ address: String) throws(HerdrCoreCloseRefusal) -> Part {
             guard let terminal = listing.terminals.first(where: { $0.address == address }) else { throw .gone }
-            return (.terminal(name: terminal.name), nil, helpers(of: address), [])
+            return (.terminal(name: terminal.name), nil, helpers(of: address), [], .terminal(address))
         }
 
         /// `address`, and the live terminals it started that have neither a pane nor a space label, and theirs, as
@@ -304,8 +309,9 @@ struct HerdrCoreClosePlan: Equatable, Sendable {
 
 /// What came of a close the person agreed to.
 enum HerdrCoreCloseOutcome: Equatable, Sendable {
-    /// The layout holds it, and each terminal was asked to end once; those core refused to end, with why.
-    case closed(refused: [String: HerdrCoreCallError])
+    /// The layout holds the plan carried out, the one worked out again, and each of its terminals was asked to end once;
+    /// those core refused to end, with why.
+    case closed(HerdrCoreClosePlan, refused: [String: HerdrCoreCallError])
     /// Worked out again, it now ends more, or takes more of the layout, than the person agreed to: nothing changed.
     case grown(HerdrCoreClosePlan)
     case refused(HerdrCoreCloseRefusal)

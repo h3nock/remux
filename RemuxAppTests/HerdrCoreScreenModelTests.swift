@@ -1131,6 +1131,50 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(kills.count, 0)
     }
 
+    /// A close asked as the space's, which a tab added before the person agreed narrows to its tab, takes only the tab
+    /// off: the session stays on its other tab, and once that ends by itself, before the close's answer or after it,
+    /// the session says it ended, as any end.
+    func testACloseNarrowedToATabLeavesTheSessionToSayALaterEnd() async throws {
+        for endsBeforeTheAnswer in [false, true] {
+            let harness = try await makeHarness()
+            _ = try await shownTerminal(harness, "t1", channel: 4)
+            let read = try await Self.call(harness.transport, "doc.get", index: 1)
+            let single = #"{"spaces":[{"id":"s","tabs":[{"id":"a","root":{"id":"p1","type":"block","content":{"terminal":"t1"}}}]}]}"#
+            await harness.transport.serve(CoreTest.reply(read.id, #"{"value":\#(single),"version":2}"#))
+            try await Self.waitUntil("the space didn't hold one tab") { harness.model.view.tabs.count == 1 }
+            XCTAssertTrue(harness.model.askToClose(.tab(id: "a", holding: "t1")))
+            let question = try XCTUnwrap(harness.model.askedClose)
+            guard case .space = question.plan.scope else { return XCTFail("asked \(question.plan.scope)") }
+            await harness.transport.serve(CoreTest.frame(3, CoreTest.event(6, type: "doc", data: #"{"name":"herdr-app","version":3}"#)))
+            let refreshed = try await Self.call(harness.transport, "doc.get", index: 2)
+            await harness.transport.serve(CoreTest.reply(refreshed.id, #"{"value":\#(Self.layout),"version":3}"#))
+            try await Self.waitUntil("the tab added didn't show") { harness.model.view.tabs.count == 2 }
+
+            harness.model.answerAskedClose(agreed: true)
+            let write = try await Self.call(harness.transport, "doc.set")
+            await harness.transport.serve(CoreTest.reply(write.id, #"{"version":4}"#))
+            let kill = try await Self.call(harness.transport, "terminal.kill")
+            XCTAssertEqual(kill.params["terminal"] as? String, "t1")
+            let t2Ended = CoreTest.frame(3, CoreTest.event(7, type: "finished", terminal: "t2", data: #"{"exit_code":0,"finished_ms":2002,"reason":"exited","signal":null}"#))
+            if endsBeforeTheAnswer {
+                try await Self.waitUntil("the session didn't move to its other tab") { harness.model.view.shown == "t2" }
+                await harness.transport.serve(t2Ended)
+                try await Self.waitUntil("the ended tab stayed") { harness.model.view.shown == nil }
+                try await Task.sleep(for: .milliseconds(100))
+                XCTAssertNil(harness.log.states.last?.disconnectedReason, "an end was said before the close's answer")
+                await harness.transport.serve(CoreTest.reply(kill.id, "{}"))
+            } else {
+                await harness.transport.serve(CoreTest.reply(kill.id, "{}"))
+                try await Self.waitUntil("the session didn't move to its other tab") { harness.model.view.shown == "t2" }
+                try await Task.sleep(for: .milliseconds(100))
+                await harness.transport.serve(t2Ended)
+            }
+            try await Self.waitUntil("the session didn't say it ended") { harness.log.states.last?.disconnectedReason?.kind == .sessionEnded }
+            XCTAssertEqual(harness.log.closed, 0, "an end after a tab's close was taken for the person's")
+            await harness.model.stop()
+        }
+    }
+
     /// A pane's question names the pane as its tile names it.
     func testAPanesCloseQuestionNamesThePaneAsItsTileDoes() async throws {
         let split = Self.layout.replacingOccurrences(

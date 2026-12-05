@@ -449,10 +449,30 @@ final class HerdrCoreLiveTests: XCTestCase {
 
         await transport.serve(CoreTest.reply(5, HerdrCoreTerminalsTests.record("t1", state: "finished")))
         let done = await outcome
-        XCTAssertEqual(done, .closed(refused: [:]))
+        XCTAssertEqual(done, .closed(asked, refused: [:]))
         await transport.serve(CoreTest.frame(3, Self.finished("t1", seq: 6)))
         let ended = try await watcher.state { $0.terminals["t1"]?.isLive == false }
         XCTAssertEqual(ended.closing, [], "a terminal that ended stays closing")
+    }
+
+    /// A space's close names the session it takes off in the state that takes the layout without the space, until
+    /// core has answered its kills, and its answer names the plan carried out.
+    func testASpacesCloseNamesTheSessionItTookOffUntilItsKillsAreAnswered() async throws {
+        let (transport, watcher, live) = try await following(version: 7, Self.twoTabs)
+        let asked = try HerdrCoreClosePlan(.space("s"), in: try await watcher.state { _ in true })
+        XCTAssertEqual(asked.place, .space("s"))
+        async let outcome = live.close(asked)
+        try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set"])
+        await transport.serve(CoreTest.reply(4, #"{"version":8}"#))
+        let taken = try await watcher.state { $0.document?.version == 8 }
+        XCTAssertEqual(taken.closed, [.space("s")])
+        XCTAssertEqual(taken.closing, ["t1", "t2"])
+        try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set", "terminal.kill", "terminal.kill"])
+        await transport.serve(CoreTest.reply(5, HerdrCoreTerminalsTests.record("t1", state: "finished")))
+        await transport.serve(CoreTest.reply(6, HerdrCoreTerminalsTests.record("t2", state: "finished")))
+        let done = await outcome
+        XCTAssertEqual(done, .closed(asked, refused: [:]))
+        _ = try await watcher.state { $0.closed.isEmpty }
     }
 
     /// A kill core doesn't answer in time isn't asked again: the terminal is listed again where it is, and core's
@@ -468,7 +488,7 @@ final class HerdrCoreLiveTests: XCTestCase {
         _ = try await watcher.state { $0.closing == ["t1"] }
         clock.advance(by: .seconds(11))
         let done = await outcome
-        XCTAssertEqual(done, .closed(refused: [:]))
+        XCTAssertEqual(done, .closed(asked, refused: [:]))
         _ = try await watcher.state { $0.closing.isEmpty }
         try await Task.sleep(for: .milliseconds(100))
         let calls = try await Self.calls(transport)
@@ -485,7 +505,7 @@ final class HerdrCoreLiveTests: XCTestCase {
         try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set", "terminal.kill"])
         await transport.serve(CoreTest.frame(0, #"{"error":{"code":-32000,"data":{"hint":"","kind":"internal"},"message":"no"},"id":5,"jsonrpc":"2.0"}"#))
         let done = await outcome
-        XCTAssertEqual(done, .closed(refused: ["t1": HerdrCoreCallError(code: -32000, kind: "internal", message: "no", hint: "")]))
+        XCTAssertEqual(done, .closed(asked, refused: ["t1": HerdrCoreCallError(code: -32000, kind: "internal", message: "no", hint: "")]))
         let state = try await watcher.state { $0.closing.isEmpty }
         XCTAssertEqual(state.document?.version, 8)
     }
@@ -583,7 +603,7 @@ final class HerdrCoreLiveTests: XCTestCase {
         XCTAssertEqual(killed.last?.params, #"{"terminal":"t3"}"#)
         await transport.serve(CoreTest.reply(4, HerdrCoreTerminalsTests.record("t3", state: "finished")))
         let done = await outcome
-        XCTAssertEqual(done, .closed(refused: [:]))
+        XCTAssertEqual(done, .closed(asked, refused: [:]))
     }
 
     /// A close asked once the subscription has ended sends nothing, and says it couldn't ask.

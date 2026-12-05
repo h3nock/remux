@@ -23,6 +23,10 @@ enum HerdrCoreLive {
         /// `closing_terminals`): left out of what is listed, so one whose labels would place it again isn't shown
         /// while it goes. Each leaves once it isn't live, or once core refused to end it or didn't answer.
         var closing: Set<String> = []
+        /// The sessions closes on this connection took off, by the plan each carried out: a space from the state that
+        /// takes the layout without it, a terminal in no space from the one that asks it to end, until core has
+        /// answered that close's kills.
+        var closed: Set<HerdrCoreSessionID.Place> = []
     }
 
     /// One subscription's states, and where its layout edits and what a person looks at go.
@@ -206,10 +210,10 @@ private actor Keeper {
                             switch ending {
                             case .done(let outcome):
                                 closing.answer.resume(returning: outcome)
-                            case .ending(let kills):
+                            case .ending(let plan, let kills):
                                 // Core answers a kill once the program has gone, which can take seconds: the reads
                                 // and writes behind it don't wait.
-                                Task { closing.answer.resume(returning: await self.ended(kills)) }
+                                Task { closing.answer.resume(returning: await self.ended(plan, kills)) }
                             }
                         }
                     }
@@ -384,10 +388,11 @@ private actor Keeper {
     }
 
     /// Takes a layout this connection wrote, or read back as it wrote it, which overtakes no edit made before it, and
-    /// in the same state the terminals that close with it, which it no longer shows.
-    private func wrote(_ document: HerdrCoreLayoutDocument, closing: [String] = []) {
+    /// in the same state what closes with it: its terminals, which it no longer shows, and the session it takes off.
+    private func wrote(_ document: HerdrCoreLayoutDocument, closing: [String] = [], taking place: HerdrCoreSessionID.Place? = nil) {
         state?.document = document
         state?.closing.formUnion(closing)
+        if let place { state?.closed.insert(place) }
         yield()
     }
 
@@ -401,7 +406,8 @@ private actor Keeper {
     private func perform(
         _ edit: HerdrCoreLayoutDocument.Edit,
         in layout: HerdrCoreLayoutDocument,
-        closing: [String] = []
+        closing: [String] = [],
+        taking place: HerdrCoreSessionID.Place? = nil
     ) async throws -> HerdrCoreLayoutWrite {
         // The desktop writes only a layout it has read (app `window.rs` `flush_documents`, `Slot::available`).
         guard state?.documentFailure == nil, let stored = state?.document else { return .notFound }
@@ -420,7 +426,7 @@ private actor Keeper {
         let call = try await HerdrCoreLayoutDocument.write(value, at: stored.version, on: connection)
         let conflicted: Bool
         do {
-            wrote(edited.at(try await call.value.version), closing: closing)
+            wrote(edited.at(try await call.value.version), closing: closing, taking: place)
             return .written
         } catch let refusal as HerdrCoreCallError where refusal.kind != "conflict" {
             // Core left the layout as it was, which is the one shown.
@@ -439,7 +445,7 @@ private actor Keeper {
         // The desktop says the layout changed elsewhere whenever what core holds isn't what it meant to write, after a
         // conflict and after a write core never answered alike (app `window.rs` `documents_updated`).
         if now.value == value, closing.isEmpty {
-            wrote(now)
+            wrote(now, taking: place)
             return .written
         }
         took(result)
@@ -447,10 +453,10 @@ private actor Keeper {
         return conflicted || closing.isEmpty ? .changedElsewhere : .unanswered
     }
 
-    /// A close the layout took: each terminal asked to end, and its call.
+    /// A close the layout took: the plan carried out, and each terminal asked to end, with its call.
     private enum Ending: Sendable {
         case done(HerdrCoreCloseOutcome)
-        case ending([(address: String, call: HerdrCoreCall<Ended>)])
+        case ending(HerdrCoreClosePlan, [(address: String, call: HerdrCoreCall<Ended>)])
     }
 
     /// Works `asked` out again in the terminals and layout as they are now and, unless that does more than the person
@@ -468,10 +474,11 @@ private actor Keeper {
         }
         guard plan.isCovered(by: asked) else { return .done(.grown(plan)) }
         if let edit = plan.edit, let layout = current.document {
-            let written = try await perform(edit, in: layout, closing: plan.kills)
+            let written = try await perform(edit, in: layout, closing: plan.kills, taking: plan.place)
             guard written == .written else { return .done(.notWritten(written)) }
         } else if !plan.kills.isEmpty {
             state?.closing.formUnion(plan.kills)
+            if let place = plan.place { state?.closed.insert(place) }
             yield()
         }
         // All asked at once, as the desktop's go one after another without waiting for the programs to go.
@@ -479,13 +486,13 @@ private actor Keeper {
         for address in plan.kills {
             kills.append((address, try await connection.call("terminal.kill", Kill(terminal: address), returning: Ended.self)))
         }
-        return .ending(kills)
+        return .ending(plan, kills)
     }
 
     /// Core's answer to each kill. A terminal core refused to end, or didn't answer for, isn't closing any more: it is
     /// listed again where it is, as the desktop forgets a close it couldn't make (app `window.rs` `kill`), and core's
     /// events say whether it ended after all. It isn't asked again.
-    private func ended(_ kills: [(address: String, call: HerdrCoreCall<Ended>)]) async -> HerdrCoreCloseOutcome {
+    private func ended(_ plan: HerdrCoreClosePlan, _ kills: [(address: String, call: HerdrCoreCall<Ended>)]) async -> HerdrCoreCloseOutcome {
         var refused: [String: HerdrCoreCallError] = [:]
         var isConnected = true
         for kill in kills {
@@ -501,7 +508,8 @@ private actor Keeper {
             }
             if state?.closing.remove(kill.address) != nil { yield() }
         }
-        return isConnected ? .closed(refused: refused) : .ended
+        if let place = plan.place, state?.closed.remove(place) != nil { yield() }
+        return isConnected ? .closed(plan, refused: refused) : .ended
     }
 
     private struct Kill: Encodable, Sendable {
