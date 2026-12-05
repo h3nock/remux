@@ -507,7 +507,7 @@ final class HerdrCoreLiveTests: XCTestCase {
         XCTAssertEqual(killed.last?.params, #"{"terminal":"t1"}"#)
         let closing = try await watcher.state { $0.document?.version == 8 }
         XCTAssertEqual(closing.closing, ["t1"])
-        XCTAssertEqual(HerdrCoreListing(core: "c", live: closing).spaces.map { $0.tabs.map(\.terminals) }, [[["t2"]]])
+        XCTAssertEqual(HerdrCoreListing(core: "c", live: closing, home: nil).spaces.map { $0.tabs.map(\.terminals) }, [[["t2"]]])
 
         await transport.serve(CoreTest.reply(5, HerdrCoreTerminalsTests.record("t1", state: "finished")))
         let done = await outcome

@@ -58,7 +58,9 @@ struct HerdrCoreListing: Equatable, Sendable {
     let spaces: [Space]
     let terminals: [Terminal]
 
-    init(core: String, live state: HerdrCoreLive.State) {
+    /// `home`: the home folder of core's computer, which names a space there `~`, as the desktop names it; nil while
+    /// unknown (`HerdrCoreLink.home`).
+    init(core: String, live state: HerdrCoreLive.State, home: String?) {
         self.core = core
         // Addresses on a machine core added have its name before a slash (core `remote.rs`). A terminal this
         // connection asked to end is gone already, as the desktop doesn't place one it closes (app `window.rs`
@@ -107,7 +109,7 @@ struct HerdrCoreListing: Equatable, Sendable {
             if spaces[index].first == nil { spaces[index].first = terminal.address }
         }
         self.spaces = spaces.map { space in
-            let automatic = Self.folderName(space.first.flatMap { records[$0]?.folder } ?? space.folder)
+            let automatic = Self.folderName(space.first.flatMap { records[$0]?.folder } ?? space.folder, home: home)
             return Space(id: space.id, name: space.name.isEmpty ? automatic : space.name, automaticName: automatic, tabs: space.tabs)
         }
         terminals = live
@@ -140,12 +142,17 @@ struct HerdrCoreListing: Equatable, Sendable {
         var first: String?
     }
 
-    /// A folder as a name: its last part, `~` for none (app `model.rs` `folder_name`). Remux doesn't know the
-    /// server's home folder, which the desktop also calls `~`.
-    static func folderName(_ path: String) -> String {
-        guard !path.isEmpty else { return "~" }
-        let parts = path.split(whereSeparator: { $0 == "/" || $0 == "\\" })
-        return parts.last.map(String.init) ?? String(path.prefix(1))
+    /// A folder as a name: its last part, `~` for none and for the home folder (app `model.rs` `folder_name`), when
+    /// `home` is known.
+    static func folderName(_ path: String, home: String?) -> String {
+        func isSeparator(_ character: Character) -> Bool { character == "/" || character == "\\" }
+        func trimmed(_ path: String) -> Substring {
+            var path = Substring(path)
+            while path.last.map(isSeparator) == true { path.removeLast() }
+            return path
+        }
+        if path.isEmpty || home.map({ trimmed($0) == trimmed(path) }) == true { return "~" }
+        return path.split(whereSeparator: isSeparator).last.map(String.init) ?? String(path.prefix(1))
     }
 
     /// A title as the desktop shows it, without the spinner an agent animates in front of it, so it doesn't change

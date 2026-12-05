@@ -183,11 +183,18 @@ final class HerdrCoreScreenModel {
     /// Why the session itself isn't live, until Reconnect: its terminals are gone, an attach failed, or the renderer
     /// did. Why its link isn't is the link's (`linkFailure`).
     private(set) var failure: TerminalDisconnectReason?
-    /// The tab the last New Tab started a terminal for, until core lists a terminal there or a person picks another
-    /// first (`newTab()`).
-    private var making: String?
-    /// The terminals New Tab started, until core lists them finished (`noticeFailedStarts()`).
+    /// Where the screen goes once core lists it: what the last New Tab or split started, until then, or until a person
+    /// picks another terminal first.
+    private var making: Making?
+    /// The terminals New Tab and the splits started, until core lists them finished (`noticeFailedStarts()`).
     private var started: Set<String> = []
+
+    private enum Making: Equatable {
+        /// New Tab's tab: its first terminal, once core lists one there, whatever core answered the start.
+        case tab(String)
+        /// A split's terminal, once core answered its start; nil until then.
+        case pane(String?)
+    }
 
     /// Takes a use of the server's link now, so the link stays open from the tap on.
     init(
@@ -288,7 +295,7 @@ final class HerdrCoreScreenModel {
     /// Takes the session's tabs as core lists them now, less the terminals whose program ended on screen.
     private func follow() {
         guard let listed = link?.listed else { return }
-        let listing = HerdrCoreListing(core: listed.core, live: listed.live)
+        let listing = HerdrCoreListing(core: listed.core, live: listed.live, home: link?.home)
         ended.formIntersection(listed.live.terminals.live.map(\.address))
         let tabs = listed.core == session.core ? sessionTabs(in: listing) : []
         view.follow(
@@ -302,14 +309,24 @@ final class HerdrCoreScreenModel {
             },
             lastShown: remembered
         )
-        // The terminal a New Tab started, once core lists it in its tab, whatever core answered the start: among all
-        // the tab's terminals, as one a desktop floated is still the one started.
-        if let making, let made = view.tabs.first(where: { $0.id == making })?.terminals.first {
-            self.making = nil
-            view.show(made)
-            GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "made", fields: ["terminal": made, "tab": making])
-        }
+        showMade()
         noticeFailedStarts()
+    }
+
+    /// Goes to what New Tab or a split started, once core lists it: New Tab's among all its tab's terminals, as one a
+    /// desktop floated is still the one started. Whether it went.
+    @discardableResult
+    private func showMade() -> Bool {
+        let made: String? = switch making {
+        case .tab(let tab): view.tabs.first { $0.id == tab }?.terminals.first
+        case .pane(let address?): view.index(of: address) == nil ? nil : address
+        case .pane(nil), nil: nil
+        }
+        guard let made else { return false }
+        making = nil
+        view.show(made)
+        GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "made", fields: ["terminal": made])
+        return true
     }
 
     /// A space's tabs, called as the desktop calls them; a terminal in no space is one tab of its own.
@@ -573,6 +590,11 @@ final class HerdrCoreScreenModel {
         return surface.address
     }
 
+    /// The home folder of the session's computer, once its core said it (`HerdrCoreLink.home`).
+    var home: String? {
+        link?.home
+    }
+
     /// The layout's tree of one of the session's tabs.
     func layoutRoot(ofTab id: String?) -> HerdrCoreLayoutDocument.Node? {
         guard let id, case .space(let spaceID) = session.place else { return nil }
@@ -592,7 +614,7 @@ final class HerdrCoreScreenModel {
     /// automatic name an empty one gives it, its first terminal's folder (app `model.rs` `space_name`).
     var spaceRenameField: TerminalRenameField? {
         guard let space = editableSpace, let listed = link?.listed else { return nil }
-        let automatic = HerdrCoreListing(core: listed.core, live: listed.live).spaces.first { $0.id == space.id }?.automaticName
+        let automatic = HerdrCoreListing(core: listed.core, live: listed.live, home: link?.home).spaces.first { $0.id == space.id }?.automaticName
         return TerminalRenameField(name: space.name, placeholder: automatic ?? "", allowsEmpty: true)
     }
 
@@ -650,14 +672,14 @@ final class HerdrCoreScreenModel {
     }
 
     /// New Tab: a terminal starts in a new tab of the space, as the desktop's `tab.new` starts one (app `window.rs`
-    /// `new_tab`, `spawn`), at the phone's grid, where the terminal on screen is now. Remux writes no layout: the
-    /// terminal's labels place it, on the phone as on every desktop, which adopts it into its layout (`adopt_layout`).
-    /// The start goes once, and the screen goes to the terminal once core lists it in its tab, on this connection or
-    /// the next, unless a person went to another terminal first; core's refusal is shown. False, and nothing is asked,
-    /// then or later, while the session can't ask core: its link isn't connected and listed, which the screen says, in
-    /// the Tabs sheet when it is open, as the sheet keeps New Tab; or the screen isn't measured yet.
+    /// `new_tab`, `spawn`), at the phone's grid, where the terminal on screen is now, and the layout gets the tab, named
+    /// `name` (empty: called by its number), after the tab on screen (`HerdrCoreLink.place`). The start goes once, and
+    /// the screen goes to the terminal once core lists it in its tab, on this connection or the next, unless a person
+    /// went to another terminal first; core's refusal is shown. False, and nothing is asked, then or later, while the
+    /// session can't ask core: its link isn't connected and listed, which the screen says, in the Tabs sheet when it is
+    /// open, as the sheet keeps New Tab; or the screen isn't measured yet.
     @discardableResult
-    func newTab() -> Bool {
+    func newTab(named name: String = "") -> Bool {
         guard !stopped, case .space(let space) = session.place, let measurement else { return false }
         guard let link, link.listed?.core == session.core else {
             GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "newTab", fields: ["asked": "false"])
@@ -665,31 +687,114 @@ final class HerdrCoreScreenModel {
             return false
         }
         let tab = HerdrCoreLayoutDocument.freshID("tb")
+        let after = view.shown.flatMap(view.index(of:)).flatMap { view.tabs[$0].id }
+        making = .tab(tab)
+        GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "newTab", fields: ["tab": tab])
+        make(newTerminal(in: space, tab: tab, measurement), at: .tab(id: tab, name: name, space: space, after: after))
+        return true
+    }
+
+    /// Split right or down: a terminal starts in a new pane beside the one on screen, as the desktop's `pane.split`
+    /// starts one (app `window.rs` `split`) in that pane's tab, at the phone's grid, where the terminal on screen is
+    /// now, and the layout gets the pane (`HerdrCoreLink.place`). The start goes once, and the screen goes to the
+    /// terminal once core answers with it and lists it, unless a person went to another terminal first. False, and
+    /// nothing is asked, then or later, while the session can't ask core, as for New Tab; or while the terminal on
+    /// screen has no pane of the layout to split, which the screen says too: as the desktop splits only a pane of its
+    /// tree, not a terminal floating over one, nor one its labels alone place.
+    @discardableResult
+    func split(_ axis: HerdrCoreLayoutDocument.Edit.Axis) -> Bool {
+        guard !stopped, case .space(let space) = session.place, let measurement else { return false }
+        guard let link, link.listed?.core == session.core else {
+            GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "split", fields: ["asked": "false"])
+            terminalScreenAdapter.presentFailure("No pane was made: not connected to Herdr core.")
+            return false
+        }
+        guard let shown = view.shown, let target = link.editableLayout.flatMap({ Self.pane(of: shown, in: space, $0) }) else {
+            GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "split", fields: ["asked": "false", "pane": "none"])
+            terminalScreenAdapter.presentFailure(link.editableLayout == nil
+                ? "No pane was made: this computer's Herdr layout isn't available."
+                : "No pane was made: this terminal isn't in a pane of the Herdr layout.")
+            return false
+        }
+        making = .pane(nil)
+        GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "split", fields: ["pane": target.pane, "axis": axis.rawValue])
+        make(
+            newTerminal(in: space, tab: target.tab, measurement),
+            at: .split(pane: target.pane, axis: axis, container: HerdrCoreLayoutDocument.freshID("s"))
+        )
+        return true
+    }
+
+    /// The pane showing `terminal` in a tab of space `space`, and that tab: the first in the tabs' order, as the desktop
+    /// finds a terminal's pane (`model.rs` `pane_of`).
+    private static func pane(of terminal: String, in space: String, _ layout: HerdrCoreLayoutDocument) -> (tab: String, pane: String)? {
+        for tab in layout.spaces.first(where: { $0.id == space })?.tabs ?? [] {
+            if let pane = tab.root.pane(of: terminal) { return (tab.id, pane) }
+        }
+        return nil
+    }
+
+    /// Where a new terminal of the session starts: its folder, grid and display.
+    struct Start {
+        let folder: String
+        let grid: (columns: UInt16, rows: UInt16)
+        let display: HerdrCoreDisplay
+    }
+
+    /// Where a space made while this session is on screen starts: in the folder of the terminal on screen, as the
+    /// desktop's `space.new` starts in the focused pane's (app `window.rs` `new_space`), at the phone's grid; nil while
+    /// the screen shows none, or isn't measured, or core hasn't said where it is.
+    var newSpaceStart: Start? {
+        guard let measurement, let folder = view.shown.flatMap(record)?.folder, !folder.isEmpty else { return nil }
         let geometry = paneGeometry(measurement)
-        let terminal = HerdrCoreNewTerminal(
+        return Start(folder: folder, grid: (geometry.columns, geometry.rows), display: display(measurement))
+    }
+
+    /// A terminal for tab `tab` of the space, as the desktop starts one (`spawn`), at the phone's grid and display.
+    private func newTerminal(in space: String, tab: String, _ measurement: GhosttyTerminalViewportMeasurement) -> HerdrCoreNewTerminal {
+        let geometry = paneGeometry(measurement)
+        return HerdrCoreNewTerminal(
             space: space,
             tab: tab,
             folder: newTerminalFolder(in: space),
             grid: (geometry.columns, geometry.rows),
             display: display(measurement)
         )
-        making = tab
-        GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "newTab", fields: ["tab": tab])
+    }
+
+    /// Starts `terminal`, then puts it where `place` says (`HerdrCoreLink.place`), and says what kept it from there:
+    /// core's refusal of the start (`answered(_:at:)`), and what didn't reach the layout (`message(_:)`). A terminal that
+    /// runs is placed even if the session closed meanwhile, as the person asked for it there.
+    private func make(_ terminal: HerdrCoreNewTerminal, at place: HerdrCoreLayoutDocument.Edit.Place) {
+        guard let link else { return }
         Task { [weak self] in
-            let outcome = await link.run(terminal)
-            GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "run", fields: ["tab": tab, "outcome": "\(outcome)"])
-            guard let self, !self.stopped else { return }
-            switch outcome {
-            case .started(let address):
-                self.started.insert(address)
-                self.noticeFailedStarts()
-            case .refused(let refusal):
-                self.terminalScreenAdapter.presentFailure("Herdr core didn't start the terminal: \(refusal.message)")
-            case .unanswered:
-                break
-            }
+            let run = await link.run(terminal)
+            GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "run", fields: ["outcome": "\(run)"])
+            self?.answered(run, at: place)
+            guard case .started(let address) = run, let written = await link.place(address, in: place) else { return }
+            GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "placed", fields: ["terminal": address, "layout": "\(written)"])
+            guard let self, !self.stopped, let message = Self.message(written) else { return }
+            self.terminalScreenAdapter.presentFailure(message)
         }
-        return true
+    }
+
+    /// What core answered a start: a split's terminal is gone to once listed; a refusal is said.
+    private func answered(_ run: HerdrCoreRunOutcome, at place: HerdrCoreLayoutDocument.Edit.Place) {
+        guard !stopped else { return }
+        switch run {
+        case .started(let address):
+            started.insert(address)
+            if making == .pane(nil), case .split = place {
+                making = .pane(address)
+                if showMade() { reconcile() }
+            }
+            noticeFailedStarts()
+        case .refused(let refusal):
+            if making == .pane(nil) { making = nil }
+            terminalScreenAdapter.presentFailure("Herdr core didn't start the terminal: \(refusal.message)")
+        case .unanswered:
+            if making == .pane(nil) { making = nil }
+        }
     }
 
     /// A terminal New Tab started that core lists finished: one whose program exited with an error within 2 s of

@@ -417,10 +417,10 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
         return .queued
     }
 
-    /// A space's session makes tabs; splits and zoom come later, and until then the sheets leave them out. Close is
-    /// always offered, and says why when it can't close.
+    /// A space's session makes tabs and splits its panes; zoom comes later, and until then the sheets leave it out.
+    /// Close is always offered, and says why when it can't close.
     var canCreateTopLevel: Bool { model?.makesTabs ?? false }
-    var canSplitPane: Bool { false }
+    var canSplitPane: Bool { model?.makesTabs ?? false }
     var canZoomPane: Bool { false }
     var canCloseTopLevel: Bool { model != nil }
     var canClosePane: Bool { model != nil }
@@ -434,8 +434,15 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
         .missingTarget(.host)
     }
 
+    /// Split right or down: a terminal in a new pane beside the one on screen (`HerdrCoreScreenModel.split`).
     func splitFocusedPane(_ direction: ghostty_action_split_direction_e) -> GhosttyTerminalActionOutcome {
-        .missingTarget(.focusedPane)
+        let axis: HerdrCoreLayoutDocument.Edit.Axis
+        switch direction {
+        case GHOSTTY_SPLIT_DIRECTION_RIGHT: axis = .row
+        case GHOSTTY_SPLIT_DIRECTION_DOWN: axis = .column
+        default: return .missingTarget(.focusedPane)
+        }
+        return model?.split(axis) == true ? .queued : .missingTarget(.focusedPane)
     }
 
     func setFocusedPaneZoomed(_ zoomed: Bool) -> GhosttyTerminalActionOutcome {
@@ -495,7 +502,7 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
     }
 
     func splitFocusedPaneInteractionEffect() -> GhosttyTopologyActionInteractionEffect {
-        .none
+        GhosttyTerminalPresentationProjector.splitFocusedPaneInteractionEffect()
     }
 
     /// A Close only asks, so the sheet stays for the question, whichever tab or pane it is.
@@ -566,7 +573,7 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
         let name = focused.flatMap { Self.paneName(of: $0, in: model?.layoutRoot(ofTab: tab.id)) }
         let title = focused.flatMap { model?.agent($0) }.flatMap { _ in record.map { HerdrCoreListing.shownTitle($0.title) } }
         let activity = record.map { terminal in
-            title.flatMap { $0.isEmpty ? nil : $0 } ?? name ?? HerdrCoreListing.folderName(Self.folder(terminal))
+            title.flatMap { $0.isEmpty ? nil : $0 } ?? name ?? HerdrCoreListing.folderName(Self.folder(terminal), home: model?.home)
         }
         return GhosttyWindowSelectionSheetRenderProjection.Contents(
             name: tab.name,

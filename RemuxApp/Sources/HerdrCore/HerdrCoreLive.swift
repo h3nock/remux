@@ -474,7 +474,8 @@ private actor Keeper {
         guard let current = state else { return .done(.refused(.layoutUnavailable)) }
         let plan: HerdrCoreClosePlan
         do throws(HerdrCoreCloseRefusal) {
-            plan = try HerdrCoreClosePlan(asked.target, in: current)
+            // Its names aren't shown: the question's came from the plan asked.
+            plan = try HerdrCoreClosePlan(asked.target, in: current, home: nil)
         } catch {
             return .done(.refused(error))
         }
