@@ -17,8 +17,16 @@ struct HerdrCoreSpaceView {
         let name: String
         /// Its live terminals, in the layout's order.
         let terminals: [String]
-        /// Those in its floating blocks (`HerdrCoreListing.Tab.floating`).
-        var floating: [String] = []
+        /// Those in a pane, the agents among which are the tab's (`HerdrCoreListing.Tab.panes`).
+        let panes: [String]
+
+        /// `panes` nil: all of `terminals`.
+        init(id: String?, name: String, terminals: [String], panes: [String]? = nil) {
+            self.id = id
+            self.name = name
+            self.terminals = terminals
+            self.panes = panes ?? terminals
+        }
     }
 
     /// The session's tabs that hold a terminal, as last followed.

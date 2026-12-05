@@ -241,11 +241,13 @@ final class HerdrCoreAgentsTests: XCTestCase {
         ])
     }
 
-    /// An agent in a floating block alerts for nothing, as the desktop alerts only for one in a pane; once its block is
-    /// a pane, its next change alerts.
+    /// An agent only in a floating block alerts for nothing, as the desktop alerts only for one in a pane; once the
+    /// desktop adopts it into a pane, its floating block staying, its next change alerts.
     func testAnAgentInAFloatingBlockAlertsForNothing() throws {
         let floating = #"{"spaces":[{"id":"s1","name":"api","tabs":[{"id":"a","root":{"id":"p","type":"block","content":{"mod":"board"},"floating":[{"id":"f","content":{"terminal":"t1"}}]}}]}]}"#
-        let paned = #"{"spaces":[{"id":"s1","name":"api","tabs":[{"id":"a","root":{"id":"p","type":"block","content":{"terminal":"t1"}}}]}]}"#
+        let paned = #"{"spaces":[{"id":"s1","name":"api","tabs":[{"id":"a","root":{"id":"r","type":"row","children":["#
+            + #"{"id":"p","type":"block","content":{"mod":"board"},"floating":[{"id":"f","content":{"terminal":"t1"}}]},"#
+            + #"{"id":"q","type":"block","content":{"terminal":"t1"}}]}}]}]}"#
         var agents = HerdrCoreAgents()
         func take(_ word: String, turn: UInt64, layout: String) throws -> [HerdrCoreAgentAlert] {
             agents.take(try Self.state([Self.record("t1", word: word, turn: turn, seen: "0")], layout: layout), core: Self.core, subscription: 1)

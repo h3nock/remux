@@ -101,8 +101,8 @@ final class HerdrCoreTerminalScreenAdapter: ObservableObject {
                 leafIDs: tab.terminals.map(surfaceID(for:)),
                 focusedLeafID: (tab.terminals.contains(shown) ? shown : view.focused(in: tab)).map(surfaceID(for:)),
                 // As the desktop's dot for a tab: the agents in its panes by their own states (app `model.rs`
-                // `space_json`), not one in a floating block.
-                agentStatus: tab.terminals.filter { !tab.floating.contains($0) }.compactMap { model.agent($0)?.status }.max()
+                // `space_json`).
+                agentStatus: tab.panes.compactMap { model.agent($0)?.status }.max()
             )
         }
         // A terminal that went stays on screen until the one the screen moves to has drawn.

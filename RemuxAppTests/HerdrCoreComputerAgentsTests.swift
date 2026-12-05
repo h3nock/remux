@@ -81,8 +81,9 @@ final class HerdrCoreComputerAgentsTests: XCTestCase {
         XCTAssertNil(computer["t5"])
     }
 
-    /// An agent in a floating block is a tile in its tab's Panes sheet but no agent of the lists, nor of its space's
-    /// dot, nor of what alerts on return, as the desktop's come from panes alone; once its block is a pane it is one.
+    /// An agent only in a floating block is a tile in its tab's Panes sheet but no agent of the lists, nor of its
+    /// space's dot, nor of what alerts on return, as the desktop's come from panes alone; once its block is a pane, or
+    /// the desktop adopts it into one and the float stays, it is one.
     func testAnAgentInAFloatingBlockIsntListedUntilItIsAPane() throws {
         let records = [
             Self.record("t1", word: "working", space: "s1"),
@@ -104,6 +105,14 @@ final class HerdrCoreComputerAgentsTests: XCTestCase {
         let docked = try Self.computer(records, layout: paned, after: floated)
         XCTAssertEqual(docked.agents.map(\.address), ["t1", "t2"])
         XCTAssertEqual(docked.status(ofSpace: space), .blocked)
+
+        let both = layout(
+            #"{"id":"r","type":"row","children":[{"id":"p1","type":"block","content":{"terminal":"t1"},"floating":[{"id":"f","content":{"terminal":"t2"}}]},"#
+                + #"{"id":"p2","type":"block","content":{"terminal":"t2"}}]}"#
+        )
+        let adopted = try Self.computer(records, layout: both, after: floated)
+        XCTAssertEqual(adopted.agents.map(\.address), ["t1", "t2"])
+        XCTAssertEqual(adopted.status(ofSpace: space), .blocked)
     }
 
     /// A sub-agent with no pane of its own changes nothing of its parent, all the way down: blocked or working, it

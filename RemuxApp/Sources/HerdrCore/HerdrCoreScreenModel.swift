@@ -275,7 +275,12 @@ final class HerdrCoreScreenModel {
         let tabs = listed.core == session.core ? sessionTabs(in: listing) : []
         view.follow(
             tabs.map { tab in
-                HerdrCoreSpaceView.Tab(id: tab.id, name: tab.name, terminals: tab.terminals.filter { !ended.contains($0) }, floating: tab.floating)
+                HerdrCoreSpaceView.Tab(
+                    id: tab.id,
+                    name: tab.name,
+                    terminals: tab.terminals.filter { !ended.contains($0) },
+                    panes: tab.panes.filter { !ended.contains($0) }
+                )
             },
             lastShown: remembered
         )
@@ -288,7 +293,7 @@ final class HerdrCoreScreenModel {
             guard let space = listing.spaces.first(where: { $0.id == id }) else { return [] }
             return space.tabs.enumerated().map { index, tab in
                 HerdrCoreSpaceView.Tab(
-                    id: tab.id, name: tab.name.isEmpty ? String(index + 1) : tab.name, terminals: tab.terminals, floating: tab.floating
+                    id: tab.id, name: tab.name.isEmpty ? String(index + 1) : tab.name, terminals: tab.terminals, panes: tab.panes
                 )
             }
         case .terminal(let address):

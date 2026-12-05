@@ -2,7 +2,7 @@ import Foundation
 
 /// One computer's agents where a person finds them, as Herdr's desktop lists them (app `window.rs`, `agents()`): each
 /// terminal in a pane of a space's tab whose program reports its status, in the spaces' and tabs' order, each in its
-/// own state. A terminal in no space isn't one, nor one in a floating block until it is a pane. Nor is a sub-agent with
+/// own state. A terminal in no space isn't one, nor one only in a floating block. Nor is a sub-agent with
 /// no pane of its own, nor does it count in its parent's place: it works for its parent, which answers it, and nothing
 /// on the phone could answer it.
 struct HerdrCoreComputerAgents: Equatable, Sendable {
