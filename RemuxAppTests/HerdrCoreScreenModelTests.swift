@@ -896,9 +896,10 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertNil(harness.model.terminalScreenAdapter.commandFailureEvent)
     }
 
-    /// A space's session offers New Tab whatever its link's state, and asks core nothing while the link isn't
-    /// connected; a terminal's session, in no space, offers none.
-    func testNewTabIsASpacesAndAsksNothingWhileTheLinkIsDown() async throws {
+    /// A space's session offers New Tab whatever its link's state. While the link isn't connected, New Tab asks core
+    /// nothing, then or once it is back, and the screen says no tab was made and why, which the open Tabs sheet shows
+    /// over its New Tab; a terminal's session, in no space, offers none.
+    func testNewTabIsASpacesAndWhileTheLinkIsDownAsksNothingAndSaysSo() async throws {
         let harness = try await makeHarness()
         let loose = makeSession(
             on: harness.model.target.server, links: harness.links, opener: harness.opener, transport: harness.transport,
@@ -908,16 +909,24 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(loose.model.terminalScreenAdapter.createTopLevel(inGroup: nil), .missingTarget(.host))
 
         _ = try await shownTerminal(harness, "t1", channel: 4)
-        // The next connection opens and is never answered.
-        _ = await harness.opener.bridge()
+        // The next connection opens, and is answered only after New Tab.
+        let second = await harness.opener.bridge()
         await harness.transport.finishServing()
         try await Self.waitUntil("the link stayed connected") { !harness.model.isConnected }
         let adapter = harness.model.terminalScreenAdapter
         XCTAssertTrue(adapter.canCreateTopLevel)
         XCTAssertEqual(adapter.createTopLevel(inGroup: nil), .missingTarget(.host))
+        let message = "No tab was made: not connected to Herdr core."
+        XCTAssertEqual(adapter.commandFailureEvent?.message, message)
+        XCTAssertEqual(adapter.terminalScreenPresentationProjection.statusOverlay, .commandFailure(message))
+
+        try await Self.serveCore(second)
+        let attach = try await Self.call(second, "terminal.attach")
+        XCTAssertEqual(attach.params["terminal"] as? String, "t1")
         try await Task.sleep(for: .milliseconds(100))
-        let runs = try await Self.calls(harness.transport, "terminal.run")
+        let runs = try await Self.calls(harness.transport, "terminal.run") + Self.calls(second, "terminal.run")
         XCTAssertEqual(runs.count, 0)
+        XCTAssertEqual(harness.model.view.tabs.map(\.id), ["a", "b"])
     }
 
     /// The tab a start labels its terminal with.

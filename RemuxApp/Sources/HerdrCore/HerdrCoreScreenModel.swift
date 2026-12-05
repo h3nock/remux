@@ -628,12 +628,16 @@ final class HerdrCoreScreenModel {
     /// terminal's labels place it, on the phone as on every desktop, which adopts it into its layout (`adopt_layout`).
     /// The start goes once, and the screen goes to the terminal once core lists it in its tab, on this connection or
     /// the next, unless a person went to another terminal first; core's refusal is shown. False, and nothing is asked,
-    /// while the session can't ask core: its link isn't connected and listed, or the screen isn't measured yet.
+    /// then or later, while the session can't ask core: its link isn't connected and listed, which the screen says, in
+    /// the Tabs sheet when it is open, as the sheet keeps New Tab; or the screen isn't measured yet.
     @discardableResult
     func newTab() -> Bool {
-        guard !stopped, case .space(let space) = session.place, let link, link.listed?.core == session.core,
-              let measurement
-        else { return false }
+        guard !stopped, case .space(let space) = session.place, let measurement else { return false }
+        guard let link, link.listed?.core == session.core else {
+            GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "newTab", fields: ["asked": "false"])
+            terminalScreenAdapter.presentFailure("No tab was made: not connected to Herdr core.")
+            return false
+        }
         let tab = HerdrCoreLayoutDocument.freshID("tb")
         let geometry = paneGeometry(measurement)
         let terminal = HerdrCoreNewTerminal(
