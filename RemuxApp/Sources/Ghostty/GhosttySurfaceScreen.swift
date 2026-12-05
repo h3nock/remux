@@ -226,6 +226,9 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
             .overlayPreferenceValue(GhosttyTerminalContainerSizePreferenceKey.self) { containerSize in
                 terminalScreen(containerSize: containerSize)
             }
+            .onChange(of: isTerminalHidden, initial: true) { _, hidden in
+                model.setTerminalCovered(hidden)
+            }
     }
 
     private func terminalScreen(containerSize: CGSize) -> some View {
@@ -776,18 +779,9 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                 handleCommandFailureEvent(event)
             }
 #if DEBUG
-            .task {
-                if CommandLine.arguments.contains("--open-panes-after-warmup") {
-                    for _ in 0..<60 {
-                        if model.terminalInteractionProjection.paneCount > 0 {
-                            try? await Task.sleep(nanoseconds: 3_000_000_000)
-                            showPanes()
-                            return
-                        }
-                        try? await Task.sleep(nanoseconds: 500_000_000)
-                    }
-                }
-            }
+            // A method, not the closure's own body: written out here, it made this chain more than the type checker
+            // can solve in time.
+            .task { await openPanesAfterWarmupIfAsked() }
 #endif
         }
         .onAppear {
@@ -807,10 +801,22 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
         .onChange(of: isSelected) { _, selected in
             handleTerminalCoverSelectionChange(selected)
         }
-        .onChange(of: isTerminalHidden, initial: true) { _, hidden in
-            model.setTerminalCovered(hidden)
+    }
+
+#if DEBUG
+    /// For a run started with `--open-panes-after-warmup`: opens the Panes sheet once the terminal has panes.
+    private func openPanesAfterWarmupIfAsked() async {
+        guard CommandLine.arguments.contains("--open-panes-after-warmup") else { return }
+        for _ in 0..<60 {
+            if model.terminalInteractionProjection.paneCount > 0 {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                showPanes()
+                return
+            }
+            try? await Task.sleep(nanoseconds: 500_000_000)
         }
     }
+#endif
 
     private var shouldHandleTerminalKeyboardNotification: Bool {
         isSelected
