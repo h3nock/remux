@@ -160,6 +160,10 @@ struct HerdrCoreAgents: Equatable, Sendable {
 /// The labels Herdr's clients share state through (app `docs/labels.md`): small values, changed at human speed, that
 /// live and end with their terminal.
 enum HerdrCoreLabel {
+    /// The space a terminal belongs in, by the layout's id: where a desktop with no pane for it places it.
+    static let space = "herdr.space"
+    /// The tab of that space it belongs in, by the layout's id.
+    static let tab = "herdr.tab"
     /// The last turn a person looked at, on any client.
     static let seen = "herdr.seen"
     /// Present and not empty: pinned.

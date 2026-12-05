@@ -301,6 +301,12 @@ struct HerdrCoreLayoutDocument: Equatable, Sendable {
         return edited
     }
 
+    /// A new id for a place in the layout, as the desktop makes one (`model.rs` `fresh_id`): `prefix`, `tb` for a tab,
+    /// and 32 random hex digits.
+    static func freshID(_ prefix: String) -> String {
+        prefix + String(format: "%016llx%016llx", UInt64.random(in: .min ... .max), UInt64.random(in: .min ... .max))
+    }
+
     /// Without the white space at either end, as Rust's `str::trim` takes it off.
     static func trimmed(_ name: String) -> String {
         let scalars = name.unicodeScalars

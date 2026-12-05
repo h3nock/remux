@@ -83,8 +83,8 @@ struct HerdrCoreListing: Equatable, Sendable {
 
         // In the desktop's order of adoption: by address (`reconcile`, `orphans.sort()`).
         for terminal in live.filter({ !placed.contains($0.address) }).sorted(by: { $0.address < $1.address }) {
-            guard let space = terminal.label("herdr.space") else { continue }
-            let tab = terminal.label("herdr.tab")
+            guard let space = terminal.label(HerdrCoreLabel.space) else { continue }
+            let tab = terminal.label(HerdrCoreLabel.tab)
             guard let index = spaces.firstIndex(where: { $0.id == space }) else {
                 // Made unnamed, for the folder its terminal is in.
                 spaces.append(Building(
@@ -109,7 +109,7 @@ struct HerdrCoreListing: Equatable, Sendable {
             return Space(id: space.id, name: space.name.isEmpty ? automatic : space.name, automaticName: automatic, tabs: space.tabs)
         }
         terminals = live
-            .filter { !placed.contains($0.address) && $0.label("herdr.space") == nil && ($0.parent ?? "").isEmpty }
+            .filter { !placed.contains($0.address) && $0.label(HerdrCoreLabel.space) == nil && ($0.parent ?? "").isEmpty }
             .map { Terminal(address: $0.address, name: $0.shownName) }
     }
 
@@ -173,15 +173,17 @@ struct HerdrCoreListing: Equatable, Sendable {
     }
 }
 
+extension HerdrCoreTerminal {
+    /// Where it is now: what runs there, else where it started (app `window.rs` `adopt`, `track_folders`).
+    var folder: String {
+        foreground.flatMap { $0.cwd.isEmpty ? nil : $0.cwd } ?? cwd
+    }
+}
+
 private extension HerdrCoreTerminal {
     /// A label's value; an empty one is no label, as the desktop reads them (app `window.rs` `reconcile`).
     func label(_ key: String) -> String? {
         labels[key].flatMap { $0.isEmpty ? nil : $0 }
-    }
-
-    /// Where it is now: what runs there, else where it started (app `window.rs` `adopt`, `track_folders`).
-    var folder: String {
-        foreground.flatMap { $0.cwd.isEmpty ? nil : $0.cwd } ?? cwd
     }
 
     /// Its name, else its title as shown, else what runs in it, else its address.

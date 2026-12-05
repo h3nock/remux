@@ -58,7 +58,8 @@ final class HerdrCorePaneSurface: TerminalPaneInputSink {
 ///
 /// Which terminal is on screen is the phone's own (`HerdrCoreSpaceView`): at first the one last shown in this space,
 /// else the first, or the session's own terminal when it is one in no space; then the one picked from the Tabs sheet,
-/// the pane map or a swipe; and when the shown one goes, its neighbour. Going to another terminal leaves the one before
+/// the pane map or a swipe, or the one a New Tab started once core lists it; and when the shown one goes, its
+/// neighbour. Going to another terminal leaves the one before
 /// at once, closing its stream as the desktop closes a pane that goes, and its picture stays until the next terminal
 /// has drawn. Only the session on screen, with the app not in the background, has a terminal attached: going Home or
 /// to another session leaves it the same way, and so does the app going away, while its link is paused
@@ -174,6 +175,9 @@ final class HerdrCoreScreenModel {
     /// Why the session itself isn't live, until Reconnect: its terminals are gone, an attach failed, or the renderer
     /// did. Why its link isn't is the link's (`linkFailure`).
     private(set) var failure: TerminalDisconnectReason?
+    /// The tab the last New Tab started a terminal for, until core lists a terminal there or a person picks another
+    /// first (`newTab()`).
+    private var making: String?
 
     /// Takes a use of the server's link now, so the link stays open from the tap on.
     init(
@@ -284,6 +288,13 @@ final class HerdrCoreScreenModel {
             },
             lastShown: remembered
         )
+        // The terminal a New Tab started, once core lists it in its tab, whatever core answered the start: among all
+        // the tab's terminals, as one a desktop floated is still the one started.
+        if let making, let made = view.tabs.first(where: { $0.id == making })?.terminals.first {
+            self.making = nil
+            view.show(made)
+            GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "made", fields: ["terminal": made, "tab": making])
+        }
     }
 
     /// A space's tabs, called as the desktop calls them; a terminal in no space is one tab of its own.
@@ -459,11 +470,13 @@ final class HerdrCoreScreenModel {
     /// Goes to a terminal of the session at once, as a tmux or Herdr TUI session does for each swipe. A terminal passed
     /// on the way is left as soon as the next one is picked, like any other the screen no longer wants. The terminal
     /// on screen, tapped or picked again, takes the size back, as a click in the desktop's pane does (`HerdrCorePane`).
+    /// Going to another terminal before core lists the one a New Tab started keeps the screen where it went.
     func show(_ address: String, by pick: Pick) {
         guard !stopped, view.index(of: address) != nil else { return }
         if address == view.shown, address == surface?.address, let attempt, attempt.address == address, attempt.ending == nil {
             return touch(attempt)
         }
+        making = nil
         view.show(address)
         GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "pick", fields: ["terminal": address, "by": pick.rawValue])
         reconcile()
@@ -598,6 +611,52 @@ final class HerdrCoreScreenModel {
         case .refused(let refusal): "Herdr core didn't save the layout: \(refusal.message)"
         case .written, .unchanged, .notFound, .unanswered, .ended: nil
         }
+    }
+
+    // MARK: - New tabs
+
+    /// The session makes tabs: a space's does; a terminal in no space has no space to put one in.
+    var makesTabs: Bool {
+        if case .space = session.place { true } else { false }
+    }
+
+    /// New Tab: a terminal starts in a new tab of the space, as the desktop's `tab.new` starts one (app `window.rs`
+    /// `new_tab`, `spawn`), at the phone's grid, where the terminal on screen is now. Remux writes no layout: the
+    /// terminal's labels place it, on the phone as on every desktop, which adopts it into its layout (`adopt_layout`).
+    /// The start goes once, and the screen goes to the terminal once core lists it in its tab, on this connection or
+    /// the next, unless a person went to another terminal first; core's refusal is shown. False, and nothing is asked,
+    /// while the session can't ask core: its link isn't connected and listed, or the screen isn't measured yet.
+    @discardableResult
+    func newTab() -> Bool {
+        guard !stopped, case .space(let space) = session.place, let link, link.listed?.core == session.core,
+              let measurement
+        else { return false }
+        let tab = HerdrCoreLayoutDocument.freshID("tb")
+        let geometry = paneGeometry(measurement)
+        let terminal = HerdrCoreNewTerminal(
+            space: space,
+            tab: tab,
+            folder: newTerminalFolder(in: space),
+            grid: (geometry.columns, geometry.rows),
+            display: display(measurement)
+        )
+        making = tab
+        GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "newTab", fields: ["tab": tab])
+        Task { [weak self] in
+            let outcome = await link.run(terminal)
+            GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "run", fields: ["tab": tab, "outcome": "\(outcome)"])
+            guard let self, !self.stopped, case .refused(let refusal) = outcome else { return }
+            self.terminalScreenAdapter.presentFailure("Herdr core didn't start the terminal: \(refusal.message)")
+        }
+        return true
+    }
+
+    /// Where a new terminal of the space starts, as the desktop picks it (app `window.rs` `folder_for`): where the
+    /// terminal on screen is now, else the folder the space was made for; nil, where core runs, when neither is known.
+    private func newTerminalFolder(in space: String) -> String? {
+        let here = view.shown.flatMap(record)?.folder
+        let made = link?.live?.document?.spaces.first { $0.id == space }?.folder
+        return [here, made].lazy.compactMap { $0 }.first { !$0.isEmpty }
     }
 
     /// A terminal as the session names it: its name, else its title as the desktop shows it, else what runs in it.

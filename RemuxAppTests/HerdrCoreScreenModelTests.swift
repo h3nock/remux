@@ -719,6 +719,180 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertNil(harness.model.failure)
     }
 
+    // MARK: - New Tab
+
+    /// New Tab starts a terminal as the desktop's `tab.new` does: that computer's shell, the desktop's identity, kept,
+    /// labelled with the space and a new tab, at the phone's grid and display, where the terminal on screen is. Core's
+    /// answer alone moves nothing; its listing of the terminal in that tab does.
+    func testNewTabStartsATerminalAsTheDesktopDoesAndGoesThereOnceCoreListsIt() async throws {
+        let shell = #"{"name":"zsh","cwd":"/work/api"}"#
+        let harness = try await makeHarness(t1: HerdrCoreTerminalsTests.record("t1", foreground: shell, pid: 11))
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        let adapter = harness.model.terminalScreenAdapter
+        XCTAssertTrue(adapter.canCreateTopLevel)
+        XCTAssertEqual(adapter.createTopLevelInteractionEffect(), .refocusAndDismissOnQueued)
+
+        XCTAssertEqual(adapter.createTopLevel(inGroup: nil), .queued)
+        let run = try await Self.call(harness.transport, "terminal.run")
+        let attach = try await Self.call(harness.transport, "terminal.attach")
+        let tab = try Self.tab(of: run)
+        XCTAssertNotNil(tab.wholeMatch(of: /tb[0-9a-f]{32}/), tab)
+        XCTAssertEqual(run.params["labels"] as? [String: String], ["herdr.space": "s", "herdr.tab": tab, "herdr.seen": "0"])
+        XCTAssertEqual(run.params["argv"] as? [String], [])
+        XCTAssertEqual(run.params["cwd"] as? String, "/work/api")
+        XCTAssertEqual(
+            run.params["env"] as? [String: String],
+            ["TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "herdr"]
+        )
+        XCTAssertEqual(run.params["keep"] as? Bool, true)
+        let columns = try XCTUnwrap(attach.params["cols"] as? Int), rows = try XCTUnwrap(attach.params["rows"] as? Int)
+        XCTAssertEqual(run.params["size"] as? [String: Int], ["cols": columns, "rows": rows])
+        XCTAssertEqual(run.params["display"] as? NSDictionary, attach.params["display"] as? NSDictionary)
+        XCTAssertEqual(Set(run.params.keys), ["argv", "cwd", "env", "labels", "keep", "size", "display"])
+
+        await harness.transport.serve(CoreTest.reply(run.id, Self.made("t3", tab: tab)))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(harness.model.view.shown, "t1", "went before core listed it")
+
+        await harness.transport.serve(CoreTest.frame(3, Self.created("t3", tab: tab)))
+        let next = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        XCTAssertEqual(next.params["terminal"] as? String, "t3")
+        XCTAssertEqual(harness.model.view.shown, "t3")
+        XCTAssertEqual(harness.model.view.tabs.map(\.id), ["a", "b", tab])
+        let runs = try await Self.calls(harness.transport, "terminal.run")
+        XCTAssertEqual(runs.count, 1)
+    }
+
+    /// The link ends right after the start went: it is never asked again, and the next connection's listing, which
+    /// has the terminal in its tab, moves the screen there.
+    func testANewTabWhoseLinkEndsIsNeverAskedAgainAndTheNextListingShowsIt() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        XCTAssertTrue(harness.model.newTab())
+        let run = try await Self.call(harness.transport, "terminal.run")
+        let tab = try Self.tab(of: run)
+
+        let second = await harness.opener.bridge()
+        await harness.transport.finishServing()
+        try await Self.serveCore(second, extra: [Self.made("t3", tab: tab)])
+        let attach = try await Self.call(second, "terminal.attach")
+        XCTAssertEqual(attach.params["terminal"] as? String, "t3")
+        XCTAssertEqual(harness.model.view.shown, "t3")
+        try await Task.sleep(for: .milliseconds(100))
+        let again = try await Self.calls(second, "terminal.run")
+        XCTAssertEqual(again.count, 0, "the start was asked again")
+    }
+
+    /// Core refuses the start: the screen says so in core's words and stays. Core may have kept a terminal whose start
+    /// it gave up waiting on (`api/run.rs` `start`): once it lists one in the tab, the screen goes there, without a
+    /// second start.
+    func testARefusedNewTabSaysWhyAndGoesThereOnlyIfCoreListsItAfterAll() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        let adapter = harness.model.terminalScreenAdapter
+        XCTAssertEqual(adapter.createTopLevel(inGroup: nil), .queued)
+        let run = try await Self.call(harness.transport, "terminal.run")
+        let tab = try Self.tab(of: run)
+
+        let refusal = #"{"code":-32000,"data":{"hint":"check the program name and cwd","kind":"spawn_failed"},"message":"the holder did not answer"}"#
+        await harness.transport.serve(CoreTest.frame(0, #"{"error":\#(refusal),"id":\#(run.id),"jsonrpc":"2.0"}"#))
+        try await Self.waitUntil("the refusal wasn't shown") { adapter.commandFailureEvent != nil }
+        XCTAssertEqual(adapter.commandFailureEvent?.message, "Herdr core didn't start the terminal: the holder did not answer")
+        XCTAssertEqual(harness.model.view.shown, "t1")
+        XCTAssertNil(harness.model.failure)
+
+        let restarted = CoreTest.event(6, type: "restarted", terminal: "t3", data: Self.made("t3", tab: tab))
+        await harness.transport.serve(CoreTest.frame(3, restarted))
+        let attach = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        XCTAssertEqual(attach.params["terminal"] as? String, "t3")
+        let runs = try await Self.calls(harness.transport, "terminal.run")
+        XCTAssertEqual(runs.count, 1)
+    }
+
+    /// A person goes to another terminal before core lists the new one: the screen stays where they went, and the new
+    /// tab is listed.
+    func testGoingElsewhereBeforeCoreListsTheNewTerminalKeepsTheScreenThere() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        XCTAssertTrue(harness.model.newTab())
+        let run = try await Self.call(harness.transport, "terminal.run")
+        let tab = try Self.tab(of: run)
+
+        harness.model.show("t2", by: .sheet)
+        let attach = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        XCTAssertEqual(attach.params["terminal"] as? String, "t2")
+        await harness.transport.serve(CoreTest.reply(run.id, Self.made("t3", tab: tab)) + CoreTest.frame(3, Self.created("t3", tab: tab)))
+        try await Self.waitUntil("the new tab wasn't listed") { harness.model.view.tabs.count == 3 }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(harness.model.view.shown, "t2")
+        let attaches = try await Self.calls(harness.transport, "terminal.attach")
+        XCTAssertEqual(attaches.count, 2, "the new terminal was attached")
+    }
+
+    /// The new terminal runs, but core refuses its attach: its tab is listed, the screen is on it and says why, and
+    /// nothing is started again.
+    func testANewTerminalThatCantBeAttachedIsListedAndSaysWhy() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        XCTAssertTrue(harness.model.newTab())
+        let run = try await Self.call(harness.transport, "terminal.run")
+        let tab = try Self.tab(of: run)
+        await harness.transport.serve(CoreTest.reply(run.id, Self.made("t3", tab: tab)) + CoreTest.frame(3, Self.created("t3", tab: tab)))
+
+        let attach = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        XCTAssertEqual(attach.params["terminal"] as? String, "t3")
+        let refusal = #"{"code":-32000,"data":{"hint":"run hc server restart on this machine","kind":"unavailable"},"message":"no holder: it went away"}"#
+        await harness.transport.serve(CoreTest.frame(0, #"{"error":\#(refusal),"id":\#(attach.id),"jsonrpc":"2.0"}"#))
+        try await Self.waitUntil("the session didn't say why") { harness.model.failure != nil }
+        XCTAssertEqual(harness.model.failure?.message, "no holder: it went away")
+        XCTAssertEqual(harness.model.view.shown, "t3")
+        XCTAssertEqual(harness.model.view.tabs.map(\.id), ["a", "b", tab])
+        let runs = try await Self.calls(harness.transport, "terminal.run")
+        XCTAssertEqual(runs.count, 1)
+    }
+
+    /// A space's session offers New Tab whatever its link's state, and asks core nothing while the link isn't
+    /// connected; a terminal's session, in no space, offers none.
+    func testNewTabIsASpacesAndAsksNothingWhileTheLinkIsDown() async throws {
+        let harness = try await makeHarness()
+        let loose = makeSession(
+            on: harness.model.target.server, links: harness.links, opener: harness.opener, transport: harness.transport,
+            box: harness.box, place: .terminal("t2")
+        )
+        XCTAssertFalse(loose.model.terminalScreenAdapter.canCreateTopLevel)
+        XCTAssertEqual(loose.model.terminalScreenAdapter.createTopLevel(inGroup: nil), .missingTarget(.host))
+
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        // The next connection opens and is never answered.
+        _ = await harness.opener.bridge()
+        await harness.transport.finishServing()
+        try await Self.waitUntil("the link stayed connected") { !harness.model.isConnected }
+        let adapter = harness.model.terminalScreenAdapter
+        XCTAssertTrue(adapter.canCreateTopLevel)
+        XCTAssertEqual(adapter.createTopLevel(inGroup: nil), .missingTarget(.host))
+        try await Task.sleep(for: .milliseconds(100))
+        let runs = try await Self.calls(harness.transport, "terminal.run")
+        XCTAssertEqual(runs.count, 0)
+    }
+
+    /// The tab a start labels its terminal with.
+    private static func tab(of run: Call) throws -> String {
+        try XCTUnwrap((run.params["labels"] as? [String: String])?["herdr.tab"])
+    }
+
+    /// A live record of `address` with a program, labelled into `tab` of space s as New Tab labels it.
+    private static func made(_ address: String, tab: String) -> String {
+        HerdrCoreTerminalsTests.record(address, pid: 13).replacingOccurrences(
+            of: #""labels":{}"#,
+            with: #""labels":{"herdr.seen":"0","herdr.space":"s","herdr.tab":"\#(tab)"}"#
+        )
+    }
+
+    /// Core's event that `address` started in `tab`, after the snapshot's.
+    private static func created(_ address: String, tab: String) -> String {
+        CoreTest.event(6, type: "created", terminal: address, data: made(address, tab: tab))
+    }
+
     // MARK: - Harness
 
     private static let screen = CGSize(width: 390, height: 600)
@@ -817,7 +991,8 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         opener: FakeOpener,
         transport: FakeBridgeTransport,
         box: ModelBox,
-        remembered: String? = nil
+        remembered: String? = nil,
+        place: HerdrCoreSessionID.Place = .space("s")
     ) -> Harness {
         let target = SessionTarget(
             server: server,
@@ -829,7 +1004,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         let model = HerdrCoreScreenModel(
             target: target,
             sessionInstanceID: UUID(),
-            session: HerdrCoreSessionID(core: Self.core, place: .space("s")),
+            session: HerdrCoreSessionID(core: Self.core, place: place),
             links: links,
             remembered: remembered,
             onShown: { _ in },
@@ -922,14 +1097,15 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         await transport.serve(CoreTest.reply(attach.id, attached) + CoreTest.frame(channel, text))
     }
 
-    /// Answers the hello of `core`, the subscription with t1 and t2, and the layout's first read.
+    /// Answers the hello of `core`, the subscription with t1, t2 and `extra`, and the layout's first read.
     private static func serveCore(
         _ transport: FakeBridgeTransport,
         t1: String = HerdrCoreTerminalsTests.record("t1", pid: 11),
+        extra: [String] = [],
         core: String = core
     ) async throws {
         let hello = try CoreTest.hello { $0["core"] = ["id": core, "name": "lab"] }
-        let records = [t1, HerdrCoreTerminalsTests.record("t2", pid: 12)]
+        let records = [t1, HerdrCoreTerminalsTests.record("t2", pid: 12)] + extra
         let subscribed = CoreTest.reply(1, #"{"channel":3,"seq":5,"terminals":[\#(records.joined(separator: ","))]}"#)
         await transport.serve(hello + subscribed)
         let read = try await call(transport, "doc.get")
