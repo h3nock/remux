@@ -3,8 +3,7 @@ import XCTest
 @testable import Remux
 
 /// One computer's agents where a person finds them, as Herdr's desktop lists them (app `window.rs` `agents()`,
-/// `defaults/mods/agents/main.js`): the agents in a space's tab, each in its own state and in its sub-agents' urgency,
-/// in the spaces' order.
+/// `defaults/mods/agents/main.js`): the agents in a space's tab, each in its own state, in the spaces' order.
 final class HerdrCoreComputerAgentsTests: XCTestCase {
     static let core = HerdrCoreHello.Core(id: "c0re", name: "mac")
 
@@ -80,11 +79,10 @@ final class HerdrCoreComputerAgentsTests: XCTestCase {
         XCTAssertNil(computer["t5"])
     }
 
-    /// An agent's row is in the place of its most urgent sub-agent when that one needs the person more: a helper
-    /// blocked raises its parent, a helper working raises an idle one, and a helper's finish is its own news, which
-    /// doesn't (`kidRank`). Its own state, which its dots show, stays its own. A sub-agent kept in a pane of its own
-    /// is an agent in its place, with its own state.
-    func testASubAgentRaisesItsParentsPlaceButNotItsState() throws {
+    /// A sub-agent with no pane of its own changes nothing of its parent, all the way down: blocked or working, it
+    /// leaves its parent in its own state, and its space's dot too. A sub-agent kept in a pane of its own is an agent
+    /// in its place, with its own state.
+    func testASubAgentWithNoPaneLeavesItsParentInItsOwnState() throws {
         let computer = try Self.computer([
             Self.record("t1", word: "working", space: "s1"),
             Self.record("t2", word: "blocked", parent: "t1"),
@@ -98,15 +96,13 @@ final class HerdrCoreComputerAgentsTests: XCTestCase {
         ])
         XCTAssertEqual(computer.agents.map(\.address), ["t1", "t3", "t5", "t9"])
         XCTAssertEqual(computer.agents.map(\.state.status), [.working, .idle, .idle, .blocked])
-        XCTAssertEqual(computer.agents.map(\.urgency), [.blocked, .idle, .blocked, .blocked], "down the whole tree")
         XCTAssertEqual(computer.status(ofSpace: HerdrCoreSessionID(core: "c0re", place: .space("s1"))), .working)
         XCTAssertEqual(computer.status(ofSpace: HerdrCoreSessionID(core: "c0re", place: .space("s2"))), .blocked)
         XCTAssertNil(computer.status(ofSpace: HerdrCoreSessionID(core: "c0re", place: .space("s3"))))
     }
 
     /// A sub-agent with a pane of its own has its own row and says its own state there: its parent's row doesn't take
-    /// it, so one blocked sub-agent is one blocked agent. A sub-agent with no pane under it raises it, and not the
-    /// parent above it.
+    /// it, so one blocked sub-agent is one blocked agent; nor does a helper with no pane under it move it.
     func testASubAgentWithItsOwnPlaceSpeaksForItself() throws {
         let computer = try Self.computer([
             Self.record("t1", word: "working", space: "s1"),
@@ -119,7 +115,7 @@ final class HerdrCoreComputerAgentsTests: XCTestCase {
             Self.record("t8", word: "working", parent: "t7"),
         ])
         XCTAssertEqual(computer.agents.map(\.address), ["t1", "t2", "t3", "t4", "t7"])
-        XCTAssertEqual(computer.agents.map(\.urgency), [.working, .blocked, .idle, .blocked, .working])
+        XCTAssertEqual(computer.agents.map(\.state.status), [.working, .blocked, .idle, .idle, .idle])
         XCTAssertEqual(computer.agents.map(\.isSubAgent), [false, true, false, true, true])
     }
 

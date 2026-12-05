@@ -108,7 +108,7 @@ final class HerdrCoreAgentStoreTests: XCTestCase {
 }
 
 /// A computer's core agents in the Agents list beside the open Herdr sessions' agents, in Herdr's desktop's order:
-/// pinned first, then by urgency, the newest change first.
+/// pinned first, then by state, the newest change first.
 @MainActor
 final class SessionAgentsCoreProjectionTests: XCTestCase {
     private let mac = SavedServer.ID()
@@ -127,9 +127,9 @@ final class SessionAgentsCoreProjectionTests: XCTestCase {
     }
 
     /// Pinned agents come first, in a group of their own in priority order, each row saying its state; the rest are
-    /// in the group of their urgency, a parent whose helper is blocked among the blocked; within a group the newest
-    /// change comes first, whichever kind of session the agent is in.
-    func testCoreAgentsArePinnedFirstThenByUrgencyAmongTheSessionsAgents() throws {
+    /// in the group of their own state, a working parent whose helper with no pane is blocked among the working;
+    /// within a group the newest change comes first, whichever kind of session the agent is in.
+    func testCoreAgentsArePinnedFirstThenByStateAmongTheSessionsAgents() throws {
         let start = ContinuousClock.now
         let devbox = ActiveSessionSwitcherItem(
             id: UUID(), backend: .herdr, sessionName: "default", serverName: "devbox", runtimeState: .connected, isSelected: false
@@ -147,11 +147,11 @@ final class SessionAgentsCoreProjectionTests: XCTestCase {
 
         XCTAssertEqual(projection.sections.map(\.group), [.pinned, .blocked, .working])
         XCTAssertEqual(projection.sections.map(\.group.title), ["Pinned", "Blocked", "Working"])
-        XCTAssertEqual(projection.sections.map { $0.entries.map(\.agent.paneID) }, [["t5", "t1"], ["t2", "t3"], ["t6", "w1:p1"]])
-        XCTAssertEqual(projection.entries.map(\.agent.state.status), [.done, .idle, .blocked, .blocked, .working, .working])
+        XCTAssertEqual(projection.sections.map { $0.entries.map(\.agent.paneID) }, [["t5", "t1"], ["t2"], ["t3", "t6", "w1:p1"]])
+        XCTAssertEqual(projection.entries.map(\.agent.state.status), [.done, .idle, .blocked, .working, .working, .working])
         XCTAssertEqual(projection.entries.map(\.isPinned), [true, true, false, false, false, false])
         XCTAssertEqual(projection.entries.first?.session.id, .computer(self.mac))
-        XCTAssertEqual(projection.summaries.first, "2 blocked · 1 done · 2 working · 1 idle")
+        XCTAssertEqual(projection.summaries.first, "1 blocked · 1 done · 3 working · 1 idle")
         XCTAssertTrue(projection.namesSessions)
         XCTAssertEqual(projection.entries[2].placeLines(namesSession: true).first, "mac · api")
         XCTAssertEqual(projection.entries[3].placeLines(namesSession: true).first, "mac · web › 1")
@@ -171,16 +171,20 @@ final class SessionAgentsCoreProjectionTests: XCTestCase {
         XCTAssertEqual(projection.summaries.first, "1 blocked · 1 working")
     }
 
-    /// A pinned parent whose helper, which has no row, is blocked says blocked on its row, as it does unpinned.
-    func testAPinnedParentSaysItsHelpersUrgency() throws {
-        let mac = try computer([
-            Record.record("t1", word: "working", space: "s1", pinned: true),
-            Record.record("t2", word: "blocked", parent: "t1"),
-        ], now: .now)
-        let entry = try XCTUnwrap(SessionAgentsProjection(activeSessions: [], agents: { _ in nil }, computers: [self.mac: mac]).entries.first)
-        XCTAssertEqual(entry.group, .pinned)
-        XCTAssertEqual(entry.agent.state.status, .blocked)
-        XCTAssertEqual(mac.agents["t1"]?.state.status, .working, "its own state, which its space's dot shows")
+    /// A helper with no pane of its own is nowhere in the list: blocked, it leaves its parent's row, pinned or not, in
+    /// the parent's own state, and the counts without a blocked agent.
+    func testAHelperWithNoPaneLeavesItsParentsRowAsItIs() throws {
+        for pinned in [false, true] {
+            let mac = try computer([
+                Record.record("t1", word: "working", space: "s1", pinned: pinned),
+                Record.record("t2", word: "blocked", parent: "t1"),
+            ], now: .now)
+            let projection = SessionAgentsProjection(activeSessions: [], agents: { _ in nil }, computers: [self.mac: mac])
+            XCTAssertEqual(projection.entries.map(\.agent.paneID), ["t1"])
+            XCTAssertEqual(projection.entries.map(\.agent.state.status), [.working])
+            XCTAssertEqual(projection.sections.map(\.group), [pinned ? .pinned : .working])
+            XCTAssertEqual(projection.summaries.first, "1 working")
+        }
     }
 
     /// A row of a computer's agents is the agent in its group: pinning it moves it to a new row in the pinned group.

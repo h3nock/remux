@@ -1,9 +1,9 @@
 import Foundation
 
 /// One computer's agents where a person finds them, as Herdr's desktop lists them (app `window.rs`, `agents()`): each
-/// terminal of a space's tab whose program reports its status, in the spaces' and tabs' order. A terminal in no space,
-/// and a sub-agent with no pane of its own, has no place of its own: the desktop lists neither, and such a sub-agent
-/// counts in its parent's place in the list (`defaults/mods/agents/main.js`, `urgency`).
+/// terminal of a space's tab whose program reports its status, in the spaces' and tabs' order, each in its own state.
+/// A terminal in no space isn't one. Nor is a sub-agent with no pane of its own, nor does it count in its parent's
+/// place: it works for its parent, which answers it, and nothing on the phone could answer it.
 struct HerdrCoreComputerAgents: Equatable, Sendable {
     struct Agent: Equatable, Sendable {
         let address: String
@@ -15,11 +15,6 @@ struct HerdrCoreComputerAgents: Equatable, Sendable {
         let tabName: String?
         /// Its own state, as the desktop's dots show it (`model.rs` `status`).
         let state: TerminalAgentState
-        /// Its own state, or its sub-agents' when one of those needs the person more: a helper blocked raises it, a
-        /// helper's finish doesn't, as the desktop orders its list (`kidRank`). Only the sub-agents with no place of
-        /// their own count, through those without one: a sub-agent in a pane is an agent in the list itself, and says
-        /// its own, so one blocker is one blocked agent, as the desktop's list counts it once in its parent's tree.
-        let urgency: TerminalAgentStatus
         /// Core's turn: it goes up each time the agent stops working.
         let turn: UInt64
         /// It reports to the agent that started it (its record names a parent), which alerts for it.
@@ -30,7 +25,7 @@ struct HerdrCoreComputerAgents: Equatable, Sendable {
         let givenName: String?
         /// The title its program sets, without the spinner it animates in front of it.
         let title: String?
-        /// When this phone saw it take its place in the list's order: its urgency, done and idle counting as one,
+        /// When this phone saw it take its place in the list's order: its state, done and idle counting as one,
         /// as the desktop stamps its rows (`track`): looking at a finished agent isn't the agent doing anything.
         let since: ContinuousClock.Instant
 
@@ -60,26 +55,6 @@ struct HerdrCoreComputerAgents: Equatable, Sendable {
         after previous: HerdrCoreComputerAgents?,
         now: ContinuousClock.Instant
     ) {
-        var children: [String: [String]] = [:]
-        for (address, agent) in agents.all {
-            if let parent = agent.parent { children[parent, default: []].append(address) }
-        }
-        let listed = Set(listing.spaces.lazy.flatMap(\.tabs).flatMap(\.terminals).filter {
-            agents[$0] != nil && live.terminals[$0] != nil
-        })
-        /// The most urgent of a terminal's sub-agents with no place in the list, all the way down through those, a
-        /// finish counting as idle.
-        func helpers(of address: String) -> TerminalAgentStatus? {
-            var best: TerminalAgentStatus?
-            var next = children[address] ?? []
-            var visited: Set<String> = [address]
-            while let child = next.popLast() {
-                guard visited.insert(child).inserted, !listed.contains(child), let status = agents[child]?.status else { continue }
-                best = max(best ?? .unknown, status == .done ? .idle : status)
-                next += children[child] ?? []
-            }
-            return best
-        }
         let before = Dictionary((previous?.agents ?? []).map { ($0.address, $0) }, uniquingKeysWith: { first, _ in first })
 
         var placed: [Agent] = []
@@ -88,8 +63,7 @@ struct HerdrCoreComputerAgents: Equatable, Sendable {
                 let tabName: String? = !tab.name.isEmpty ? tab.name : space.tabs.count > 1 ? String(index + 1) : nil
                 for address in tab.terminals {
                     guard let agent = agents[address], let terminal = live.terminals[address] else { continue }
-                    let urgency = max(agent.status, helpers(of: address) ?? .unknown)
-                    let kept = before[address].flatMap { Self.order($0.urgency) == Self.order(urgency) ? $0.since : nil }
+                    let kept = before[address].flatMap { Self.order($0.state.status) == Self.order(agent.status) ? $0.since : nil }
                     let title = HerdrCoreListing.shownTitle(terminal.title).trimmingCharacters(in: .whitespacesAndNewlines)
                     placed.append(Agent(
                         address: address,
@@ -97,7 +71,6 @@ struct HerdrCoreComputerAgents: Equatable, Sendable {
                         spaceName: space.name,
                         tabName: tabName,
                         state: TerminalAgentState(agent.status),
-                        urgency: urgency,
                         turn: agent.turn,
                         isSubAgent: !(terminal.parent ?? "").isEmpty,
                         isPinned: agent.isPinned,
@@ -146,8 +119,8 @@ struct HerdrCoreComputerAgents: Equatable, Sendable {
         agents.lazy.filter { $0.space == space }.map(\.state.status).max()
     }
 
-    private static func order(_ urgency: TerminalAgentStatus) -> TerminalAgentStatus {
-        urgency == .done ? .idle : urgency
+    private static func order(_ status: TerminalAgentStatus) -> TerminalAgentStatus {
+        status == .done ? .idle : status
     }
 }
 
