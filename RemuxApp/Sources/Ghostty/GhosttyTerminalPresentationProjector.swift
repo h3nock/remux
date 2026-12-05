@@ -217,6 +217,9 @@ enum GhosttyTerminalStatusOverlayProjection: Equatable, Sendable {
     case notice(String)
     /// The screen is going to the named tab, and still shows the one before until it has drawn.
     case switching(String)
+    /// The session isn't ready while its terminal's last picture is still on screen, as while its connection comes
+    /// back.
+    case waitingOverPicture
     case waitingForPanes(debugStatus: String, registryDebugSummary: String)
     case ready
     case failed(message: String, reason: TerminalDisconnectReason?)
@@ -760,7 +763,8 @@ enum GhosttyTerminalPresentationProjector {
     }
 
     /// A session's notice holds one message at a time, so at most one of a failure and a notice is given. A
-    /// switch to another tab under way says so over everything but a failure.
+    /// switch to another tab under way says so over everything but a failure. A session that isn't ready says so
+    /// over the picture its focused pane has drawn, if it has one, as Herdr's sessions keep it while they reconnect.
     static func terminalStatusOverlayProjection(
         readiness: TerminalReadinessSnapshot,
         commandFailureMessage: String?,
@@ -769,9 +773,10 @@ enum GhosttyTerminalPresentationProjector {
         debugStatus: String,
         registryDebugSummary: String
     ) -> GhosttyTerminalStatusOverlayProjection {
+        let showsPicture = readiness.selectedPanePresentation == .ready
         switch readiness.phase {
         case .idle, .starting:
-            return .starting
+            return showsPicture ? .waitingOverPicture : .starting
         case .failed(let message, let reason):
             return .failed(message: message, reason: reason)
         case .running:
@@ -792,6 +797,9 @@ enum GhosttyTerminalPresentationProjector {
                 commandFailureMessage: nil
             ) {
                 return .ready
+            }
+            if showsPicture {
+                return .waitingOverPicture
             }
             return .waitingForPanes(
                 debugStatus: debugStatus,
