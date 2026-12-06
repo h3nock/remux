@@ -159,6 +159,12 @@ final class TmuxScreenModel: ObservableObject {
         return { try await controller.paneCurrentDirectory(for: paneID) }
     }
 
+    /// The current directory of the pane in front, which tmux is asked for; nil while no pane is.
+    func focusedPaneCurrentDirectory() -> (@Sendable () async throws -> String)? {
+        guard let controller = session?.controller, let paneID = terminalScreenAdapter.effectiveFocusedPaneID else { return nil }
+        return { try await controller.paneCurrentDirectory(for: paneID) }
+    }
+
     private func connect(viewport: TmuxControlViewport) {
         initialViewport = viewport
         let initialSize = TmuxSessionController.ClientSize(

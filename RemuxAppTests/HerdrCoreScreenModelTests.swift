@@ -793,20 +793,23 @@ final class HerdrCoreScreenModelTests: XCTestCase {
     }
 
     /// A session made from New Session while this one is on screen starts as the desktop's `space.new` from a focused
-    /// pane: where the terminal on screen is now, at the grid and display its own attach asked for.
+    /// pane: where the terminal in front is now, which it says as a preview's relative path is resolved, at the grid and
+    /// display its own attach asked for.
     func testANewSessionStartsWhereTheTerminalOnScreenIsAtItsGrid() async throws {
         let shell = #"{"name":"zsh","cwd":"/work/api"}"#
         let harness = try await makeHarness(t1: HerdrCoreTerminalsTests.record("t1", foreground: shell, pid: 11))
-        XCTAssertNil(harness.model.newSpaceStart?.grid, "no grid before the screen is measured")
+        XCTAssertNil(harness.model.newSpaceSize, "no grid before the screen is measured")
         harness.model.prepareViewport(size: Self.screen, scale: 3)
         harness.model.setSelected(true)
         let attach = try await Self.call(harness.transport, "terminal.attach")
 
-        let start = try XCTUnwrap(harness.model.newSpaceStart)
-        XCTAssertEqual(start.folder, "/work/api")
+        let folder = try XCTUnwrap(TerminalRuntime.herdrCore(harness.model).focusedPaneCurrentDirectory())
+        let here = try await folder()
+        XCTAssertEqual(here, "/work/api")
+        let size = try XCTUnwrap(harness.model.newSpaceSize)
         let columns = try XCTUnwrap(attach.params["cols"] as? Int), rows = try XCTUnwrap(attach.params["rows"] as? Int)
-        XCTAssertEqual(start.grid.map { [Int($0.columns), Int($0.rows)] }, [columns, rows])
-        let display = try JSONSerialization.jsonObject(with: JSONEncoder().encode(XCTUnwrap(start.display)))
+        XCTAssertEqual([Int(size.grid.columns), Int(size.grid.rows)], [columns, rows])
+        let display = try JSONSerialization.jsonObject(with: JSONEncoder().encode(size.display))
         XCTAssertEqual(display as? NSDictionary, attach.params["display"] as? NSDictionary)
     }
 

@@ -308,7 +308,7 @@ final class TmuxTerminalScreenAdapter: ObservableObject {
         activeManagedSurface = focusedPaneID.flatMap { managedSurfacesByPaneID[$0] }
     }
 
-    private var effectiveFocusedPaneID: TmuxPaneID? {
+    var effectiveFocusedPaneID: TmuxPaneID? {
         guard let topology = latestTopology,
               let activeWindowID = topology.activeWindowID
         else {

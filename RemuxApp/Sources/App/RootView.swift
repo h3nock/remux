@@ -2982,14 +2982,14 @@ struct ConnectionSetupView: View {
     }
 
     /// Choosing Herdr fills in Herdr's default name when the field is empty, and choosing tmux takes it
-    /// out again if it is still there. Herdr core has a name of its own, so a look at it leaves the others' as it was.
+    /// out again if it is still there.
     private var backendBinding: Binding<SessionBackend> {
         Binding(
             get: { draft.backend },
             set: { backend in
                 onChange { draft in
                     let name = draft.sessionName.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if backend != .herdrCore, SessionBackend.namedInRemux.contains(where: { name == $0.defaultSessionName }) {
+                    if name.isEmpty || name == draft.backend.defaultSessionName {
                         draft.sessionName = backend.defaultSessionName
                     }
                     draft.backend = backend

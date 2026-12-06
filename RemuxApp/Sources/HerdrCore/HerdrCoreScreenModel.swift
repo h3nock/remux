@@ -737,19 +737,17 @@ final class HerdrCoreScreenModel {
 
     /// Where a new terminal of the session starts: its folder, and the phone's grid and display while the screen is
     /// measured.
-    struct Start {
-        let folder: String
-        let grid: (columns: UInt16, rows: UInt16)?
-        let display: HerdrCoreDisplay?
+    struct NewSpaceSize {
+        let grid: (columns: UInt16, rows: UInt16)
+        let display: HerdrCoreDisplay
     }
 
-    /// Where a space made while this session is on screen starts: in the folder of the terminal on screen, as the
-    /// desktop's `space.new` starts in the focused pane's (app `window.rs` `new_space`), at the phone's grid; nil while
-    /// the screen shows none, or core hasn't said where it is.
-    var newSpaceStart: Start? {
-        guard let folder = view.shown.flatMap(record)?.folder, !folder.isEmpty else { return nil }
-        let geometry = measurement.map(paneGeometry)
-        return Start(folder: folder, grid: geometry.map { ($0.columns, $0.rows) }, display: measurement.map(display))
+    /// The size a space made while this session is on screen starts at: the phone's grid and display, as a terminal
+    /// it starts in its own space has (`newTerminal`); nil before the screen is measured.
+    var newSpaceSize: NewSpaceSize? {
+        guard let measurement else { return nil }
+        let geometry = paneGeometry(measurement)
+        return NewSpaceSize(grid: (geometry.columns, geometry.rows), display: display(measurement))
     }
 
     /// A terminal for tab `tab` of the space, as the desktop starts one (`spawn`), at the phone's grid and display.
@@ -1176,6 +1174,13 @@ final class HerdrCoreScreenModel {
         let directory = terminal.foreground.flatMap { $0.cwd.isEmpty ? nil : $0.cwd } ?? terminal.cwd
         guard !directory.isEmpty else { return { throw TerminalPreviewPathError.invalidCurrentDirectory } }
         return { directory }
+    }
+
+    /// Where the terminal the screen shows is now (`HerdrCoreTerminal.folder`); nil while it shows none, or core hasn't
+    /// said.
+    func focusedPaneCurrentDirectory() -> (@Sendable () async throws -> String)? {
+        guard let folder = view.shown.flatMap(record)?.folder, !folder.isEmpty else { return nil }
+        return { folder }
     }
 
     // MARK: - The pane

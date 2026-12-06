@@ -550,6 +550,8 @@ final class HerdrScreenModelTests: XCTestCase {
 
         let inProgram = try await resolve("docs/notes.md", in: surfaces[0])
         XCTAssertEqual(inProgram, "/repo/src/docs/notes.md")
+        let inFront = try await XCTUnwrap(runtime.focusedPaneCurrentDirectory())()
+        XCTAssertEqual(inFront, "/repo/src", "the focused pane's folder, as New Session starts a Herdr core session in it")
         let inShell = try await resolve("../notes.md", in: surfaces[1])
         XCTAssertEqual(inShell, "/home/notes.md")
         let absolute = try await resolve("/etc/notes.md", in: surfaces[2])
