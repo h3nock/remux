@@ -975,6 +975,266 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         CoreTest.event(6, type: "created", terminal: address, data: made(address, tab: tab))
     }
 
+    // MARK: - Closing
+
+    /// A tab's Close in the Tabs sheet asks first and changes nothing until the person agrees; then the layout loses
+    /// the tab, and once core holds that, its terminal is asked to end.
+    func testATabsCloseIsAskedFirstAndGoesOnceAgreed() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        // The read after the subscription, which a write waits for.
+        let read = try await Self.call(harness.transport, "doc.get", index: 1)
+        await harness.transport.serve(CoreTest.reply(read.id, #"{"value":\#(Self.layout),"version":1}"#))
+        let adapter = harness.model.terminalScreenAdapter
+        XCTAssertTrue(adapter.canCloseTopLevel)
+        XCTAssertTrue(adapter.canClosePane)
+        let tab = try XCTUnwrap(adapter.windowSelectionSheetRenderProjection(group: nil).windows.first)
+        XCTAssertNil(tab.closeConfirmation, "the tile asks; the model's question is the one that counts")
+
+        XCTAssertEqual(adapter.closeTopLevel(tab.id), .queued)
+        XCTAssertEqual(adapter.askedCloseConfirmation, GhosttyCloseConfirmation(
+            title: "Close Tab?", message: "Tab 1 will close, and 1 program will end.", action: "Close Tab"
+        ))
+        adapter.answerAskedCloseConfirmation(agreed: false)
+        XCTAssertNil(adapter.askedCloseConfirmation)
+        try await Task.sleep(for: .milliseconds(100))
+        let declined = try await Self.calls(harness.transport, "doc.set")
+        XCTAssertEqual(declined.count, 0, "a close declined wrote the layout")
+
+        XCTAssertEqual(adapter.closeTopLevel(tab.id), .queued)
+        adapter.answerAskedCloseConfirmation(agreed: true)
+        // The dialog answers no as it goes, after the yes.
+        adapter.answerAskedCloseConfirmation(agreed: false)
+        let write = try await Self.call(harness.transport, "doc.set")
+        let kills = try await Self.calls(harness.transport, "terminal.kill")
+        XCTAssertEqual(kills.count, 0, "a kill went before core held the layout")
+        await harness.transport.serve(CoreTest.reply(write.id, #"{"version":2}"#))
+        let kill = try await Self.call(harness.transport, "terminal.kill")
+        XCTAssertEqual(kill.params["terminal"] as? String, "t1")
+        try await Self.waitUntil("the screen stayed on the closing terminal") { harness.model.view.tabs.map(\.id) == ["b"] }
+    }
+
+    /// The Tabs sheet closes once the session's space has gone, as the Panes sheet does once its tab goes.
+    func testTheTabsSheetClosesOnceTheSpaceIsGone() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        let read = try await Self.call(harness.transport, "doc.get", index: 1)
+        await harness.transport.serve(CoreTest.reply(read.id, #"{"value":\#(Self.layout),"version":1}"#))
+        let adapter = harness.model.terminalScreenAdapter
+        XCTAssertFalse(adapter.paneSelectionSheetTopologyProjection(topLevelID: nil).shouldDismissSheet)
+
+        harness.model.close(try XCTUnwrap(harness.model.sessionCloseQuestion()))
+        let write = try await Self.call(harness.transport, "doc.set")
+        await harness.transport.serve(CoreTest.reply(write.id, #"{"version":2}"#))
+        try await Self.waitUntil("the session kept its tabs") { harness.model.view.tabs.isEmpty }
+        XCTAssertTrue(adapter.paneSelectionSheetTopologyProjection(topLevelID: nil).shouldDismissSheet)
+    }
+
+    /// On a core older than 0.1.13 Close says it needs a newer one, and nothing is asked or written.
+    func testAnOlderCoreSaysClosingNeedsANewerOne() async throws {
+        let harness = try await makeHarness(version: "0.1.11")
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        let adapter = harness.model.terminalScreenAdapter
+        let tab = try XCTUnwrap(adapter.windowSelectionSheetRenderProjection(group: nil).windows.first)
+        XCTAssertEqual(adapter.closeTopLevel(tab.id), .missingTarget(.topLevel(tab.id)))
+        XCTAssertNil(adapter.askedCloseConfirmation)
+        XCTAssertEqual(adapter.commandFailureEvent?.message,
+                       "Closing from Remux needs Herdr core 0.1.13 or newer. This computer has 0.1.11.")
+        XCTAssertNil(harness.model.sessionCloseQuestion())
+        try await Task.sleep(for: .milliseconds(100))
+        let written = try await Self.calls(harness.transport, "doc.set") + Self.calls(harness.transport, "terminal.kill")
+        XCTAssertEqual(written.count, 0)
+    }
+
+    /// While the link isn't connected Close stays offered: asking says nothing was closed, and nothing is sent, then or
+    /// once the link is back. A close agreed to before the link dropped is said the same way.
+    func testACloseTheLinkCantAskSaysSoAndSendsNothing() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        let adapter = harness.model.terminalScreenAdapter
+        let tab = try XCTUnwrap(adapter.windowSelectionSheetRenderProjection(group: nil).windows.first)
+        XCTAssertEqual(adapter.closeTopLevel(tab.id), .queued)
+        let asked = try XCTUnwrap(harness.model.askedClose)
+        let second = await harness.opener.bridge()
+
+        await harness.transport.finishServing()
+        try await Self.waitUntil("the session didn't say it reconnects") { harness.model.isReconnecting }
+        XCTAssertTrue(adapter.canCloseTopLevel)
+        XCTAssertTrue(adapter.canClosePane)
+        harness.model.answerAskedClose(agreed: true)
+        try await Self.waitUntil("the agreed close didn't say why nothing closed") {
+            adapter.commandFailureEvent?.message == "Nothing was closed: not connected to Herdr core."
+        }
+        XCTAssertEqual(adapter.closeTopLevel(tab.id), .missingTarget(.topLevel(tab.id)))
+        let message = "Nothing was closed: not connected to Herdr core."
+        XCTAssertEqual(adapter.commandFailureEvent?.message, message)
+        XCTAssertEqual(adapter.terminalScreenPresentationProjection.statusOverlay, .commandFailure(message))
+        XCTAssertNil(harness.model.sessionCloseQuestion())
+
+        try await Self.serveCore(second)
+        _ = try await Self.call(second, "terminal.attach")
+        try await Task.sleep(for: .milliseconds(200))
+        for transport in [harness.transport, second] {
+            let sent = try await Self.calls(transport, "doc.set") + Self.calls(transport, "terminal.kill")
+            XCTAssertEqual(sent.count, 0, "a close the link couldn't ask went later")
+        }
+        XCTAssertEqual(asked.plan.kills, ["t1"])
+    }
+
+    /// A space the person closed leaves the screen as Disconnect leaves it once core holds the layout without it, its
+    /// programs asked to end, without waiting for them to go; the close keeps the link until core has answered them.
+    func testASpaceThePersonClosedLeavesTheScreenOnceCoreTakesTheClose() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        let read = try await Self.call(harness.transport, "doc.get", index: 1)
+        await harness.transport.serve(CoreTest.reply(read.id, #"{"value":\#(Self.layout),"version":1}"#))
+
+        harness.model.close(try XCTUnwrap(harness.model.sessionCloseQuestion()))
+        let write = try await Self.call(harness.transport, "doc.set")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(harness.log.closed, 0, "the session went before core took the close")
+        await harness.transport.serve(CoreTest.reply(write.id, #"{"version":2}"#))
+        try await Self.waitUntil("the closed session stayed on screen") { harness.log.closed == 1 }
+        XCTAssertNil(harness.log.states.last?.disconnectedReason, "the closed session said it ended")
+        // Disconnect stops the session, which lets its use of the link go: the close's own use keeps it for its kills.
+        await harness.model.stop()
+        let kills = [try await Self.call(harness.transport, "terminal.kill"), try await Self.call(harness.transport, "terminal.kill", index: 1)]
+        XCTAssertEqual(Set(kills.compactMap { $0.params["terminal"] as? String }), ["t1", "t2"])
+        XCTAssertTrue(harness.links.isHeld(harness.server), "the link closed under the close's kills")
+        for kill in kills {
+            let address = try XCTUnwrap(kill.params["terminal"] as? String)
+            await harness.transport.serve(CoreTest.reply(kill.id, HerdrCoreTerminalsTests.record(address, state: "finished")))
+        }
+        try await Self.waitUntil("the close kept the link once answered") { !harness.links.isHeld(harness.server) }
+        XCTAssertEqual(harness.log.closed, 1)
+    }
+
+    /// A terminal in no space the person closed leaves the screen once its kill is asked, as there is no layout to
+    /// write; the close keeps the link until core has answered it.
+    func testATerminalInNoSpaceThePersonClosedLeavesTheScreenOnceItsKillIsAsked() async throws {
+        let harness = try await makeHarness(extra: [HerdrCoreTerminalsTests.record("t3", pid: 13)])
+        let loose = makeSession(
+            on: harness.model.target.server, links: harness.links, opener: harness.opener, transport: harness.transport,
+            box: harness.box, place: .terminal("t3")
+        )
+        _ = try await shownTerminal(loose, "t3", channel: 4)
+        let read = try await Self.call(harness.transport, "doc.get", index: 1)
+        await harness.transport.serve(CoreTest.reply(read.id, #"{"value":\#(Self.layout),"version":1}"#))
+
+        let question = try XCTUnwrap(loose.model.sessionCloseQuestion())
+        XCTAssertEqual(question.plan.place, .terminal("t3"))
+        XCTAssertNil(question.plan.edit)
+        loose.model.close(question)
+        let kill = try await Self.call(harness.transport, "terminal.kill")
+        XCTAssertEqual(kill.params["terminal"] as? String, "t3")
+        try await Self.waitUntil("the closed terminal stayed on screen") { loose.log.closed == 1 }
+        XCTAssertNil(loose.log.states.last?.disconnectedReason, "the closed session said it ended")
+        await loose.model.stop()
+        await harness.model.stop()
+        XCTAssertTrue(harness.links.isHeld(harness.server), "the link closed under the close's kill")
+        await harness.transport.serve(CoreTest.reply(kill.id, HerdrCoreTerminalsTests.record("t3", state: "finished")))
+        try await Self.waitUntil("the close kept the link once answered") { !harness.links.isHeld(harness.server) }
+        XCTAssertEqual(loose.log.closed, 1)
+        XCTAssertEqual(harness.log.closed, 0, "the space's session was taken for closed")
+    }
+
+    /// A close of the space that core met with another screen's layout, without the space, ends nothing and doesn't
+    /// take the session off the screen: it says why, and that the session has ended.
+    func testASpaceCloseCoreDidntTakeLeavesTheSessionSayingItEnded() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        let read = try await Self.call(harness.transport, "doc.get", index: 1)
+        await harness.transport.serve(CoreTest.reply(read.id, #"{"value":\#(Self.layout),"version":1}"#))
+
+        harness.model.close(try XCTUnwrap(harness.model.sessionCloseQuestion()))
+        let write = try await Self.call(harness.transport, "doc.set")
+        await harness.transport.serve(CoreTest.frame(0, #"{"error":{"code":-32000,"data":{"hint":"","kind":"conflict"},"message":"elsewhere"},"id":\#(write.id),"jsonrpc":"2.0"}"#))
+        let readBack = try await Self.call(harness.transport, "doc.get", index: 2)
+        await harness.transport.serve(CoreTest.reply(readBack.id, #"{"value":{"spaces":[]},"version":3}"#))
+        try await Self.waitUntil("the refused close wasn't said") {
+            harness.model.terminalScreenAdapter.commandFailureEvent?.message == "Layout changed elsewhere, so nothing was closed."
+        }
+        try await Self.waitUntil("the session didn't say it ended") { harness.log.states.last?.disconnectedReason?.kind == .sessionEnded }
+        XCTAssertEqual(harness.log.closed, 0, "a close core didn't take left the screen")
+        let kills = try await Self.calls(harness.transport, "terminal.kill")
+        XCTAssertEqual(kills.count, 0)
+    }
+
+    /// A close asked as the space's, which a tab added before the person agreed narrows to its tab, takes only the tab
+    /// off: the session stays on its other tab, and once that ends by itself, before the close's answer or after it,
+    /// the session says it ended, as any end.
+    func testACloseNarrowedToATabLeavesTheSessionToSayALaterEnd() async throws {
+        for endsBeforeTheAnswer in [false, true] {
+            let harness = try await makeHarness()
+            _ = try await shownTerminal(harness, "t1", channel: 4)
+            let read = try await Self.call(harness.transport, "doc.get", index: 1)
+            let single = #"{"spaces":[{"id":"s","tabs":[{"id":"a","root":{"id":"p1","type":"block","content":{"terminal":"t1"}}}]}]}"#
+            await harness.transport.serve(CoreTest.reply(read.id, #"{"value":\#(single),"version":2}"#))
+            try await Self.waitUntil("the space didn't hold one tab") { harness.model.view.tabs.count == 1 }
+            XCTAssertTrue(harness.model.askToClose(.tab(id: "a", holding: "t1")))
+            let question = try XCTUnwrap(harness.model.askedClose)
+            guard case .space = question.plan.scope else { return XCTFail("asked \(question.plan.scope)") }
+            await harness.transport.serve(CoreTest.frame(3, CoreTest.event(6, type: "doc", data: #"{"name":"herdr-app","version":3}"#)))
+            let refreshed = try await Self.call(harness.transport, "doc.get", index: 2)
+            await harness.transport.serve(CoreTest.reply(refreshed.id, #"{"value":\#(Self.layout),"version":3}"#))
+            try await Self.waitUntil("the tab added didn't show") { harness.model.view.tabs.count == 2 }
+
+            harness.model.answerAskedClose(agreed: true)
+            let write = try await Self.call(harness.transport, "doc.set")
+            await harness.transport.serve(CoreTest.reply(write.id, #"{"version":4}"#))
+            let kill = try await Self.call(harness.transport, "terminal.kill")
+            XCTAssertEqual(kill.params["terminal"] as? String, "t1")
+            let t2Ended = CoreTest.frame(3, CoreTest.event(7, type: "finished", terminal: "t2", data: #"{"exit_code":0,"finished_ms":2002,"reason":"exited","signal":null}"#))
+            if endsBeforeTheAnswer {
+                try await Self.waitUntil("the session didn't move to its other tab") { harness.model.view.shown == "t2" }
+                await harness.transport.serve(t2Ended)
+                try await Self.waitUntil("the ended tab stayed") { harness.model.view.shown == nil }
+                try await Task.sleep(for: .milliseconds(100))
+                XCTAssertNil(harness.log.states.last?.disconnectedReason, "an end was said before the close's answer")
+                await harness.transport.serve(CoreTest.reply(kill.id, "{}"))
+            } else {
+                await harness.transport.serve(CoreTest.reply(kill.id, "{}"))
+                try await Self.waitUntil("the session didn't move to its other tab") { harness.model.view.shown == "t2" }
+                try await Task.sleep(for: .milliseconds(100))
+                await harness.transport.serve(t2Ended)
+            }
+            try await Self.waitUntil("the session didn't say it ended") { harness.log.states.last?.disconnectedReason?.kind == .sessionEnded }
+            XCTAssertEqual(harness.log.closed, 0, "an end after a tab's close was taken for the person's")
+            await harness.model.stop()
+        }
+    }
+
+    /// A pane's question names the pane as its tile names it.
+    func testAPanesCloseQuestionNamesThePaneAsItsTileDoes() async throws {
+        let split = Self.layout.replacingOccurrences(
+            of: #"{"id":"p1","type":"block","content":{"terminal":"t1"}}"#,
+            with: #"{"id":"p1","type":"block","content":{"terminal":"t1"}},{"id":"p3","type":"block","content":{"terminal":"t3"}}"#
+        )
+        let t3 = HerdrCoreTerminalsTests.record("t3", pid: 13)
+            .replacingOccurrences(of: #""cwd":"/""#, with: #""cwd":"/home/lab/api""#)
+        let harness = try await makeHarness(extra: [t3], layout: split)
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        let read = try await Self.call(harness.transport, "doc.get", index: 1)
+        await harness.transport.serve(CoreTest.reply(read.id, #"{"value":\#(split),"version":1}"#))
+        let adapter = harness.model.terminalScreenAdapter
+        let tab = try XCTUnwrap(adapter.selectedPaneSheetPresentationProjection()).topLevelID
+        let panes = adapter.paneSelectionSheetRenderProjection(topLevelID: tab).panes
+        XCTAssertEqual(panes.map(\.title), ["/", "api"])
+
+        XCTAssertEqual(adapter.closePane(panes[1].id), .queued)
+        XCTAssertEqual(adapter.askedCloseConfirmation, GhosttyCloseConfirmation(
+            title: "Close Pane?", message: "“api” will close, and 1 program will end.", action: "Close Pane"
+        ))
+    }
+
+    /// The session's row asks to close its space, with what ends in it.
+    func testTheSessionsRowAsksToCloseItsSpace() async throws {
+        let harness = try await makeHarness()
+        let question = try XCTUnwrap(harness.model.sessionCloseQuestion())
+        XCTAssertEqual(question.plan.edit, .removeSpace(id: "s"))
+        XCTAssertEqual(question.confirmation.message, "“work” and its 2 tabs will close, and 2 programs will end.")
+    }
+
     // MARK: - Harness
 
     private static let screen = CGSize(width: 390, height: 600)
@@ -1012,6 +1272,8 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         var states: [TerminalRuntimeState] = []
         /// What the session said a person looks at, each time it changed.
         var looks: [String?] = []
+        /// How many times the session said the person closed it.
+        var closed = 0
     }
 
     /// What the toolbar's Tabs and Panes do with the session's interaction.
@@ -1043,7 +1305,10 @@ final class HerdrCoreScreenModelTests: XCTestCase {
     /// and b.
     private func makeHarness(
         t1: String = HerdrCoreTerminalsTests.record("t1", pid: 11),
-        remembered: String? = nil
+        extra: [String] = [],
+        layout: String = layout,
+        remembered: String? = nil,
+        version: String? = nil
     ) async throws -> Harness {
         let opener = FakeOpener()
         let transport = await opener.bridge()
@@ -1055,7 +1320,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         let harness = makeSession(
             on: server, links: links, opener: opener, transport: transport, box: box, remembered: remembered
         )
-        try await Self.serveCore(transport, t1: t1)
+        try await Self.serveCore(transport, t1: t1, extra: extra, layout: layout, version: version)
         try await Self.waitUntil("the session didn't list its tabs") { harness.model.view.tabs.count == 2 }
         return harness
     }
@@ -1093,6 +1358,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
             remembered: remembered,
             onShown: { _ in },
             onLooking: { log.looks.append($0) },
+            onClosed: { log.closed += 1 },
             clipboard: TerminalClipboard(pasteboard: pasteboard),
             onRuntimeStateChange: { log.states.append($0.state) }
         )
@@ -1188,9 +1454,14 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         _ transport: FakeBridgeTransport,
         t1: String = HerdrCoreTerminalsTests.record("t1", pid: 11),
         extra: [String] = [],
-        core: String = core
+        layout: String = layout,
+        core: String = core,
+        version: String? = nil
     ) async throws {
-        let hello = try CoreTest.hello { $0["core"] = ["id": core, "name": "lab"] }
+        let hello = try CoreTest.hello {
+            $0["core"] = ["id": core, "name": "lab"]
+            if let version { $0["version"] = version }
+        }
         let records = [t1, HerdrCoreTerminalsTests.record("t2", pid: 12)] + extra
         let subscribed = CoreTest.reply(1, #"{"channel":3,"seq":5,"terminals":[\#(records.joined(separator: ","))]}"#)
         await transport.serve(hello + subscribed)

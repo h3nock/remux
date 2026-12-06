@@ -1006,9 +1006,7 @@ private struct GhosttyPaneTopologyDiagram: View {
     private func directoryName(
         _ pane: GhosttyPaneSelectionSheetRenderProjection.Pane
     ) -> String {
-        guard !pane.currentPath.isEmpty else { return "—" }
-        let name = (pane.currentPath as NSString).lastPathComponent
-        return name.isEmpty ? pane.currentPath : name
+        pane.currentPath.isEmpty ? "—" : GhosttyPaneSelectionSheetRenderProjection.Pane.folderName(pane.currentPath)
     }
 
     private func paneLabel(
@@ -1018,7 +1016,7 @@ private struct GhosttyPaneTopologyDiagram: View {
         // A pane's folder over its program; a pane without a folder is named by its program alone.
         let hasFolder = !pane.currentPath.isEmpty
         return VStack(spacing: 2) {
-            Text(hasFolder ? directoryName(pane) : commandName(for: pane))
+            Text(pane.title)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(TerminalSelectionSheetPalette.primary)
                 .lineLimit(1)

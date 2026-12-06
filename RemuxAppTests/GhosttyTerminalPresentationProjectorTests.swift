@@ -782,13 +782,13 @@ final class GhosttyTerminalPresentationProjectorTests: XCTestCase {
             GhosttyTerminalPresentationProjector.paneSelectionSheetTopologyProjection(
                 topLevelID: firstWindowID,
                 snapshot: snapshot
-            ).shouldDismissPaneSheet
+            ).shouldDismissSheet
         )
         XCTAssertFalse(
             GhosttyTerminalPresentationProjector.paneSelectionSheetTopologyProjection(
                 topLevelID: secondWindowID,
                 snapshot: snapshot
-            ).shouldDismissPaneSheet
+            ).shouldDismissSheet
         )
     }
 

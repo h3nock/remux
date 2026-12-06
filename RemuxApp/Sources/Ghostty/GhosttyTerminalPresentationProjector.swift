@@ -610,8 +610,11 @@ struct GhosttyPaneSheetPresentationProjection: Equatable, Sendable {
 }
 
 struct GhosttyPaneSelectionSheetTopologyProjection: Equatable, Sendable {
+    /// The Panes sheet's top-level; nil for the Tabs sheet.
     let topLevelID: UUID?
-    let shouldDismissPaneSheet: Bool
+    /// The open sheet has nothing left to act on, so it closes: the Panes sheet once its top-level isn't the selected
+    /// one, and the Tabs sheet as its backend says.
+    let shouldDismissSheet: Bool
 }
 
 /// A rename field supplied by the backend: its current name and automatic-name placeholder.
@@ -708,6 +711,20 @@ struct GhosttyPaneSelectionSheetRenderProjection: Equatable, Sendable {
         var closeConfirmation: GhosttyCloseConfirmation?
         /// Nil when this backend does not offer Rename.
         var renameField: TerminalRenameField? = nil
+
+        /// What its tile is named by: its folder's name, else what runs in it.
+        var title: String { Self.title(path: currentPath, command: currentCommand) }
+
+        static func title(path: String, command: String) -> String {
+            guard !path.isEmpty else { return command.isEmpty ? "—" : command }
+            return folderName(path)
+        }
+
+        /// A folder by its last part, or whole when it has none.
+        static func folderName(_ path: String) -> String {
+            let name = (path as NSString).lastPathComponent
+            return name.isEmpty ? path : name
+        }
     }
 
     let panes: [Pane]
@@ -902,14 +919,14 @@ enum GhosttyTerminalPresentationProjector {
         guard let topLevelID else {
             return GhosttyPaneSelectionSheetTopologyProjection(
                 topLevelID: nil,
-                shouldDismissPaneSheet: false
+                shouldDismissSheet: false
             )
         }
 
         let topLevelIsSelected = snapshot.selectedTopLevelID == topLevelID
         return GhosttyPaneSelectionSheetTopologyProjection(
             topLevelID: topLevelID,
-            shouldDismissPaneSheet: !topLevelIsSelected
+            shouldDismissSheet: !topLevelIsSelected
         )
     }
 

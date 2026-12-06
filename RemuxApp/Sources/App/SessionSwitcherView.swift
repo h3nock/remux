@@ -204,6 +204,11 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
     /// What renaming a Herdr core session's space from its row starts with; nil when its row doesn't offer it.
     let herdrCoreSpaceRenameField: (SavedWorkspace.ID) -> TerminalRenameField?
     let onRenameHerdrCoreSpace: (String, SavedWorkspace.ID) -> Void
+    /// Whether a Herdr core session's row offers Close, and what closing it asks; nil, with the sheet saying why,
+    /// when it can't close.
+    let canCloseHerdrCoreSession: (SavedWorkspace.ID) -> Bool
+    let herdrCoreSessionCloseQuestion: (SavedWorkspace.ID) -> HerdrCoreCloseQuestion?
+    let onCloseHerdrCoreSession: (HerdrCoreCloseQuestion, SavedWorkspace.ID) -> Void
     let herdrCoreScreen: (SavedWorkspace.ID) -> HerdrCoreTerminalScreenAdapter?
     /// An open Herdr session's agents, which its row follows as they change.
     let herdrAgents: (SavedWorkspace.ID) -> HerdrAgentPresentation?
@@ -219,6 +224,7 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
     @State private var renamePrompt: TerminalRenamePrompt?
     @State private var renameName = ""
     @State private var workspaceClose: (session: SavedWorkspace.ID, confirmation: HerdrCloseConfirmation)?
+    @State private var coreSessionClose: (session: SavedWorkspace.ID, question: HerdrCoreCloseQuestion)?
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -264,7 +270,7 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
         // only while Start is creating the session, since the setup can't be cancelled until that finishes.
         .interactiveDismissDisabled(isCreatingSession)
         .terminalRenameAlert($renamePrompt, name: $renameName)
-        .ghosttyCloseConfirmationDialog(workspaceCloseQuestion)
+        .ghosttyCloseConfirmationDialog(workspaceCloseQuestion ?? coreSessionCloseQuestion)
         .overlay(alignment: .bottom) {
             if let current = projection.activeSessions.first(where: \.isSelected) {
                 Group {
@@ -464,6 +470,7 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
         .sessionSwitcherListRow(accessibilityIdentifier: "terminal.sessions.active-session")
         .contextMenu {
             renameSpaceAction(session)
+            closeCoreSessionAction(session)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             // Red, but not a destructive action: the session keeps running on its server, and a destructive
@@ -483,6 +490,9 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
         .accessibilityAction(named: Text("Disconnect from Remux")) {
             onDisconnectSession(session.id)
         }
+        .accessibilityActions {
+            closeCoreSessionAction(session)
+        }
     }
 
     /// A Herdr core session is one of its core's spaces, which its row renames as a Herdr session's row renames a
@@ -500,6 +510,36 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
                 Label("Rename", systemImage: "pencil")
             }
             .accessibilityIdentifier("terminal.sessions.rename")
+        }
+    }
+
+    /// A Herdr core session is one of its core's spaces, or a terminal in no space, which its row closes after the
+    /// question every close asks: in its menu alone, since its swipe disconnects, which leaves everything running.
+    /// Offered while the session is on or coming back, so the menu keeps its shape as a link drops and returns; the
+    /// session says why when it can't close.
+    @ViewBuilder
+    private func closeCoreSessionAction(_ session: ActiveSessionSwitcherItem) -> some View {
+        if session.runtimeState.disconnectedReason == nil, canCloseHerdrCoreSession(session.id) {
+            Button(role: .destructive) {
+                guard let question = herdrCoreSessionCloseQuestion(session.id) else { return }
+                Haptic.warning()
+                coreSessionClose = (session.id, question)
+            } label: {
+                Label("Close", systemImage: "xmark")
+            }
+            .accessibilityIdentifier("terminal.sessions.remove")
+        }
+    }
+
+    private var coreSessionCloseQuestion: GhosttyCloseQuestion? {
+        coreSessionClose.map { close in
+            GhosttyCloseQuestion(
+                confirmation: close.question.confirmation,
+                confirmIdentifier: "terminal.sessions.remove.confirm"
+            ) { agreed in
+                if agreed { onCloseHerdrCoreSession(close.question, close.session) }
+                coreSessionClose = nil
+            }
         }
     }
 

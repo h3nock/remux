@@ -717,7 +717,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                 onCompletion: handleAttachmentFileSelection
             )
             .onChange(of: paneSelectionSheetTopologyProjection) { _, projection in
-                guard projection.shouldDismissPaneSheet else { return }
+                guard projection.shouldDismissSheet else { return }
                 dismissSelectionSheet()
             }
             .onChange(of: screenProjection.viewport.popup?.id) { _, popupID in

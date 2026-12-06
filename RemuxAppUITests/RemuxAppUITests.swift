@@ -2671,9 +2671,9 @@ final class RemuxAppUITests: XCTestCase {
 
     private struct LiveHerdrCorePaneConfiguration: Decodable {
         struct Step: Decodable {
-            /// capture, server, open, show-all, switcher, disconnect, resume-latest, swipe-resume, swipe-row, keyboard, type, paste, rotate,
-            /// harness, expect, gone, tap, home, setting, clipboard, paste-elsewhere, background, activate, wait, ready, tabs,
-            /// panes, pick-tab, pick-pane, close-sheet, flick, drag-hold.
+            /// capture, server, open, show-all, switcher, disconnect, hold-session, resume-latest, swipe-resume, swipe-row,
+            /// keyboard, type, paste, rotate, harness, expect, gone, tap, home, setting, clipboard, paste-elsewhere, background,
+            /// activate, wait, ready, tabs, panes, pick-tab, pick-pane, close-sheet, flick, drag-hold.
             let action: String
             let text: String?
             /// The row's identifier for `open`; the server page's available rows by default.
@@ -2835,6 +2835,12 @@ final class RemuxAppUITests: XCTestCase {
                 XCTAssertTrue(active.waitForExistence(timeout: 5), "No active row \(step.text ?? "")")
                 active.swipeLeft()
                 XCTAssertTrue(app.buttons["terminal.sessions.disconnect"].waitForExistence(timeout: 5))
+            case "hold-session":
+                // In the switcher: the active row named `text` (the `index`th) held until its menu opens.
+                let active = row("terminal.sessions.active-session", step)
+                XCTAssertTrue(active.waitForExistence(timeout: 5), "No active row \(step.text ?? "")")
+                mark("hold")
+                active.press(forDuration: step.seconds ?? 1.2)
             case "name":
                 // The open rename alert's field, its name replaced by `text`, which may be empty.
                 let field = app.alerts.firstMatch.textFields.firstMatch

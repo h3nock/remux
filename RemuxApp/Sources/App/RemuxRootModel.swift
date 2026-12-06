@@ -1955,8 +1955,24 @@ final class RemuxRootModel: ObservableObject {
         herdrCoreModelOnScreen(workspaceID)?.spaceRenameField
     }
 
+    /// A Herdr core session's row offers Close for the session on screen, as it offers Rename.
+    func canCloseHerdrCoreSession(_ workspaceID: SavedWorkspace.ID) -> Bool {
+        herdrCoreModelOnScreen(workspaceID) != nil
+    }
+
     func renameHerdrCoreSpace(to name: String, in workspaceID: SavedWorkspace.ID) {
         herdrCoreModelOnScreen(workspaceID)?.renameSpace(to: name)
+    }
+
+    /// What closing a Herdr core session from its row asks: its space, or its terminal in no space. Only the session
+    /// on screen offers it, as it offers Rename; nil, with the sheet saying why, when it can't close.
+    func herdrCoreSessionCloseQuestion(in workspaceID: SavedWorkspace.ID) -> HerdrCoreCloseQuestion? {
+        herdrCoreModelOnScreen(workspaceID)?.sessionCloseQuestion()
+    }
+
+    /// The close the person agreed to, worked out again as it goes.
+    func closeHerdrCoreSession(_ question: HerdrCoreCloseQuestion, in workspaceID: SavedWorkspace.ID) {
+        herdrCoreModelOnScreen(workspaceID)?.close(question)
     }
 
     /// The current Herdr core session's notice publisher, observed by the sheet that issues its commands.
@@ -2228,6 +2244,28 @@ final class RemuxRootModel: ObservableObject {
 
         state = .library
         scheduleLibrarySSHPrewarm(snapshot: library)
+    }
+
+    /// A Herdr core session the person closed, once its core took the close: it goes as Disconnect takes it. A space
+    /// leaves the library too, as core holds the layout without it: a program in it still ending, which a Herdr window
+    /// houses again under the same space meanwhile, is then listed as any session, not as the one closed. A terminal
+    /// in no space keeps its entry: its close lands as its kill is asked, and a kill core refuses leaves it running.
+    func leaveClosedSession(_ id: SavedWorkspace.ID) {
+        disconnectActiveSession(id)
+        guard let workspace = library.workspace(id: id), case .space? = workspace.core?.place else { return }
+        Task {
+            do {
+                try await dependencies.profileRepository.deleteWorkspace(id: id)
+                updateLibrary(try await dependencies.profileRepository.loadSnapshot())
+            } catch {
+                // Kept, the entry shows while its computer lists the space, as before the close.
+                GhosttyRuntimeTrace.flowEvent(
+                    HerdrCoreLinks.flow(workspace.serverID),
+                    event: "closedSpaceForgetFailed",
+                    fields: ["error": String(describing: error)]
+                )
+            }
+        }
     }
 
     func deleteServer(_ id: SavedServer.ID) async {
@@ -3070,6 +3108,7 @@ final class RemuxRootModel: ObservableObject {
                 onLooking: { [weak self, screen = UUID(), serverID = session.target.server.id] terminal in
                     self?.herdrCoreLooks(screen, at: terminal, on: serverID)
                 },
+                onClosed: { [weak self, id = session.id] in self?.leaveClosedSession(id) },
                 onRuntimeStateChange: onRuntimeStateChange
             )
             // As a Herdr replacement does: its screen reports a size only when the size changes.
