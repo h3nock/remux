@@ -3238,9 +3238,9 @@ final class RemuxRootModelTests: XCTestCase {
     }
 
     /// A named session opens on core's answer, keeping its name while the layout write that names it is on its way,
-    /// though core lists its space by folder until then. Its terminal then fails to start: the session goes, with its
-    /// entry, and New Session comes back over the library, saying why, with the name typed; one start was asked.
-    func testAHerdrCoreSessionWhoseTerminalFailsToStartReturnsToNewSession() async throws {
+    /// though core lists its space by folder until then. Its terminal then fails to start: its screen says why under
+    /// Session Ended, its entry goes from the library, and closing it lands on the library; one start was asked.
+    func testAHerdrCoreSessionWhoseTerminalFailsToStartSaysSoOnItsScreen() async throws {
         let pair = makePasswordBackedServer()
         let transports = HerdrCoreTransports()
         let harness = makeHarness(
@@ -3289,25 +3289,26 @@ final class RemuxRootModelTests: XCTestCase {
         let read = try await HerdrCoreLinkTests.request(transport, "terminal.read")
         await transport.serve(CoreTest.reply(read.id, #"{"complete":true,"how":"screen","text":"zsh: no such file\n"}"#))
 
-        let returned = await waitUntil { harness.model.connectionSetup?.startFailure != nil }
-        XCTAssertTrue(returned, "New Session didn't come back")
-        let setup = try XCTUnwrap(harness.model.connectionSetup)
-        XCTAssertEqual(setup.startFailure, "Terminal failed to start (exit code 127): zsh: no such file")
-        XCTAssertEqual(setup.mode, .newWorkspace(pair.server.id))
-        XCTAssertEqual(setup.draft.backend, .herdrCore)
-        XCTAssertEqual(setup.draft.herdrCoreSessionName, "notes")
-        XCTAssertEqual(harness.model.state, .library)
-        XCTAssertTrue(harness.model.activeSessions.isEmpty)
+        guard case .herdrCore(let screen) = harness.model.terminalRuntime(for: session) else { return XCTFail() }
+        let said = await waitUntil { screen.failure?.detail == "Terminal failed to start (exit code 127): zsh: no such file" }
+        XCTAssertTrue(said, "the screen didn't say why: \(String(describing: screen.failure))")
+        XCTAssertEqual(screen.failure?.kind, .sessionEnded)
+        XCTAssertNil(harness.model.connectionSetup)
+        XCTAssertEqual(harness.model.state, .terminal(session.id))
         let forgotten = await waitUntil { harness.model.library.workspace(id: session.id) == nil }
         XCTAssertTrue(forgotten, "the session's entry stayed")
         let starts = try await HerdrCoreLinkTests.requests(transport, "terminal.run")
         XCTAssertEqual(starts.count, 1)
+
+        harness.model.disconnectActiveSession(session.id)
+        XCTAssertEqual(harness.model.state, .library)
+        XCTAssertTrue(harness.model.activeSessions.isEmpty)
     }
 
     /// New Session from inside a core session starts the next at that screen's size, and its screen opens measured
-    /// already, so it attaches without waiting for its view. A terminal that then fails to start brings New Session
-    /// back over the session the person came from.
-    func testAHerdrCoreSessionMadeFromAnotherStartsAtItsSizeAndReturnsThere() async throws {
+    /// already, so it attaches without waiting for its view. A terminal that then fails to start is said on the new
+    /// session's screen, which closing leaves for the session the person came from.
+    func testAHerdrCoreSessionMadeFromAnotherStartsAtItsSize() async throws {
         let pair = makePasswordBackedServer()
         let transports = HerdrCoreTransports()
         let harness = makeHarness(
@@ -3359,10 +3360,15 @@ final class RemuxRootModelTests: XCTestCase {
         await transport.serve(CoreTest.frame(3, finished))
         let read = try await HerdrCoreLinkTests.request(transport, "terminal.read")
         await transport.serve(CoreTest.reply(read.id, #"{"complete":true,"how":"screen","text":"no shell\n"}"#))
-        let returned = await waitUntil { harness.model.connectionSetup?.startFailure != nil }
-        XCTAssertTrue(returned, "New Session didn't come back")
-        XCTAssertEqual(harness.model.connectionSetup?.startFailure, "Terminal failed to start (exit code 1): no shell")
-        XCTAssertEqual(harness.model.connectionSetup?.draft.herdrCoreSessionName, "notes")
+        let said = await waitUntil { secondScreen.failure?.detail == "Terminal failed to start (exit code 1): no shell" }
+        XCTAssertTrue(said, "the screen didn't say why: \(String(describing: secondScreen.failure))")
+        XCTAssertNil(harness.model.connectionSetup)
+        XCTAssertEqual(harness.model.state, .terminal(second.id))
+        let forgotten = await waitUntil { harness.model.library.workspace(id: second.id) == nil }
+        XCTAssertTrue(forgotten, "the session's entry stayed")
+        XCTAssertNotNil(harness.model.library.workspace(id: first.id))
+
+        harness.model.disconnectActiveSession(second.id)
         XCTAssertEqual(harness.model.state, .terminal(first.id))
         XCTAssertEqual(harness.model.activeSessions.map(\.id), [first.id])
     }

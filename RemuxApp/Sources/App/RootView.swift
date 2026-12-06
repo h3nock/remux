@@ -115,14 +115,6 @@ private struct RemuxWorkspaceShell: View {
     @Binding var tailscaleSSHCheckRequest: TailscaleSSHCheckRequest?
     @State private var retainedTerminalID: SavedWorkspace.ID?
     @State private var isSessionSwitcherPresented = false
-    /// The Sessions sheet or the setup sheet was closed by the app and hasn't gone yet: a setup that comes meanwhile,
-    /// as New Session brought back, shows once it has, as one sheet shows only once the one going has gone, and the
-    /// going cancels nothing.
-    @State private var isSessionSwitcherLeaving = false
-    @State private var isConnectionSetupSheetLeaving = false
-    /// The computer whose page New Session's Start was last tapped on: when what it made fails to start, New Session
-    /// comes back over that page, as it stays there when core says so before the session opens.
-    @State private var pageOfStart: SavedServer.ID?
     @State private var presentedServerID: SavedServer.ID?
     @State private var connectionSetupSheetShowsServerSummary = true
     @State private var isConnectionSetupSheetPresented = false
@@ -180,16 +172,10 @@ private struct RemuxWorkspaceShell: View {
             switch state {
             case .library:
                 isSessionSwitcherPresented = false
-                if let page = pageOfStart, let setup = model.connectionSetup, setup.mode == .newWorkspace(page),
-                   setup.startFailure != nil {
-                    presentedServerID = page
-                }
-                pageOfStart = nil
             case .terminal:
                 presentedServerID = nil
                 // What the Sessions sheet's New Session made opens now; the rest of Start follows behind it.
-                if model.isSetupActionInProgress, isSessionSwitcherPresented {
-                    isSessionSwitcherLeaving = true
+                if model.isSetupActionInProgress {
                     isSessionSwitcherPresented = false
                 }
             case .loading, .failed:
@@ -203,13 +189,7 @@ private struct RemuxWorkspaceShell: View {
         )
         .sheet(
             isPresented: $isSessionSwitcherPresented,
-            onDismiss: {
-                let closedByApp = isSessionSwitcherLeaving
-                isSessionSwitcherLeaving = false
-                if !closedByApp {
-                    cancelSessionSetupIfNeeded()
-                }
-            }
+            onDismiss: cancelSessionSetupIfNeeded
         ) {
             SessionSwitcherView(
                 projection: SessionSwitcherProjection(
@@ -276,11 +256,9 @@ private struct RemuxWorkspaceShell: View {
         .sheet(
             isPresented: $isConnectionSetupSheetPresented,
             onDismiss: {
-                let closedByApp = isConnectionSetupSheetLeaving
-                isConnectionSetupSheetLeaving = false
                 // Pulled down while the app still means to show it: cancel the setup, as the X does. When the session
                 // switcher takes the setup over, the sheet isn't meant to show and the setup carries on there.
-                if !closedByApp, model.connectionSetup != nil, showsConnectionSetupSheet {
+                if model.connectionSetup != nil, showsConnectionSetupSheet {
                     model.cancelSetup()
                 }
                 if model.connectionSetup == nil {
@@ -288,10 +266,6 @@ private struct RemuxWorkspaceShell: View {
                 }
                 // A question belongs to the sheet it was asked in.
                 setupDiscardQuestion = SetupDiscardQuestion()
-                // A setup that came while it went.
-                if showsConnectionSetupSheet {
-                    isConnectionSetupSheetPresented = true
-                }
             }
         ) {
             connectionSetupSheet
@@ -307,9 +281,7 @@ private struct RemuxWorkspaceShell: View {
         }
         .onChange(of: showsConnectionSetupSheet, initial: true) { _, shows in
             guard !shows else {
-                if !isConnectionSetupSheetLeaving {
-                    isConnectionSetupSheetPresented = true
-                }
+                isConnectionSetupSheetPresented = true
                 return
             }
             // A closing sheet holding a password first redraws its secure fields
@@ -317,11 +289,11 @@ private struct RemuxWorkspaceShell: View {
             // dismisses a sheet, so that one is dismissed on the next turn; a
             // sheet without one has nothing to redraw and goes at once.
             guard lastConnectionSetup.setup.map({ holdsSecretText($0.draft) }) ?? false else {
-                closeConnectionSetupSheet()
+                isConnectionSetupSheetPresented = false
                 return
             }
             DispatchQueue.main.async {
-                if !showsConnectionSetupSheet { closeConnectionSetupSheet() }
+                isConnectionSetupSheetPresented = showsConnectionSetupSheet
             }
         }
         .alert(
@@ -347,12 +319,7 @@ private struct RemuxWorkspaceShell: View {
     }
 
     private var showsConnectionSetupSheet: Bool {
-        model.connectionSetup != nil && !isSessionSwitcherPresented && !isSessionSwitcherLeaving
-    }
-
-    private func closeConnectionSetupSheet() {
-        if isConnectionSetupSheetPresented { isConnectionSetupSheetLeaving = true }
-        isConnectionSetupSheetPresented = false
+        model.connectionSetup != nil && !isSessionSwitcherPresented
     }
 
     @ViewBuilder
@@ -648,12 +615,6 @@ private struct RemuxWorkspaceShell: View {
     }
 
     private func saveConnectionSetupSheet() {
-        // Only a computer's page opens New Session without the computer's summary.
-        if !connectionSetupSheetShowsServerSummary, case .newWorkspace(let serverID)? = model.connectionSetup?.mode {
-            pageOfStart = serverID
-        } else {
-            pageOfStart = nil
-        }
         let saving = model.submitSetup()
         Task {
             if let serverID = await saving.value {

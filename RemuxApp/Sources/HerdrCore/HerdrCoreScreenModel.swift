@@ -189,15 +189,9 @@ final class HerdrCoreScreenModel {
     /// The terminals New Tab, the splits and the session's making started, until core lists them finished
     /// (`noticeFailedStarts()`).
     private var started: Set<String> = []
-    /// The terminal this phone made the session with (`made(with:)`), until it is known to have started or is said to
-    /// have failed to; and who says that in the screen's place, once given (`sayFailedStart(by:)`).
-    private var madeWith: (address: String, failed: ((String) -> Bool)?)?
-    /// The terminal the session was made with has ended, and whether it failed to start isn't said yet: a session with
-    /// nothing else to show claims nothing meanwhile.
-    private var isMadeEnding: Bool {
-        guard let made = madeWith?.address else { return false }
-        return ended.contains(made) || record(made)?.isLive == false
-    }
+    /// The terminal this phone made the session with (`made(with:forget:)`), until core lists it ended, and what
+    /// forgets the session should it fail to start.
+    private var madeWith: (address: String, forget: () -> Void)?
 
     private enum Making: Equatable {
         /// New Tab's tab: its first terminal, once core lists one there, whatever core answered the start.
@@ -370,7 +364,7 @@ final class HerdrCoreScreenModel {
                 // off once it closes it, its programs asked to end.
                 return leaveClosed()
             }
-            if isClosingSession || isMadeEnding {
+            if isClosingSession {
                 if let attempt { leave(attempt) }
                 return
             }
@@ -808,44 +802,31 @@ final class HerdrCoreScreenModel {
         }
     }
 
-    /// The terminal the session was made with on this phone (`HerdrCoreLink.newSpace`), given as the screen is made,
-    /// which may yet fail to start: then it is taken out as New Tab's is, and said once `sayFailedStart(by:)` says who
-    /// says it.
-    func made(with address: String) {
+    /// The terminal the session was made with on this phone (`HerdrCoreLink.newSpace`), given once the session is saved:
+    /// one that fails to start is said and taken out as New Tab's is, and where that leaves the session nothing to
+    /// show, `forget` forgets the session, as a closed space is forgotten (`RemuxRootModel.leaveClosedSession`).
+    func made(with address: String, forget: @escaping () -> Void) {
         guard !stopped else { return }
         started.insert(address)
-        madeWith = (address, nil)
-        noticeFailedStarts()
-    }
-
-    /// Who says that the terminal the session was made with failed to start, where that leaves the session nothing to
-    /// show: `failed`, with the reason, true where it took it; else the screen, as for New Tab's.
-    func sayFailedStart(by failed: @escaping (String) -> Bool) {
-        guard !stopped, madeWith != nil else { return }
-        madeWith?.failed = failed
+        madeWith = (address, forget)
         noticeFailedStarts()
     }
 
     /// A terminal New Tab, a split or the session's making started that core lists finished: one whose program exited
     /// with an error within 2 s of starting failed to start, and the screen says so with the last line it wrote, as the
     /// desktop tells one it started (app `window.rs` `notify_launch_failure`, `launch_failure`): over the terminal on
-    /// screen, or, where it was the session's last, under Session Ended, which covers the screen then. The session's
-    /// own is first for who made it to say (`sayFailedStart(by:)`), and the screen claims nothing meanwhile
-    /// (`isMadeEnding`). Its pane, which may have gone in the layout before core said it ended, is taken out again,
-    /// with its tab and space when it leaves them empty, as the desktop takes out its own (`check_closed`), so the
-    /// layout doesn't keep it until a desktop opens. That is tidying alone: whatever comes of it, the screen says
-    /// nothing.
+    /// screen, or, where it was the session's last, under Session Ended, which covers the screen then. Its pane, which
+    /// may have gone in the layout before core said it ended, is taken out again, with its tab and space when it leaves
+    /// them empty, as the desktop takes out its own (`check_closed`), so the layout doesn't keep it until a desktop
+    /// opens. That is tidying alone: whatever comes of it, the screen says nothing.
     private func noticeFailedStarts() {
         guard let link else { return }
         for address in started {
             guard let terminal = record(address), !terminal.isLive else { continue }
-            let made = madeWith?.address == address
-            if made, terminal.failedStartCode == nil { madeWith = nil }
-            // The session's own waits for who says it.
-            if made, terminal.failedStartCode != nil, madeWith?.failed == nil { continue }
             started.remove(address)
+            let made = madeWith.flatMap { $0.address == address ? $0 : nil }
+            if made != nil { madeWith = nil }
             guard terminal.failedStartCode != nil else { continue }
-            let telling = made ? madeWith?.failed : nil
             if let layout = link.editableLayout {
                 Task {
                     let written = await link.write(.removeEndedPane(terminal: address), in: layout)
@@ -854,14 +835,10 @@ final class HerdrCoreScreenModel {
             }
             Task { [weak self] in
                 let message = await link.failedStart(of: terminal)
-                guard let self, !self.stopped else { return }
-                if let telling {
-                    self.madeWith = nil
-                    // Said in the screen's place only for a session left with nothing to show.
-                    if let message, self.view.shown == nil, telling(message) { return }
-                    self.reconcile()
-                }
-                guard let message else { return }
+                guard let self else { return }
+                // The session's own, where it leaves the session nothing to show, takes the session from the library.
+                if let made, self.view.shown == nil { made.forget() }
+                guard let message, !self.stopped else { return }
                 let ended = self.failure.flatMap { $0.kind == .sessionEnded ? $0 : nil }
                 GhosttyRuntimeTrace.flowEvent(
                     HerdrCorePane.flow, event: "failedStart", fields: ["terminal": address, "said": ended == nil ? "notice" : "ended"]

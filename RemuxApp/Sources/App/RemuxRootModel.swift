@@ -651,9 +651,8 @@ final class RemuxRootModel: ObservableObject {
     )
     /// The terminal each Herdr core session showed last, which it shows again when it next opens.
     private var herdrCoreShownTerminals: [HerdrCoreSessionID: String] = [:]
-    /// The terminal a session New Session made was made with, and the terminal area it opens with
-    /// (`herdrCoreStartSize(on:)`), until its screen is made.
-    private var herdrCoreStarts: [HerdrCoreSessionID: (terminal: String, viewport: (size: CGSize, scale: CGFloat)?)] = [:]
+    /// The terminal area a session New Session made opens with (`herdrCoreStartSize(on:)`), until its screen is made.
+    private var herdrCoreStartViewports: [HerdrCoreSessionID: (size: CGSize, scale: CGFloat)] = [:]
     // Keep the user's order across library reloads, including reads started before a move.
     private var preferredServerOrder: [SavedServer.ID]?
     private var pendingServerOrder: [SavedServer.ID]?
@@ -1570,11 +1569,11 @@ final class RemuxRootModel: ObservableObject {
     /// as typed, else by the folder it started in, starting in the setup's `startFolder`, else the home folder, at
     /// `herdrCoreStartSize(on:)`. The start goes now, and the server's sign-in is read while core answers. Once core
     /// lists its terminal running, the sheet closes and the session opens, as a new tmux session does, its screen
-    /// measured already, so it attaches at once while the layout takes the space; and the screen hears the terminal it
-    /// was made with, which may still fail to start (`HerdrCoreScreenModel.made(with:)`): then New Session comes
-    /// back (`returnToNewSession`). Otherwise the sheet stays, with what was typed, and says why: nothing was asked,
-    /// core refused the start, or its terminal ended as it started; or core didn't answer, or may start it yet, and the
-    /// start isn't asked again.
+    /// measured already, so it attaches at once while the layout takes the space; and once the session is saved, its
+    /// screen hears the terminal it was made with, which may still fail to start: the screen says so, and the session
+    /// goes from the library as a closed space goes (`HerdrCoreScreenModel.made(with:forget:)`). Otherwise the sheet
+    /// stays, with what was typed, and says why: nothing was asked, core refused the start, or its terminal ended as it
+    /// started; or core didn't answer, or may start it yet, and the start isn't asked again.
     private func startHerdrCoreSession(_ setup: ConnectionSetupState, serverID: SavedServer.ID, action: SetupAction) -> Task<Void, Never> {
         guard let server = library.server(id: serverID) else { return Task {} }
         var asking = setup
@@ -1593,17 +1592,16 @@ final class RemuxRootModel: ObservableObject {
             let failure: String
             switch made {
             case .made(let session, let terminal, let folder):
-                let back = state
                 finishSetupSession(action.setupID)
                 let name = named.isEmpty ? HerdrCoreListing.folderName(folder, home: herdrCoreLinks.link(serverID)?.home) : named
                 let workspace = SavedWorkspace(serverID: serverID, backend: .herdrCore, sessionName: name, core: session)
                 guard let sshAuth = await signIn(server, for: workspace.id, by: { try await signing.value }) else { return }
-                herdrCoreStarts[session] = (terminal, start?.viewport)
+                herdrCoreStartViewports[session] = start?.viewport
                 await open(server: server, workspace: workspace, sshAuth: sshAuth)
-                herdrCoreStarts[session] = nil
-                // Once the session is saved, so that its entry is forgotten after.
-                herdrCoreModel(of: workspace.id)?.sayFailedStart { [weak self] reason in
-                    self?.returnToNewSession(from: workspace.id, to: back, with: asking, saying: reason) ?? false
+                herdrCoreStartViewports[session] = nil
+                // Once the session is saved, so that it is forgotten after, not saved again.
+                herdrCoreModel(of: workspace.id)?.made(with: terminal) { [weak self] in
+                    self?.forgetClosedSpace(workspace.id)
                 }
                 return
             case .unanswered:
@@ -1615,34 +1613,6 @@ final class RemuxRootModel: ObservableObject {
             current.startFailure = failure
             connectionSetup = current
         }
-    }
-
-    /// A session New Session made whose terminal then failed to start, `reason`: while it is still on screen and no
-    /// other setup has begun, it goes, as a closed space goes (`leaveClosedSession`), and New Session comes back over
-    /// where the person was, `back`, with what they typed in `setup`, saying why. Whether it did; otherwise its screen
-    /// says it.
-    private func returnToNewSession(
-        from id: SavedWorkspace.ID,
-        to back: State,
-        with setup: ConnectionSetupState,
-        saying reason: String
-    ) -> Bool {
-        guard state == .terminal(id), currentSetupID == nil else { return false }
-        // Back first, so no other session is shown on the way.
-        switch back {
-        case .terminal(let previous) where previous != id && activeSessions.contains(where: { $0.id == previous }):
-            state = back
-        case .library:
-            state = .library
-        default:
-            break
-        }
-        leaveClosedSession(id)
-        var returned = setup
-        returned.startFailure = reason
-        currentSetupID = UUID()
-        connectionSetup = returned
-        return true
     }
 
     private func saveWorkspace(
@@ -2439,6 +2409,11 @@ final class RemuxRootModel: ObservableObject {
     /// in no space keeps its entry: its close lands as its kill is asked, and a kill core refuses leaves it running.
     func leaveClosedSession(_ id: SavedWorkspace.ID) {
         disconnectActiveSession(id)
+        forgetClosedSpace(id)
+    }
+
+    /// The saved entry of a Herdr core session whose space is gone from core's layout.
+    private func forgetClosedSpace(_ id: SavedWorkspace.ID) {
         guard let workspace = library.workspace(id: id), case .space? = workspace.core?.place else { return }
         Task {
             do {
@@ -3302,11 +3277,10 @@ final class RemuxRootModel: ObservableObject {
             )
             // As a Herdr replacement does: its screen reports a size only when the size changes. A session New Session
             // made starts at the area it was started for, so it attaches before its view measures.
-            let start = herdrCoreStarts.removeValue(forKey: core)
-            if let viewport = previousModel?.lastViewport ?? start?.viewport {
+            let started = herdrCoreStartViewports.removeValue(forKey: core)
+            if let viewport = previousModel?.lastViewport ?? started {
                 model.prepareViewport(size: viewport.size, scale: viewport.scale)
             }
-            if let start { model.made(with: start.terminal) }
             runtime = .herdrCore(model)
         }
         terminalRuntimes[key] = runtime
