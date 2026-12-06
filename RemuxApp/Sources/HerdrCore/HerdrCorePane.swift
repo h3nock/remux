@@ -206,7 +206,7 @@ actor HerdrCorePane: HerdrRendererHost {
         told = painted
         toldTouches = asked.touches
         route.withLock { $0 = reply.channel }
-        // What changed while the attach was on its way goes now.
+        // What changed while the attach was on its way goes now, the grid before any of the paint is read.
         apply()
         do {
             for try await event in attachment.events {
@@ -227,51 +227,48 @@ actor HerdrCorePane: HerdrRendererHost {
     }
 
     /// Attaches at the phone's grid, and returns the stream with what was asked; nil once the pane has ended. Core paints
-    /// for the grid asked, so when the phone's grid moved while core answered, the stream is dropped before any of it
-    /// is fed and the attach asked again at the new grid, as the desktop does (app `terminal.rs` `attached`).
+    /// for the grid asked. A grid that moved while core answered goes as a RESIZE on the stream once it opens (`apply`),
+    /// as any later change does, so the paint for the grid asked is shown while core draws for the new one; the desktop
+    /// drops that stream and attaches again (app `terminal.rs` `attached`), which shows nothing for one round trip more.
     private func attach() async -> (HerdrCoreAttachment<HerdrCoreAttached>, Wanted)? {
-        // Left before it began, or while it was attaching: nothing more is asked of core.
-        while ending == nil {
-            let asked = wanted.withLock { $0 }
-            display = asked.display
-            GhosttyRuntimeTrace.flowEvent(Self.flow, event: "attach", fields: [
-                "terminal": address, "grid": Self.label(asked.geometry),
-            ])
-            let attachment: HerdrCoreAttachment<HerdrCoreAttached>
-            do {
-                let call = try await connection.attach(
-                    AttachParams(
-                        terminal: address,
-                        cols: asked.geometry.columns,
-                        rows: asked.geometry.rows,
-                        history: 0,
-                        display: asked.display
-                    ),
-                    returning: HerdrCoreAttached.self
-                )
-                attachment = try await call.value
-            } catch let refusal as HerdrCoreCallError {
-                end(.refused(refusal))
-                return nil
-            } catch {
-                end(.lost)
-                return nil
-            }
-            let reply = attachment.reply
-            // Core opened the stream all the same.
-            guard ending == nil else {
-                await connection.closeChannel(reply.channel)
-                return nil
-            }
-            let now = wanted.withLock { $0.geometry }
-            GhosttyRuntimeTrace.flowEvent(Self.flow, event: "attached", fields: [
-                "terminal": address, "channel": "\(reply.channel)", "asked": Self.label(asked.geometry),
-                "record": "\(reply.terminal.columns)x\(reply.terminal.rows)", "now": Self.label(now),
-            ])
-            if now.hasGrid(of: asked.geometry) { return (attachment, asked) }
-            await connection.closeChannel(reply.channel)
+        // Left before it began: nothing is asked of core.
+        guard ending == nil else { return nil }
+        let asked = wanted.withLock { $0 }
+        display = asked.display
+        GhosttyRuntimeTrace.flowEvent(Self.flow, event: "attach", fields: [
+            "terminal": address, "grid": Self.label(asked.geometry),
+        ])
+        let attachment: HerdrCoreAttachment<HerdrCoreAttached>
+        do {
+            let call = try await connection.attach(
+                AttachParams(
+                    terminal: address,
+                    cols: asked.geometry.columns,
+                    rows: asked.geometry.rows,
+                    history: 0,
+                    display: asked.display
+                ),
+                returning: HerdrCoreAttached.self
+            )
+            attachment = try await call.value
+        } catch let refusal as HerdrCoreCallError {
+            end(.refused(refusal))
+            return nil
+        } catch {
+            end(.lost)
+            return nil
         }
-        return nil
+        let reply = attachment.reply
+        // Left while it was attaching: core opened the stream all the same.
+        guard ending == nil else {
+            await connection.closeChannel(reply.channel)
+            return nil
+        }
+        GhosttyRuntimeTrace.flowEvent(Self.flow, event: "attached", fields: [
+            "terminal": address, "channel": "\(reply.channel)", "asked": Self.label(asked.geometry),
+            "record": "\(reply.terminal.columns)x\(reply.terminal.rows)", "now": Self.label(wanted.withLock { $0.geometry }),
+        ])
+        return (attachment, asked)
     }
 
     /// Queues typed bytes for the program behind everything queued before them, without waiting; false once the route
