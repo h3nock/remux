@@ -174,10 +174,6 @@ private struct RemuxWorkspaceShell: View {
                 isSessionSwitcherPresented = false
             case .terminal:
                 presentedServerID = nil
-                // What the Sessions sheet's New Session made opens now; the rest of Start follows behind it.
-                if model.isSetupActionInProgress {
-                    isSessionSwitcherPresented = false
-                }
             case .loading, .failed:
                 isSessionSwitcherPresented = false
                 presentedServerID = nil
@@ -623,8 +619,6 @@ private struct RemuxWorkspaceShell: View {
         }
     }
 
-    /// The Sessions sheet closes once what its New Session made opens (`onChange(of: model.state)`), and otherwise once
-    /// Start is done with no setup left.
     private func saveSessionFromTerminal() {
         let saving = model.submitSetup()
         Task {
