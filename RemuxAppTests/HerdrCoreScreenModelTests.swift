@@ -1217,6 +1217,21 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(runs.count, 0)
     }
 
+    /// A split refused while New Tab's terminal is on its way leaves New Tab's going there: the screen still goes to
+    /// the new tab once core lists it.
+    func testARefusedSplitLeavesNewTabsGoingThere() async throws {
+        let harness = try await makeHarness(extra: [Self.made("t3", tab: "a")])
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        try await Self.answerSecondRead(harness.transport)
+        harness.model.show("t3", by: .sheet)
+        XCTAssertTrue(harness.model.newTab())
+        XCTAssertFalse(harness.model.split(.row))
+        let run = try await Self.call(harness.transport, "terminal.run")
+        let tab = try Self.tab(of: run)
+        await harness.transport.serve(CoreTest.frame(3, Self.created("t6", tab: tab)) + CoreTest.reply(run.id, Self.made("t6", tab: tab)))
+        try await Self.waitUntil("the screen didn't go to New Tab's terminal") { harness.model.view.shown == "t6" }
+    }
+
     /// Core refuses a split's start: the screen says so in core's words, stays, and writes nothing.
     func testARefusedSplitSaysWhyAndWritesNothing() async throws {
         let harness = try await makeHarness()
@@ -1318,6 +1333,41 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(blocks(root).first?.pane, "w3")
         let runs = try await Self.calls(harness.transport, "terminal.run")
         XCTAssertEqual(runs.count, 2)
+    }
+
+    /// A split tapped while a placement is pending, after which the person goes to another terminal before it runs:
+    /// it splits the pane on screen at the tap, in that terminal's folder, and the screen stays where the person went,
+    /// as for a split that doesn't wait.
+    func testASplitThatWaitsTakesItsTerminalAtTheTapAndLeavesALaterPickAlone() async throws {
+        let api = #"{"name":"zsh","cwd":"/work/api"}"#
+        let harness = try await makeHarness(t1: HerdrCoreTerminalsTests.record("t1", foreground: api, pid: 11))
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        try await Self.answerSecondRead(harness.transport)
+        XCTAssertTrue(harness.model.newTab())
+        let run = try await Self.call(harness.transport, "terminal.run")
+        let tab = try Self.tab(of: run)
+        let docs = HerdrCoreTerminalsTests.record("t3", foreground: #"{"name":"zsh","cwd":"/work/docs"}"#, pid: 13).replacingOccurrences(
+            of: #""labels":{}"#,
+            with: #""labels":{"herdr.seen":"0","herdr.space":"s","herdr.tab":"\#(tab)"}"#
+        )
+        await harness.transport.serve(CoreTest.frame(3, CoreTest.event(6, type: "created", terminal: "t3", data: docs)) + CoreTest.reply(run.id, docs))
+        let placement = try await Self.call(harness.transport, "doc.set")
+        try await Self.waitUntil("New Tab's terminal wasn't shown") { harness.model.view.shown == "t3" }
+
+        XCTAssertTrue(harness.model.split(.column))
+        harness.model.show("t1", by: .sheet)
+        await harness.transport.serve(CoreTest.reply(placement.id, #"{"version":2}"#))
+
+        let split = try await Self.call(harness.transport, "terminal.run", index: 1)
+        XCTAssertEqual(try Self.tab(of: split), tab)
+        XCTAssertEqual(split.params["cwd"] as? String, "/work/docs")
+        let made = Self.made("t4", tab: tab)
+        await harness.transport.serve(CoreTest.frame(3, CoreTest.event(7, type: "created", terminal: "t4", data: made)) + CoreTest.reply(split.id, made))
+        let beside = try await Self.call(harness.transport, "doc.set", index: 1)
+        let tabs = try XCTUnwrap(((beside.params["value"] as? [String: Any])?["spaces"] as? [[String: Any]])?.first?["tabs"] as? [[String: Any]])
+        XCTAssertNotNil(tabs.first { $0["id"] as? String == tab })
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(harness.model.view.shown, "t1")
     }
 
     /// The tab a start labels its terminal with.

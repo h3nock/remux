@@ -727,7 +727,7 @@ final class HerdrCoreScreenModel {
         let after = view.shown.flatMap(view.index(of:)).flatMap { view.tabs[$0].id }
         making = .tab(tab)
         GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "newTab", fields: ["tab": tab])
-        make(newTerminal(in: space, tab: tab, measurement), at: .tab(id: tab, name: name, space: space, after: after))
+        make(newTerminal(in: space, tab: tab, from: view.shown, measurement), at: .tab(id: tab, name: name, space: space, after: after))
         return true
     }
 
@@ -738,7 +738,8 @@ final class HerdrCoreScreenModel {
     /// nothing is asked, then or later, while the session can't ask core, as for New Tab; or while the terminal on
     /// screen has no pane of the layout to split, which the screen says too: as the desktop splits only a pane of its
     /// tree, not a terminal floating over one, nor one its labels alone place. While this phone is placing a terminal,
-    /// the split waits for core's answer (`afterPlacing`), then splits the terminal that was on screen at the tap.
+    /// the split waits for core's answer (`afterPlacing`), then splits the terminal that was on screen at the tap, in
+    /// its folder; the screen goes to the new pane unless the person went elsewhere since the tap, as for any split.
     @discardableResult
     func split(_ axis: HerdrCoreLayoutDocument.Edit.Axis) -> Bool {
         guard !stopped, case .space = session.place, measurement != nil else { return false }
@@ -748,22 +749,29 @@ final class HerdrCoreScreenModel {
             return false
         }
         let shown = view.shown
-        return afterPlacing { $0.split(axis, beside: shown) }
+        let before = making
+        making = .pane(nil)
+        return afterPlacing { $0.split(axis, beside: shown, else: before) }
     }
 
-    private func split(_ axis: HerdrCoreLayoutDocument.Edit.Axis, beside shown: String?) -> Bool {
-        guard case .space(let space) = session.place, let measurement, let link else { return false }
-        guard let shown, let target = link.editableLayout.flatMap({ Self.pane(of: shown, in: space, $0) }) else {
+    /// `before`: where the screen was to go before the tap, which it goes again if nothing is split.
+    private func split(_ axis: HerdrCoreLayoutDocument.Edit.Axis, beside shown: String?, else before: Making?) -> Bool {
+        var target: (tab: String, pane: String)?
+        if let shown, case .space(let space) = session.place, let layout = link?.editableLayout {
+            target = Self.pane(of: shown, in: space, layout)
+        }
+        guard case .space(let space) = session.place, let measurement, let link, let target else {
+            if making == .pane(nil) { making = before }
+            guard let link, measurement != nil else { return false }
             GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "split", fields: ["asked": "false", "pane": "none"])
             terminalScreenAdapter.presentFailure(link.editableLayout == nil
                 ? "No pane was made: this computer's Herdr layout isn't available."
                 : "No pane was made: this terminal isn't in a pane of the Herdr layout.")
             return false
         }
-        making = .pane(nil)
         GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "split", fields: ["pane": target.pane, "axis": axis.rawValue])
         make(
-            newTerminal(in: space, tab: target.tab, measurement),
+            newTerminal(in: space, tab: target.tab, from: shown, measurement),
             at: .split(pane: target.pane, axis: axis, container: HerdrCoreLayoutDocument.freshID("s"))
         )
         return true
@@ -793,13 +801,16 @@ final class HerdrCoreScreenModel {
         return NewSpaceSize(grid: (geometry.columns, geometry.rows), display: display(measurement))
     }
 
-    /// A terminal for tab `tab` of the space, as the desktop starts one (`spawn`), at the phone's grid and display.
-    private func newTerminal(in space: String, tab: String, _ measurement: GhosttyTerminalViewportMeasurement) -> HerdrCoreNewTerminal {
+    /// A terminal for tab `tab` of the space, as the desktop starts one (`spawn`) from `terminal`'s pane, at the phone's
+    /// grid and display.
+    private func newTerminal(
+        in space: String, tab: String, from terminal: String?, _ measurement: GhosttyTerminalViewportMeasurement
+    ) -> HerdrCoreNewTerminal {
         let geometry = paneGeometry(measurement)
         return HerdrCoreNewTerminal(
             space: space,
             tab: tab,
-            folder: newTerminalFolder(in: space),
+            folder: newTerminalFolder(in: space, from: terminal),
             grid: (geometry.columns, geometry.rows),
             display: display(measurement)
         )
@@ -895,10 +906,11 @@ final class HerdrCoreScreenModel {
         }
     }
 
-    /// Where a new terminal of the space starts, as the desktop picks it (app `window.rs` `folder_for`): where the
-    /// terminal on screen is now, else the folder the space was made for; nil, where core runs, when neither is known.
-    private func newTerminalFolder(in space: String) -> String? {
-        let here = view.shown.flatMap(record)?.folder
+    /// Where a new terminal of the space starts, as the desktop picks it (app `window.rs` `folder_for`): where
+    /// `terminal`, the one it starts from, is now, else the folder the space was made for; nil, where core runs, when
+    /// neither is known.
+    private func newTerminalFolder(in space: String, from terminal: String?) -> String? {
+        let here = terminal.flatMap(record)?.folder
         let made = link?.live?.document?.spaces.first { $0.id == space }?.folder
         return [here, made].lazy.compactMap { $0 }.first { !$0.isEmpty }
     }
