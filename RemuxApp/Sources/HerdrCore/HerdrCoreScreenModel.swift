@@ -368,7 +368,7 @@ final class HerdrCoreScreenModel {
                 if let attempt { leave(attempt) }
                 return
             }
-            failure = lastEnd ?? TerminalDisconnectReason(kind: .sessionEnded, message: "Herdr core lists no terminal of this session")
+            failure = lastEnd ?? Self.listsNoTerminal
             if let attempt { leave(attempt) }
             return
         }
@@ -868,10 +868,11 @@ final class HerdrCoreScreenModel {
     /// A terminal New Tab, a split or the session's making started that core lists finished: one whose program exited
     /// with an error within 2 s of starting failed to start, and the screen says so with the last line it wrote, as the
     /// desktop tells one it started (app `window.rs` `notify_launch_failure`, `launch_failure`): over the terminal on
-    /// screen, or, where it was the session's last, under Session Ended, which covers the screen then. Its pane, which
-    /// may have gone in the layout before core said it ended, is taken out again, with its tab and space when it leaves
-    /// them empty, as the desktop takes out its own (`check_closed`), so the layout doesn't keep it until a desktop
-    /// opens. That is tidying alone: whatever comes of it, the screen says nothing.
+    /// screen, or, where it was the session's last, under Session Ended, which covers the screen then, at once with
+    /// what core lists, its exit code, and with the last line once it is read. Its pane, which may have gone in the
+    /// layout before core said it ended, is taken out again, with its tab and space when it leaves them empty, as the
+    /// desktop takes out its own (`check_closed`), so the layout doesn't keep it until a desktop opens. That is tidying
+    /// alone: whatever comes of it, the screen says nothing.
     private func noticeFailedStarts() {
         guard let link else { return }
         for address in started {
@@ -879,10 +880,14 @@ final class HerdrCoreScreenModel {
             started.remove(address)
             let made = madeWith.flatMap { $0.address == address ? $0 : nil }
             if made != nil { madeWith = nil }
-            guard terminal.failedStartCode != nil else { continue }
-            // The session's own, where it leaves the session nothing to show, takes the session from the library now,
-            // whatever comes of the screen or the reason's read.
-            if let made, view.shown == nil { made.forget() }
+            guard let code = terminal.failedStartCode else { continue }
+            // Where it leaves the session nothing to show, the session ended with it: Session Ended says so now, and
+            // the session's own takes the session from the library now, whatever comes of the screen or the read.
+            let isEnd = view.shown == nil
+            if isEnd {
+                made?.forget()
+                sayEnded(HerdrCoreLink.failedStart(code: code))
+            }
             // Made once this phone's placements have core's answer, as any edit of the screen's is (`afterPlacing`),
             // whatever comes of the screen meanwhile.
             Task {
@@ -894,18 +899,27 @@ final class HerdrCoreScreenModel {
             Task { [weak self] in
                 let message = await link.failedStart(of: terminal)
                 guard let self, let message, !self.stopped else { return }
-                let ended = self.failure.flatMap { $0.kind == .sessionEnded ? $0 : nil }
+                let ended = isEnd || self.failure?.kind == .sessionEnded
                 GhosttyRuntimeTrace.flowEvent(
-                    HerdrCorePane.flow, event: "failedStart", fields: ["terminal": address, "said": ended == nil ? "notice" : "ended"]
+                    HerdrCorePane.flow, event: "failedStart", fields: ["terminal": address, "said": ended ? "ended" : "notice"]
                 )
-                if let ended {
-                    self.failure = TerminalDisconnectReason(kind: .sessionEnded, message: ended.message, detail: message)
-                    self.didChange()
+                if ended {
+                    self.sayEnded(message)
                 } else {
                     self.terminalScreenAdapter.presentFailure(message)
                 }
             }
         }
+    }
+
+    /// Says why the session ended under Session Ended: now, where the screen shows it already, else once it does
+    /// (`reconcileAttach`).
+    private func sayEnded(_ detail: String) {
+        let end = (failure?.kind == .sessionEnded ? failure : nil) ?? lastEnd ?? Self.listsNoTerminal
+        lastEnd = TerminalDisconnectReason(kind: .sessionEnded, message: end.message, detail: detail)
+        guard failure?.kind == .sessionEnded else { return }
+        failure = lastEnd
+        didChange()
     }
 
     /// Where a new terminal of the space starts, as the desktop picks it (app `window.rs` `folder_for`): where
@@ -1459,6 +1473,9 @@ final class HerdrCoreScreenModel {
     static func reason(programEnded end: HerdrCoreStreamEnd?) -> TerminalDisconnectReason {
         TerminalDisconnectReason(kind: .sessionEnded, message: "The terminal's program ended", detail: end.map(exitDetail))
     }
+
+    /// The session has no terminal left in core's listing, with nothing else said of why.
+    static let listsNoTerminal = TerminalDisconnectReason(kind: .sessionEnded, message: "Herdr core lists no terminal of this session")
 
     /// Ends a stream gives when its program is gone for good, which the desktop removes the pane for at once
     /// (app `window.rs` `terminal_ended`).

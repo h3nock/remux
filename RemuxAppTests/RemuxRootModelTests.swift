@@ -3287,9 +3287,11 @@ final class RemuxRootModelTests: XCTestCase {
         let finished = CoreTest.event(8, type: "finished", terminal: "t5", data: #"{"exit_code":127,"finished_ms":1500,"reason":"exited","signal":null}"#)
         await transport.serve(CoreTest.frame(3, finished))
         let read = try await HerdrCoreLinkTests.request(transport, "terminal.read")
+        guard case .herdrCore(let screen) = harness.model.terminalRuntime(for: session) else { return XCTFail() }
+        let known = await waitUntil { screen.failure?.detail == "Terminal failed to start (exit code 127)" }
+        XCTAssertTrue(known, "the screen didn't say what core listed before the read: \(String(describing: screen.failure))")
         await transport.serve(CoreTest.reply(read.id, #"{"complete":true,"how":"screen","text":"zsh: no such file\n"}"#))
 
-        guard case .herdrCore(let screen) = harness.model.terminalRuntime(for: session) else { return XCTFail() }
         let said = await waitUntil { screen.failure?.detail == "Terminal failed to start (exit code 127): zsh: no such file" }
         XCTAssertTrue(said, "the screen didn't say why: \(String(describing: screen.failure))")
         XCTAssertEqual(screen.failure?.kind, .sessionEnded)
@@ -3306,7 +3308,8 @@ final class RemuxRootModelTests: XCTestCase {
     }
 
     /// A session whose terminal fails to start goes from the library once core lists it ended, whenever the person
-    /// closes Session Ended: here before the shell's last line is read for the reason, as on a slow link.
+    /// closes Session Ended: here before the shell's last line is read for the reason, as on a slow link, when Session
+    /// Ended says already that the start failed, with its exit code.
     func testAFailedStartClosedBeforeItsReasonIsReadIsStillForgotten() async throws {
         let pair = makePasswordBackedServer()
         let transports = HerdrCoreTransports()
@@ -3348,8 +3351,10 @@ final class RemuxRootModelTests: XCTestCase {
         await transport.serve(CoreTest.frame(3, finished))
         let read = try await HerdrCoreLinkTests.request(transport, "terminal.read")
         guard case .herdrCore(let screen) = harness.model.terminalRuntime(for: session) else { return XCTFail() }
-        let ended = await waitUntil { screen.failure?.kind == .sessionEnded }
-        XCTAssertTrue(ended, "Session Ended wasn't shown: \(String(describing: screen.failure))")
+        let ended = await waitUntil {
+            screen.failure?.kind == .sessionEnded && screen.failure?.detail == "Terminal failed to start (exit code 127)"
+        }
+        XCTAssertTrue(ended, "Session Ended didn't say the start failed: \(String(describing: screen.failure))")
         harness.model.disconnectActiveSession(session.id)
         XCTAssertEqual(harness.model.state, .library)
 

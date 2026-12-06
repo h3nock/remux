@@ -324,7 +324,12 @@ final class HerdrCoreLink {
         guard let code = terminal.failedStartCode else { return nil }
         let output = await read(terminal.address, lines: 5)
         let last = output?.split(whereSeparator: \.isNewline).last { !$0.allSatisfy(\.isWhitespace) }
-        return "Terminal failed to start (exit code \(code))" + (last.map { ": \($0)" } ?? "")
+        return Self.failedStart(code: code) + (last.map { ": \($0)" } ?? "")
+    }
+
+    /// What core's listing alone says of a terminal that failed to start with `code`, before its last line is read.
+    static func failedStart(code: Int32) -> String {
+        "Terminal failed to start (exit code \(code))"
     }
 
     /// `home`, asked of core on `connected` when the link doesn't know it for that core.
