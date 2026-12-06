@@ -867,6 +867,9 @@ final class HerdrCoreScreenModel {
             let made = madeWith.flatMap { $0.address == address ? $0 : nil }
             if made != nil { madeWith = nil }
             guard terminal.failedStartCode != nil else { continue }
+            // The session's own, where it leaves the session nothing to show, takes the session from the library now,
+            // whatever comes of the screen or the reason's read.
+            if let made, view.shown == nil { made.forget() }
             // Made once this phone's placements have core's answer, as any edit of the screen's is (`afterPlacing`),
             // whatever comes of the screen meanwhile.
             Task {
@@ -877,10 +880,7 @@ final class HerdrCoreScreenModel {
             }
             Task { [weak self] in
                 let message = await link.failedStart(of: terminal)
-                guard let self else { return }
-                // The session's own, where it leaves the session nothing to show, takes the session from the library.
-                if let made, self.view.shown == nil { made.forget() }
-                guard let message, !self.stopped else { return }
+                guard let self, let message, !self.stopped else { return }
                 let ended = self.failure.flatMap { $0.kind == .sessionEnded ? $0 : nil }
                 GhosttyRuntimeTrace.flowEvent(
                     HerdrCorePane.flow, event: "failedStart", fields: ["terminal": address, "said": ended == nil ? "notice" : "ended"]
