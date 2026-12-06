@@ -960,6 +960,31 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(harness.model.view.tabs.map(\.id), ["a", "b"])
     }
 
+    /// The terminal a new session was made with, opened running, fails to start after all: the screen says so as for
+    /// New Tab's, and the session's space, which it alone held, goes from the layout with it.
+    func testASessionsTerminalThatFailsToStartAfterOpeningTakesItsSpace() async throws {
+        let lone = #"{"spaces":[{"id":"s","name":"work","tabs":[{"id":"a","name":"","root":{"id":"a","type":"row","children":[{"id":"p1","type":"block","content":{"terminal":"t1"}}]}}]}]}"#
+        let harness = try await makeHarness(layout: lone, tabs: 1)
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        let second = try await Self.call(harness.transport, "doc.get", index: 1)
+        await harness.transport.serve(CoreTest.reply(second.id, #"{"value":\#(lone),"version":1}"#))
+        try await Task.sleep(for: .milliseconds(50))
+        harness.model.made(with: "t1")
+
+        let finished = CoreTest.event(7, type: "finished", terminal: "t1", data: #"{"exit_code":3,"finished_ms":1500,"reason":"exited","signal":null}"#)
+        await harness.transport.serve(CoreTest.frame(3, finished))
+        let tidy = try await Self.call(harness.transport, "doc.set")
+        XCTAssertEqual(tidy.params["version"] as? Int, 1)
+        XCTAssertEqual(((tidy.params["value"] as? [String: Any])?["spaces"] as? [[String: Any]])?.count, 0)
+        await harness.transport.serve(CoreTest.reply(tidy.id, #"{"version":2}"#))
+        let read = try await Self.call(harness.transport, "terminal.read")
+        XCTAssertEqual(read.params["terminal"] as? String, "t1")
+        await harness.transport.serve(CoreTest.reply(read.id, #"{"complete":true,"how":"screen","text":"no shell here\n"}"#))
+        let adapter = harness.model.terminalScreenAdapter
+        try await Self.waitUntil("the failed start wasn't told") { adapter.commandFailureEvent != nil }
+        XCTAssertEqual(adapter.commandFailureEvent?.message, "Terminal failed to start (exit code 3): no shell here")
+    }
+
     /// A new terminal whose program ends with an error later than 2 s after it started, as a shell left with `exit`
     /// after a failed command does, started fine: nothing is told.
     func testANewTerminalThatEndsLaterIsNoFailedStart() async throws {
@@ -1495,11 +1520,12 @@ final class HerdrCoreScreenModelTests: XCTestCase {
     }
 
     /// A session of space `s` on a connected core that lists t1 (`t1`, by default with a program) and t2 in tabs a
-    /// and b.
+    /// and b, or in the `tabs` tabs `layout` gives it.
     private func makeHarness(
         t1: String = HerdrCoreTerminalsTests.record("t1", pid: 11),
         extra: [String] = [],
         layout: String = layout,
+        tabs: Int = 2,
         remembered: String? = nil,
         version: String? = nil
     ) async throws -> Harness {
@@ -1514,7 +1540,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
             on: server, links: links, opener: opener, transport: transport, box: box, remembered: remembered
         )
         try await Self.serveCore(transport, t1: t1, extra: extra, layout: layout, version: version)
-        try await Self.waitUntil("the session didn't list its tabs") { harness.model.view.tabs.count == 2 }
+        try await Self.waitUntil("the session didn't list its tabs") { harness.model.view.tabs.count == tabs }
         return harness
     }
 

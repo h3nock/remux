@@ -155,6 +155,14 @@ struct HerdrCoreListing: Equatable, Sendable {
         return path.split(whereSeparator: isSeparator).last.map(String.init) ?? String(path.prefix(1))
     }
 
+    /// A folder as a shell prompt writes it: under the home folder, when `home` is known, from `~`.
+    static func shownFolder(_ path: String, home: String?) -> String {
+        guard var home, !home.isEmpty else { return path }
+        while home.count > 1, home.hasSuffix("/") { home.removeLast() }
+        if path == home { return "~" }
+        return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
+    }
+
     /// A title as the desktop shows it, without the spinner an agent animates in front of it, so it doesn't change
     /// with every frame (app `terminal.rs` `shown_title`).
     static func shownTitle(_ title: String) -> String {
@@ -191,6 +199,15 @@ extension HerdrCoreTerminal {
     /// A label's value; an empty one is no label, as the desktop reads them (app `window.rs` `reconcile`).
     func label(_ key: String) -> String? {
         labels[key].flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// Its program's exit code when it failed to start as the desktop tells it (app `window.rs` `launch_failure`): it
+    /// exited with an error within 2 s of core making it.
+    var failedStartCode: Int32? {
+        guard reason == "exited", let exitCode, exitCode != 0, let created, let finished,
+              (0...2).contains(finished.timeIntervalSince(created))
+        else { return nil }
+        return exitCode
     }
 }
 

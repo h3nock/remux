@@ -3067,8 +3067,9 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertEqual(tmux.sessionName, "")
     }
 
-    /// Remux makes no Herdr core space, so one opened last doesn't choose New Session's kind: the kind it makes that
-    /// was opened last does, else tmux. A saved space's form, which could never save, doesn't open.
+    /// On a computer whose core hasn't listed its sessions New Session makes no Herdr core session, so one opened last
+    /// doesn't choose its kind: the kind it makes that was opened last does, else tmux. A saved space's form, which
+    /// could never save, doesn't open.
     func testAHerdrCoreSpaceNeitherStartsNewSessionOnItsKindNorOpensAnEditForm() async throws {
         let passwordBackedServer = makePasswordBackedServer()
         let server = passwordBackedServer.server
@@ -3114,6 +3115,134 @@ final class RemuxRootModelTests: XCTestCase {
 
         await harness.model.beginEditWorkspace(serverID: server.id, workspaceID: space.id)
         XCTAssertNil(harness.model.connectionSetup)
+    }
+
+    /// Once the computer's core has listed its sessions, New Session offers Herdr core, and a core session opened last
+    /// chooses it. Start with no name, from no core session, makes a space in the home folder called `~`; once core
+    /// lists its terminal running, the sheet closes and the space opens.
+    func testNewSessionStartsAHerdrCoreSessionOnAComputerThatRunsCore() async throws {
+        let pair = makePasswordBackedServer()
+        let transports = HerdrCoreTransports()
+        let space = SavedWorkspace(
+            serverID: pair.server.id, backend: .herdrCore, sessionName: "work",
+            core: HerdrCoreSessionID(core: "c1", place: .space("s1")), lastOpenedAt: Date(timeIntervalSince1970: 300)
+        )
+        let harness = makeHarness(
+            servers: [pair.server],
+            workspaces: [SavedWorkspace(serverID: pair.server.id, sessionName: "build", lastOpenedAt: Date(timeIntervalSince1970: 100)), space],
+            identities: [pair.identity],
+            herdrCoreBridgeOpener: { _, _, _ in
+                let transport = try await Self.herdrCore(layout: #"{"spaces":[]}"#)
+                await transports.append(transport)
+                return transport
+            }
+        )
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        await harness.model.load()
+        XCTAssertEqual(harness.model.newSessionKinds(on: pair.server.id), [.tmux, .herdr])
+        await harness.model.refreshSessionsAndWait(for: pair.server.id)
+        XCTAssertEqual(harness.model.newSessionKinds(on: pair.server.id), [.tmux, .herdr, .herdrCore])
+
+        XCTAssertTrue(harness.model.beginNewWorkspace(for: pair.server.id))
+        XCTAssertEqual(harness.model.connectionSetup?.draft.backend, .herdrCore)
+        XCTAssertEqual(harness.model.connectionSetup?.draft.herdrCoreSessionName, "")
+        XCTAssertEqual(harness.model.herdrCoreNewSessionStart(on: pair.server.id), HerdrCoreNewSessionStart(folder: nil, name: "~"))
+        let transport = try await heldHerdrCore(harness, on: pair.server.id, transports: transports)
+
+        async let saved = harness.model.saveAndConnect()
+        let home = try await HerdrCoreLinkTests.request(transport, "machine.exec", index: 1)
+        await transport.serve(HerdrCoreLinkTests.ranHome(home.id, "/home/lab"))
+        let run = try await HerdrCoreLinkTests.request(transport, "terminal.run")
+        XCTAssertEqual(run.params["cwd"], .string("/home/lab"))
+        guard case .string(let made)? = run.params["labels"]?["herdr.space"], case .string(let tab)? = run.params["labels"]?["herdr.tab"]
+        else { return XCTFail("\(run.params)") }
+        let created = HerdrCoreLinkTests.created("t5", space: made, tab: tab).replacingOccurrences(of: #""cwd":"/""#, with: #""cwd":"/home/lab""#)
+        await transport.serve(CoreTest.frame(3, created) + CoreTest.reply(run.id, #"{"address":"t5"}"#))
+        _ = await saved
+
+        XCTAssertNil(harness.model.connectionSetup)
+        let session = try XCTUnwrap(harness.model.activeSessions.first)
+        XCTAssertEqual(harness.model.state, .terminal(session.id))
+        XCTAssertEqual(session.target.workspace.core?.place, .space(made))
+        XCTAssertEqual(session.target.workspace.sessionName, "~")
+        guard case .herdrCore = harness.model.terminalRuntime(for: session) else {
+            return XCTFail("a Herdr core session runs on a Herdr core runtime")
+        }
+    }
+
+    /// A start core refuses leaves the sheet up, saying so in core's words, with the name typed kept, and opens
+    /// nothing; Start while the link isn't connected asks core nothing and says why.
+    func testAHerdrCoreStartThatFailsStaysOnTheSheet() async throws {
+        let pair = makePasswordBackedServer()
+        let transports = HerdrCoreTransports()
+        let harness = makeHarness(
+            servers: [pair.server],
+            identities: [pair.identity],
+            herdrCoreBridgeOpener: { _, _, _ in
+                let transport = try await Self.herdrCore(layout: #"{"spaces":[]}"#)
+                await transports.append(transport)
+                return transport
+            }
+        )
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        await harness.model.load()
+        await harness.model.refreshSessionsAndWait(for: pair.server.id)
+        XCTAssertTrue(harness.model.beginNewWorkspace(for: pair.server.id))
+        harness.model.updateDraft {
+            $0.backend = .herdrCore
+            $0.herdrCoreSessionName = "notes"
+        }
+
+        try await refreshLetGo(transports)
+        _ = await harness.model.saveAndConnect()
+        XCTAssertEqual(harness.model.connectionSetup?.startFailure, "No session was made: not connected to Herdr core.")
+
+        let transport = try await heldHerdrCore(harness, on: pair.server.id, transports: transports)
+        async let saved = harness.model.saveAndConnect()
+        let home = try await HerdrCoreLinkTests.request(transport, "machine.exec", index: 1)
+        await transport.serve(HerdrCoreLinkTests.ranHome(home.id, "/home/lab"))
+        let run = try await HerdrCoreLinkTests.request(transport, "terminal.run")
+        await transport.serve(CoreTest.frame(0, #"{"error":{"code":-32000,"data":{"hint":"","kind":"spawn_failed"},"message":"no shell"},"id":\#(run.id),"jsonrpc":"2.0"}"#))
+        _ = await saved
+
+        let setup = try XCTUnwrap(harness.model.connectionSetup)
+        XCTAssertEqual(setup.startFailure, "Herdr core didn't start the terminal: no shell")
+        XCTAssertEqual(setup.draft.herdrCoreSessionName, "notes")
+        XCTAssertEqual(setup.draft.backend, .herdrCore)
+        XCTAssertTrue(harness.model.activeSessions.isEmpty)
+        XCTAssertEqual(harness.model.state, .library)
+    }
+
+    /// The server's core link held as New Session holds it while core is offered, once connected and listed; the
+    /// transport it runs on.
+    private func heldHerdrCore(
+        _ harness: RemuxRootModelHarness,
+        on serverID: SavedServer.ID,
+        transports: HerdrCoreTransports
+    ) async throws -> FakeBridgeTransport {
+        try await refreshLetGo(transports)
+        let before = await transports.count
+        let hold = Task { await harness.model.holdHerdrCore(on: serverID) }
+        addTeardownBlock { hold.cancel() }
+        // Listed once the link reads the layout again after the subscription.
+        for _ in 0..<200 {
+            if await transports.count > before, let transport = await transports.last,
+               try await HerdrCoreLinkTests.requests(transport, "doc.get").count >= 2 {
+                return transport
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("the link wasn't held")
+        throw CancellationError()
+    }
+
+    /// Waits for the refresh to let its core link go.
+    private func refreshLetGo(_ transports: HerdrCoreTransports) async throws {
+        for _ in 0..<200 where await !transports.allClosed() {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let closed = await transports.allClosed()
+        XCTAssertTrue(closed, "the refresh's link is still open")
     }
 
     func testBeginNewWorkspaceReportsFailureWhileAnotherSetupOwnsTheModel() async throws {

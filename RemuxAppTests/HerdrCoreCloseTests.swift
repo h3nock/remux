@@ -67,6 +67,23 @@ final class HerdrCoreCloseTests: XCTestCase {
         XCTAssertNil(document.applying(.removeSpace(id: "t")), "a tab's id")
     }
 
+    /// The pane of a terminal that ended goes as a closed pane does, and a space it leaves with no tab goes with it, as
+    /// the desktop takes out what a failed start made (`check_closed`); a space with a tab left stays.
+    func testAnEndedTerminalsPaneTakesASpaceItEmpties() throws {
+        let lone = try Self.document(tabs: [("t", #"{"id":"t","type":"row","children":[{"id":"p","type":"block","content":{"terminal":"t1"}}]}"#)])
+        XCTAssertEqual(try Self.text(lone.applying(.removePane(terminal: "t1"))), #"{"spaces":[{"id":"s","name":"work","tabs":[]}]}"#,
+                       "a closed pane leaves its space")
+        XCTAssertEqual(try Self.text(lone.applying(.removeEndedPane(terminal: "t1"))), #"{"spaces":[]}"#)
+
+        let two = try Self.document(tabs: [
+            ("t", #"{"id":"t","type":"row","children":[{"id":"p","type":"block","content":{"terminal":"t1"}}]}"#),
+            ("u", #"{"id":"u","type":"row","children":[{"id":"q","type":"block","content":{"terminal":"t2"}}]}"#),
+        ])
+        XCTAssertEqual(try Self.text(two.applying(.removeEndedPane(terminal: "t1"))),
+                       #"{"spaces":[{"id":"s","name":"work","tabs":[{"id":"u","root":{"id":"u","type":"row","children":[{"id":"q","type":"block","content":{"terminal":"t2"}}]}}]}]}"#)
+        XCTAssertNil(two.applying(.removeEndedPane(terminal: "t9")), "no pane of its own")
+    }
+
     // MARK: - What closes, and what ends
 
     /// Space api (s1): tab a holds lead (t1) beside shell (t2), with float (t6) floating over it; tab b holds solo
@@ -221,7 +238,7 @@ final class HerdrCoreCloseTests: XCTestCase {
 
     func testTheQuestionSaysWhatClosesAndHowManyProgramsEnd() throws {
         XCTAssertEqual(HerdrCoreCloseQuestion(plan: try Self.plan(.space("s1"))).confirmation, GhosttyCloseConfirmation(
-            title: "Close Space?", message: "“api” and its 2 tabs will close, and 6 programs will end.", action: "Close Space"
+            title: "Close Session?", message: "“api” and its 2 tabs will close, and 6 programs will end.", action: "Close Session"
         ))
         XCTAssertEqual(HerdrCoreCloseQuestion(plan: try Self.plan(.tab(id: "b", holding: "t7"))).confirmation.message,
                        "“build” will close, and 2 programs will end.")

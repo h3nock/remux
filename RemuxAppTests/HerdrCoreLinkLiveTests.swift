@@ -185,7 +185,7 @@ final class HerdrCoreLinkLiveTests: XCTestCase {
         let unnamed = await link.newSpace(named: "", in: folder)
         // Unchanged where a Herdr window adopted the terminal first, exactly where it was meant.
         for made in [named, unnamed] {
-            guard case .made(_, layout: let layout?) = made, [.written, .unchanged].contains(layout) else {
+            guard case .made(_, _, layout: let layout?) = made, [.written, .unchanged].contains(layout) else {
                 return XCTFail("\(made)")
             }
         }

@@ -288,6 +288,10 @@ struct HerdrCoreLayoutDocument: Equatable, Sendable {
         /// column left with one child gives way to it, and a tab left with no pane goes too. Its space stays, as
         /// for a tab.
         case removePane(terminal: String)
+        /// As `removePane`, and a space left with no tab goes too, as the desktop takes out the pane of a terminal that
+        /// ended (app `window.rs` `check_closed`, `model.rs` `remove_pane`, `remove_tab`): what a failed start made
+        /// goes whole, a space no one asked to close included.
+        case removeEndedPane(terminal: String)
         /// `terminal`, started already, put where the desktop's command that starts one puts its terminal
         /// (`Place`), in a block of its own: `pane`, or the one a tree shows it in already, as a desktop that adopted
         /// it first made for it (app `window.rs` `adopt_layout`), which moves there.
@@ -357,7 +361,7 @@ struct HerdrCoreLayoutDocument: Equatable, Sendable {
         case .removeTab(let id):
             guard let found = tab(where: named(id)) else { return nil }
             changeTabs(of: found.space) { $0.remove(at: found.tab) }
-        case .removePane(let terminal):
+        case .removePane(let terminal), .removeEndedPane(let terminal):
             // The pane's id, then the first tab holding a node of that id, as `pane_of` and `tab_of` find them.
             let roots = spaces.lazy.compactMap { space -> [HerdrCoreJSON]? in
                 guard case .array(let tabs)? = space["tabs"] else { return nil }
@@ -376,6 +380,9 @@ struct HerdrCoreLayoutDocument: Equatable, Sendable {
                 } else {
                     tabs.remove(at: found.tab)
                 }
+            }
+            if case .removeEndedPane = edit, case .array(let tabs)? = spaces[found.space]["tabs"], tabs.isEmpty {
+                spaces.remove(at: found.space)
             }
         case .place(let terminal, let pane, let place):
             guard Self.put(terminal, pane: pane, in: place, spaces: &spaces) else { return nil }

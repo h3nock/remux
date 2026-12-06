@@ -330,16 +330,16 @@ struct HerdrCoreCloseQuestion: Equatable, Sendable {
     var pane: String? = nil
 
     /// The question, in the words of the neighbouring sessions' (`HerdrCloseConfirmation.dialog`): what closes, and how
-    /// many programs end with it.
+    /// many programs end with it. A space is a session, as Remux calls what runs under a computer of every kind.
     var confirmation: GhosttyCloseConfirmation {
         let programs = Self.counted(plan.ends.count, "program")
         let ending = plan.ends.isEmpty ? "" : ", and \(programs) will end"
         switch plan.scope {
         case .space(let name, let tabs):
             return GhosttyCloseConfirmation(
-                title: "Close Space?",
+                title: "Close Session?",
                 message: "“\(name)” and \(tabs == 1 ? "its tab" : "its \(tabs) tabs") will close\(ending).",
-                action: "Close Space"
+                action: "Close Session"
             )
         case .tab(let name, let number):
             return GhosttyCloseConfirmation(

@@ -155,11 +155,13 @@ enum SessionBackend: String, Codable, Sendable {
         }
     }
 
-    /// The kinds New Session makes and a session's form edits. Remux makes no Herdr core space, and a saved one is
-    /// its ids alone, with no name of Remux's to change.
-    static let madeInRemux: [SessionBackend] = [.tmux, .herdr]
+    /// The kinds whose session is the name Remux saves: New Session offers them on every computer, and a session's
+    /// form edits that name. A Herdr core session is a space of core's, saved by its ids: New Session makes one where
+    /// core runs (`RemuxRootModel.newSessionKinds(on:)`), and its form has nothing to edit.
+    static let namedInRemux: [SessionBackend] = [.tmux, .herdr]
 
-    /// The name a new session starts with: Herdr's own default, and none for tmux. Remux makes no Herdr core space.
+    /// The name a new session starts with: Herdr's own default, and none for tmux; none for a Herdr core session,
+    /// which is called by its folder until it is named.
     var defaultSessionName: String {
         switch self {
         case .tmux, .herdrCore: ""
@@ -642,7 +644,11 @@ struct TmuxConnectionDraft: Equatable, Sendable {
     var privateKeyFileName: String = ""
     var privateKeyPassphrase: String = ""
     var backend: SessionBackend = .tmux
+    /// The name of a tmux or a Herdr TUI session.
     var sessionName: String = ""
+    /// A new Herdr core session's name, apart from the others' so a name typed for them isn't carried into it: empty,
+    /// it is called by its folder.
+    var herdrCoreSessionName: String = ""
 
     init(serverID: SavedServer.ID = UUID()) {
         self.serverID = serverID

@@ -186,7 +186,8 @@ final class HerdrCoreScreenModel {
     /// Where the screen goes once core lists it: what the last New Tab or split started, until then, or until a person
     /// picks another terminal first.
     private var making: Making?
-    /// The terminals New Tab and the splits started, until core lists them finished (`noticeFailedStarts()`).
+    /// The terminals New Tab, the splits and the session's making started, until core lists them finished
+    /// (`noticeFailedStarts()`).
     private var started: Set<String> = []
 
     private enum Making: Equatable {
@@ -734,20 +735,21 @@ final class HerdrCoreScreenModel {
         return nil
     }
 
-    /// Where a new terminal of the session starts: its folder, grid and display.
+    /// Where a new terminal of the session starts: its folder, and the phone's grid and display while the screen is
+    /// measured.
     struct Start {
         let folder: String
-        let grid: (columns: UInt16, rows: UInt16)
-        let display: HerdrCoreDisplay
+        let grid: (columns: UInt16, rows: UInt16)?
+        let display: HerdrCoreDisplay?
     }
 
     /// Where a space made while this session is on screen starts: in the folder of the terminal on screen, as the
     /// desktop's `space.new` starts in the focused pane's (app `window.rs` `new_space`), at the phone's grid; nil while
-    /// the screen shows none, or isn't measured, or core hasn't said where it is.
+    /// the screen shows none, or core hasn't said where it is.
     var newSpaceStart: Start? {
-        guard let measurement, let folder = view.shown.flatMap(record)?.folder, !folder.isEmpty else { return nil }
-        let geometry = paneGeometry(measurement)
-        return Start(folder: folder, grid: (geometry.columns, geometry.rows), display: display(measurement))
+        guard let folder = view.shown.flatMap(record)?.folder, !folder.isEmpty else { return nil }
+        let geometry = measurement.map(paneGeometry)
+        return Start(folder: folder, grid: geometry.map { ($0.columns, $0.rows) }, display: measurement.map(display))
     }
 
     /// A terminal for tab `tab` of the space, as the desktop starts one (`spawn`), at the phone's grid and display.
@@ -797,35 +799,37 @@ final class HerdrCoreScreenModel {
         }
     }
 
-    /// A terminal New Tab or a split started that core lists finished: one whose program exited with an error within
-    /// 2 s of starting failed to start, and the screen says so with the last line it wrote, as the desktop tells one it
-    /// started (app `window.rs` `notify_launch_failure`, `launch_failure`). Its pane, which may have gone in the layout
-    /// before core said it ended, is taken out again, as the desktop takes out its own (`check_closed`), so the layout
-    /// doesn't keep it until a desktop opens. That is tidying alone: whatever comes of it, the screen says nothing.
+    /// The terminal the session was made with on this phone (`HerdrCoreLink.newSpace`), which core listed running
+    /// then: one that fails to start yet is said and taken out as New Tab's is.
+    func made(with address: String) {
+        guard !stopped else { return }
+        started.insert(address)
+        noticeFailedStarts()
+    }
+
+    /// A terminal New Tab, a split or the session's making started that core lists finished: one whose program exited
+    /// with an error within 2 s of starting failed to start, and the screen says so with the last line it wrote, as the
+    /// desktop tells one it started (app `window.rs` `notify_launch_failure`, `launch_failure`). Its pane, which may have
+    /// gone in the layout before core said it ended, is taken out again, with its tab and space when it leaves them
+    /// empty, as the desktop takes out its own (`check_closed`), so the layout doesn't keep it until a desktop opens.
+    /// That is tidying alone: whatever comes of it, the screen says nothing.
     private func noticeFailedStarts() {
         guard let link else { return }
         for address in started {
             guard let terminal = record(address), !terminal.isLive else { continue }
             started.remove(address)
-            guard let code = terminal.failedStartCode else { continue }
+            guard terminal.failedStartCode != nil else { continue }
             if let layout = link.editableLayout {
                 Task {
-                    let written = await link.write(.removePane(terminal: address), in: layout)
+                    let written = await link.write(.removeEndedPane(terminal: address), in: layout)
                     GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "unplaced", fields: ["terminal": address, "layout": "\(written)"])
                 }
             }
             Task { [weak self] in
-                let output = await link.read(address, lines: 5)
-                guard let self, !self.stopped else { return }
-                self.terminalScreenAdapter.presentFailure(Self.failedStart(code: code, output: output))
+                guard let message = await link.failedStart(of: terminal), let self, !self.stopped else { return }
+                self.terminalScreenAdapter.presentFailure(message)
             }
         }
-    }
-
-    /// A failed start as the screen tells it: its exit code and the last line its program wrote.
-    private static func failedStart(code: Int32, output: String?) -> String {
-        let last = output?.split(whereSeparator: \.isNewline).last { !$0.allSatisfy(\.isWhitespace) }
-        return "Terminal failed to start (exit code \(code))" + (last.map { ": \($0)" } ?? "")
     }
 
     /// Where a new terminal of the space starts, as the desktop picks it (app `window.rs` `folder_for`): where the
@@ -1408,16 +1412,5 @@ final class HerdrCoreScreenModel {
         case .refused, .incompatible: TerminalDisconnectReason(kind: .backendUnavailable(.herdrCore), message: message)
         case .wire: TerminalDisconnectReason(kind: .runtime, message: message)
         }
-    }
-}
-
-private extension HerdrCoreTerminal {
-    /// Its program's exit code when it failed to start as the desktop tells it (app `window.rs` `launch_failure`): it
-    /// exited with an error within 2 s of core making it.
-    var failedStartCode: Int32? {
-        guard reason == "exited", let exitCode, exitCode != 0, let created, let finished,
-              (0...2).contains(finished.timeIntervalSince(created))
-        else { return nil }
-        return exitCode
     }
 }
