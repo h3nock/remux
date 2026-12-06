@@ -253,16 +253,16 @@ final class HerdrCoreLinkTests: XCTestCase {
 
     // MARK: - Making a space, a tab or a pane
 
-    /// A started terminal goes in the layout the link lists, where it was meant; while the layout listed can't be read,
-    /// nothing is written, and its labels place it.
+    /// A started terminal, which core may answer before listing it, goes in the layout the link lists, where it was
+    /// meant; while the layout listed can't be read, nothing is written, and its labels place it.
     func testAStartedTerminalIsPlacedInTheLayoutListed() async throws {
         let place = HerdrCoreLayoutDocument.Edit.Place.tab(id: "n", name: "docs", space: "s", after: nil)
         let (link, transport) = try await Self.listedLink()
-        async let placed = link.place("t1", in: place)
+        async let placed = link.place("t9", in: place)
         let write = try await Self.request(transport, "doc.set")
         let pane = try XCTUnwrap(write.params["value"]?["spaces"]?[0]?["tabs"]?[0]?["root"]?["children"]?[0]?.nodeID)
         XCTAssertNotNil(pane.wholeMatch(of: /p[0-9a-f]{32}/), pane)
-        XCTAssertEqual(write.params["value"], try HerdrCoreJSON(parsing: Array(#"{"spaces":[{"id":"s","name":"work","tabs":[{"id":"n","name":"docs","root":{"id":"n","type":"row","children":[{"id":"\#(pane)","type":"block","content":{"terminal":"t1"}}]}}]}]}"#.utf8)))
+        XCTAssertEqual(write.params["value"], try HerdrCoreJSON(parsing: Array(#"{"spaces":[{"id":"s","name":"work","tabs":[{"id":"n","name":"docs","root":{"id":"n","type":"row","children":[{"id":"\#(pane)","type":"block","content":{"terminal":"t9"}}]}}]}]}"#.utf8)))
         XCTAssertEqual(write.params["version"], .number("3"))
         await transport.serve(CoreTest.reply(write.id, #"{"version":4}"#))
         let outcome = await placed

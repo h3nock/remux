@@ -187,14 +187,14 @@ extension HerdrCoreTerminal {
     var folder: String {
         foreground.flatMap { $0.cwd.isEmpty ? nil : $0.cwd } ?? cwd
     }
-}
 
-private extension HerdrCoreTerminal {
     /// A label's value; an empty one is no label, as the desktop reads them (app `window.rs` `reconcile`).
     func label(_ key: String) -> String? {
         labels[key].flatMap { $0.isEmpty ? nil : $0 }
     }
+}
 
+private extension HerdrCoreTerminal {
     /// Its name, else its title as shown, else what runs in it, else its address.
     var shownName: String {
         [name ?? "", HerdrCoreListing.shownTitle(title), foreground?.name ?? ""].first { !$0.isEmpty } ?? address

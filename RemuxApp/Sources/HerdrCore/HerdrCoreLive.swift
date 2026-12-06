@@ -103,7 +103,8 @@ enum HerdrCoreLayoutWrite: Equatable, Sendable {
     case unchanged
     /// Core holds a layout without it, changed elsewhere since it was made; that layout is shown.
     case changedElsewhere
-    /// What it names isn't in the layout, or the layout wasn't read.
+    /// What it names isn't in the layout, or the terminal it places doesn't run or isn't labelled there, or the layout
+    /// wasn't read.
     case notFound
     /// Core refused it for another reason than a newer layout, and holds the one shown.
     case refused(HerdrCoreCallError)
@@ -401,7 +402,8 @@ private actor Keeper {
     /// desktop takes its own write (`Outcome::Written`); after a conflict, or a write whose fate isn't known, what core
     /// holds now, read straight away, as the desktop's next read takes it. An edit that places a terminal is made again
     /// in that layout after a conflict and written at its version, for as long as another screen's writes come first:
-    /// dropped, its terminal would stay where its labels place it. A write that ends `closing` counts as written only
+    /// dropped, its terminal would stay where its labels place it. It is written only while its terminal runs and is
+    /// labelled for the tab it puts it in. A write that ends `closing` counts as written only
     /// by core's own answer: the same layout read back after a conflict, or after an answer lost, which may be a
     /// conflict that came late, can be another screen's, which may have taken those terminals out to keep them running
     /// (app `window.rs` `TerminalChange::Park`). Throws only what ended the connection.
@@ -426,6 +428,13 @@ private actor Keeper {
             guard let value = stored.applying(edit), let edited = try? HerdrCoreLayoutDocument(value: value, version: stored.version)
             else { return .notFound }
             guard value != stored.value else { return .unchanged }
+            // The desktop adopts a terminal only while it runs and its labels name the tab it goes in (app `window.rs`
+            // `adoptable`): one closed, parked or moved by another screen, or whose program ended, isn't put back. One
+            // not listed yet is placed as it started.
+            if case .place(let address, _, _) = edit, let terminal = state?.terminals[address],
+               !Self.isPlaceable(terminal, in: edited) {
+                return .notFound
+            }
             let call = try await HerdrCoreLayoutDocument.write(value, at: stored.version, on: connection)
             let conflicted: Bool
             do {
@@ -457,6 +466,16 @@ private actor Keeper {
             guard conflicted, edit.places else { return conflicted || closing.isEmpty ? .changedElsewhere : .unanswered }
             stored = now
         }
+    }
+
+    /// Whether `terminal` runs and its labels name the space and tab whose tree shows it in `layout`.
+    private static func isPlaceable(_ terminal: HerdrCoreTerminal, in layout: HerdrCoreLayoutDocument) -> Bool {
+        guard terminal.isLive else { return false }
+        for space in layout.spaces {
+            guard let tab = space.tabs.first(where: { $0.root.terminals.contains(terminal.address) }) else { continue }
+            return terminal.label(HerdrCoreLabel.space) == space.id && terminal.label(HerdrCoreLabel.tab) == tab.id
+        }
+        return false
     }
 
     /// A close the layout took: the plan carried out, and each terminal asked to end, with its call.
