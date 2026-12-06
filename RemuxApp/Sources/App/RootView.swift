@@ -120,6 +120,9 @@ private struct RemuxWorkspaceShell: View {
     /// going cancels nothing.
     @State private var isSessionSwitcherLeaving = false
     @State private var isConnectionSetupSheetLeaving = false
+    /// The computer whose page New Session's Start was last tapped on: when what it made fails to start, New Session
+    /// comes back over that page, as it stays there when core says so before the session opens.
+    @State private var pageOfStart: SavedServer.ID?
     @State private var presentedServerID: SavedServer.ID?
     @State private var connectionSetupSheetShowsServerSummary = true
     @State private var isConnectionSetupSheetPresented = false
@@ -177,6 +180,11 @@ private struct RemuxWorkspaceShell: View {
             switch state {
             case .library:
                 isSessionSwitcherPresented = false
+                if let page = pageOfStart, let setup = model.connectionSetup, setup.mode == .newWorkspace(page),
+                   setup.startFailure != nil {
+                    presentedServerID = page
+                }
+                pageOfStart = nil
             case .terminal:
                 presentedServerID = nil
                 // What the Sessions sheet's New Session made opens now; the rest of Start follows behind it.
@@ -640,6 +648,12 @@ private struct RemuxWorkspaceShell: View {
     }
 
     private func saveConnectionSetupSheet() {
+        // Only a computer's page opens New Session without the computer's summary.
+        if !connectionSetupSheetShowsServerSummary, case .newWorkspace(let serverID)? = model.connectionSetup?.mode {
+            pageOfStart = serverID
+        } else {
+            pageOfStart = nil
+        }
         let saving = model.submitSetup()
         Task {
             if let serverID = await saving.value {
