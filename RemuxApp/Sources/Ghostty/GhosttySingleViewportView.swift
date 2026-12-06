@@ -770,10 +770,9 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     }
 
     private func beginTerminalLongPress(_ recognizer: UILongPressGestureRecognizer) {
+        let point = recognizer.location(in: self)
         guard let driver = trackpadDriver,
-              let (surfaceID, surface, _) = visibleSurface(
-                  at: recognizer.location(in: self)
-              )
+              let (surfaceID, surface, _) = visibleSurface(at: point)
         else { return }
         // A hold makes its pane the one in use, as a tap does, so the arrows a drag sends and the typing after
         // it go to the pane under the thumb. A popup takes input already.
@@ -789,11 +788,13 @@ private final class GhosttyCompositeViewportContainerView: UIView,
             self?.refreshLocalSelectionGeometry()
         }
         arrowSurface = surface
+        // The viewport's axes follow the displayed terminal through rotation.
         driver.begin(
             owner: self,
-            at: recognizer.location(in: nil),
-            edges: window.map(GhosttyKeyboardCursorTrackpadDriver.edges(of:)),
+            at: point,
+            edges: window.map { convert(GhosttyKeyboardCursorTrackpadDriver.edges(of: $0), from: $0) },
             source: .terminal,
+            thumbInWindow: window.map { convert(point, to: $0) },
             sendKeyEvent: { [weak self, weak surface] event in
                 guard let self, let surface, self.isShown(surface) else { return false }
                 return self.sendKeyEventToSurface?(event, surface.id) == true
@@ -807,7 +808,7 @@ private final class GhosttyCompositeViewportContainerView: UIView,
             cancelLocalSelectionInteraction()
             return
         }
-        driver.update(owner: self, at: recognizer.location(in: nil))
+        driver.update(owner: self, at: recognizer.location(in: self))
     }
 
     private func endTerminalLongPress() {
@@ -1066,7 +1067,7 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     @objc
     private func handleArrowRegrip(_ recognizer: UILongPressGestureRecognizer) {
         guard let driver = trackpadDriver else { return }
-        let point = recognizer.location(in: nil)
+        let point = recognizer.location(in: self)
         switch recognizer.state {
         case .began:
             driver.regrip(owner: self, at: point)

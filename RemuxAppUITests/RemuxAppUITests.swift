@@ -6362,6 +6362,67 @@ final class RemuxAppUITests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testTerminalHoldDragSendsArrowsInScreenDirections() throws {
+        #if targetEnvironment(simulator)
+        let id = UUID().uuidString
+        let capture = URL(fileURLWithPath: "/private/tmp/remux-ui-tmux-\(id)")
+        defer { try? FileManager.default.removeItem(at: capture) }
+        app.launchEnvironment["REMUX_UI_TEST_TMUX_CAPTURE"] = id
+
+        func receivedArrows() -> [UInt8] {
+            let commands = (try? String(contentsOf: capture, encoding: .utf8)) ?? ""
+            return commands.split(separator: "\n").flatMap { line -> [UInt8] in
+                let fields = line.split(separator: " ")
+                guard fields.first == "send-keys",
+                      let pane = fields.firstIndex(where: { $0.hasPrefix("%") }) else { return [] }
+                let bytes = fields.dropFirst(pane + 1).compactMap { UInt8($0, radix: 16) }
+                return bytes.indices.dropFirst(2).compactMap { index in
+                    // Cursor keys use ESC O or ESC [ according to the pane mode.
+                    guard bytes[index - 2] == 27, [79, 91].contains(bytes[index - 1]),
+                          (65...68).contains(bytes[index]) else { return nil }
+                    return bytes[index]
+                }
+            }
+        }
+
+        let device = XCUIDevice.shared
+        let original = device.orientation
+        defer { device.orientation = original }
+        device.orientation = .portrait
+        launchSeededSimulatorTerminal()
+        let terminal = app.otherElements["terminal.screen"].firstMatch
+        for orientation: UIDeviceOrientation in [.portrait, .landscapeLeft, .landscapeRight] {
+            device.orientation = orientation
+            let viewIsOriented = NSPredicate { _, _ in
+                (self.app.frame.width > self.app.frame.height) == orientation.isLandscape
+            }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                predicate: viewIsOriented, object: nil
+            )], timeout: 5), .completed)
+            let center = terminal.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.5))
+            let drags: [(CGVector, UInt8)] = [
+                (.init(dx: 0, dy: -38), 65), (.init(dx: 0, dy: 38), 66),
+                (.init(dx: 28, dy: 0), 67), (.init(dx: -28, dy: 0), 68),
+            ]
+            for (offset, expected) in drags {
+                let before = receivedArrows().count
+                center.press(forDuration: 0.65, thenDragTo: center.withOffset(offset),
+                             withVelocity: .slow, thenHoldForDuration: 0.05)
+                let arrived = NSPredicate { _, _ in receivedArrows().count > before }
+                XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                    predicate: arrived, object: nil
+                )], timeout: 4), .completed)
+                let received = Array(receivedArrows().dropFirst(before))
+                XCTAssertEqual(Set(received), [expected],
+                               "Orientation \(orientation.rawValue), drag \(offset), wire \(received)")
+            }
+        }
+        #else
+        throw XCTSkip("This test uses the simulator’s seeded tmux command capture.")
+        #endif
+    }
+
     private func launchSimulatorApp() {
         app.launchEnvironment["REMUX_UI_TESTING"] = "1"
         app.launch()

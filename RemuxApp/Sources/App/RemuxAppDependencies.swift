@@ -680,6 +680,15 @@ struct RemuxAppDependencies: Sendable {
     static func uiTesting() throws -> RemuxAppDependencies {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("RemuxUITesting", isDirectory: true)
+        // The simulator UI runner reads this seeded transport's commands on the host.
+        let commandCaptureURL: URL?
+        #if targetEnvironment(simulator)
+        commandCaptureURL = ProcessInfo.processInfo.environment["REMUX_UI_TEST_TMUX_CAPTURE"]
+            .flatMap(UUID.init(uuidString:))
+            .map { URL(fileURLWithPath: "/private/tmp/remux-ui-tmux-\($0.uuidString)") }
+        #else
+        commandCaptureURL = nil
+        #endif
         let trustedHostStore = TrustedHostStore(rootURL: root)
         let publicKeyInstallOutcome = ProcessInfo.processInfo.environment[
             "REMUX_UI_TEST_PUBLIC_KEY_INSTALL_OUTCOME"
@@ -714,7 +723,8 @@ struct RemuxAppDependencies: Sendable {
             ),
             transportFactory: { _, _, _ in
                 DeterministicTmuxControlTransport(
-                    chunks: uiTestingTransportChunks()
+                    chunks: uiTestingTransportChunks(),
+                    commandCaptureURL: commandCaptureURL
                 )
             },
             sshConnectionPrewarmer: { _, _, _ in
