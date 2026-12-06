@@ -181,13 +181,16 @@ final class HerdrCoreLinkLiveTests: XCTestCase {
         try await until(link, "the layout") { $0.editableLayout != nil }
         try await until(link, "the home folder") { $0.home != nil }
         let before = try XCTUnwrap(link.live?.terminals.live.count)
-        let named = await link.newSpace(named: " notes ", in: nil)
-        let unnamed = await link.newSpace(named: "", in: folder)
-        // Unchanged where a Herdr window adopted the terminal first, exactly where it was meant.
+        let named = await link.newSpace(named: " notes ", in: nil).value
+        let unnamed = await link.newSpace(named: "", in: folder).value
+        var spaces: [String] = []
         for made in [named, unnamed] {
-            guard case .made(_, _, _, layout: let layout?) = made, [.written, .unchanged].contains(layout) else {
-                return XCTFail("\(made)")
-            }
+            guard case .made(let session, _, _) = made, case .space(let id) = session.place else { return XCTFail("\(made)") }
+            spaces.append(id)
+        }
+        // The layout gets each space alongside: written, or found as meant where a Herdr window adopted the terminal first.
+        try await until(link, "both spaces in the layout") { link in
+            spaces.allSatisfy { id in link.live?.document?.spaces.contains { $0.id == id } == true }
         }
         try await until(link, "both terminals") { $0.live?.terminals.live.count == before + 2 }
         evidence("new space", link, connected, timeline, runs: nil, extra: [

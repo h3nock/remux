@@ -170,18 +170,22 @@ final class HerdrCoreLink {
         }
     }
 
-    /// Starts `terminal` on the current connection, as the desktop's `terminal.run` does (app `hc.rs` `run`), and
-    /// returns what core answered. Sent once, and never again: whether it ran when no answer came is core's listing's
-    /// to say, on this connection or the next.
-    func run(_ terminal: HerdrCoreNewTerminal) async -> HerdrCoreRunOutcome {
-        guard case .connected(let connected) = state else { return .unanswered }
-        do {
-            let started = try await connected.connection.call("terminal.run", terminal, returning: Started.self).value
-            return .started(started.address)
-        } catch let refusal as HerdrCoreCallError {
-            return .refused(refusal)
-        } catch {
-            return .unanswered
+    /// Starts `terminal` on the current connection, as the desktop's `terminal.run` does (app `hc.rs` `run`); the task
+    /// returns what core answered. The call goes to the connection at once, off the main actor, so it doesn't wait for
+    /// the rest of the tap that asked for it, such as the keyboard going down. Sent once, and never again: whether it
+    /// ran when no answer came is core's listing's to say, on this connection or the next.
+    func run(_ terminal: HerdrCoreNewTerminal) -> Task<HerdrCoreRunOutcome, Never> {
+        guard case .connected(let connected) = state else { return Task { .unanswered } }
+        let connection = connected.connection
+        return Task.detached(priority: .userInitiated) {
+            do {
+                let started = try await connection.call("terminal.run", terminal, returning: Started.self).value
+                return .started(started.address)
+            } catch let refusal as HerdrCoreCallError {
+                return .refused(refusal)
+            } catch {
+                return .unanswered
+            }
         }
     }
 
@@ -193,65 +197,83 @@ final class HerdrCoreLink {
     /// Puts terminal `address`, started already, in the layout where `place` says, in a pane of its own
     /// (`HerdrCoreLayoutDocument.Edit.place`), as the desktop's command that starts one places its own. Its labels place
     /// it on every screen until then, and for good where it isn't written: nil while there's no layout to write it in.
+    /// One whose program ended while it was written is taken out again once core holds it, in the layout then held, as
+    /// the desktop takes out a pane whose terminal ended (app `window.rs` `check_closed`); one that ends later is the
+    /// screen's to take out (`HerdrCoreScreenModel.noticeFailedStarts`).
     func place(_ address: String, in place: HerdrCoreLayoutDocument.Edit.Place) async -> HerdrCoreLayoutWrite? {
         guard let layout = editableLayout else { return nil }
-        return await write(.place(terminal: address, pane: HerdrCoreLayoutDocument.freshID("p"), in: place), in: layout)
+        let written = await write(.place(terminal: address, pane: HerdrCoreLayoutDocument.freshID("p"), in: place), in: layout)
+        if written == .written, listed?.live.terminals[address]?.isLive == false, let layout = editableLayout {
+            let removed = await write(.removeEndedPane(terminal: address), in: layout)
+            GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "unplaced", fields: ["terminal": address, "layout": "\(removed)"])
+        }
+        return written
     }
+
+    /// The names of the spaces this phone made whose layout write core hasn't answered yet, by space: listed by their
+    /// labels meanwhile, each is called by its folder, and its session keeps the name it was given until then.
+    private(set) var namesBeingWritten: [String: String] = [:]
 
     /// A space made as the desktop's `space.new` makes one (app `window.rs` `new_space`): its terminal starts in
     /// `folder`, followed from a terminal, else in the computer's home folder, labelled with a new space and tab, at
-    /// `grid` when given, else at core's own; once core answers with its address, the layout gets the space after the
-    /// others, named `name` (empty: called by its folder), made for the folder it started in, with that one tab
-    /// (`place`). It is made once core lists its terminal running; one listed ended took the space with it, and what
-    /// went in the layout goes again, as the desktop takes out a pane whose terminal ended (`check_closed`). A start
-    /// core refused for good in the followed folder, as it refuses a folder that is gone, goes once more in the home
-    /// folder, as the desktop's does (`run_following_folder`); each start goes once, and one core may yet start is
-    /// unanswered. Nothing is asked, then or later, while the link isn't connected and listed, or where it needs the
-    /// home folder and core doesn't say it.
+    /// `grid` when given, else at core's own. The start goes to core before this returns where its folder is known: the
+    /// one followed, or the home folder core said already. The task answers once core lists the terminal it answered
+    /// with: made, while it runs; one listed ended took the space with it, and says why. Meanwhile, and not in front of
+    /// it, the layout gets the space after the others, named `name` (empty: called by its folder), made for the folder
+    /// it started in, with that one tab (`place`). A start core refused for good in the followed folder, as it refuses a
+    /// folder that is gone, goes once more in the home folder, as the desktop's does (`run_following_folder`); each start
+    /// goes once, and one core may yet start is unanswered. Nothing is asked, then or later, while the link isn't
+    /// connected and listed, or where it needs the home folder and core doesn't say it.
     func newSpace(
         named name: String,
         in folder: String?,
         grid: (columns: UInt16, rows: UInt16)? = nil,
         display: HerdrCoreDisplay? = nil
-    ) async -> HerdrCoreNewSpace {
-        guard case .connected(let connected) = state, listed != nil else { return .failed(HerdrCoreNewSpace.disconnected) }
+    ) -> Task<HerdrCoreNewSpace, Never> {
+        guard case .connected(let connected) = state, listed != nil else { return Task { .failed(HerdrCoreNewSpace.disconnected) } }
         let space = HerdrCoreLayoutDocument.freshID("sp")
         let tab = HerdrCoreLayoutDocument.freshID("tb")
         let session = HerdrCoreSessionID(core: connected.hello.core.id, place: .space(space))
-        func start(in folder: String) async -> HerdrCoreRunOutcome {
-            await run(HerdrCoreNewTerminal(space: space, tab: tab, folder: folder, grid: grid, display: display))
+        func start(in folder: String) -> Task<HerdrCoreRunOutcome, Never> {
+            run(HerdrCoreNewTerminal(space: space, tab: tab, folder: folder, grid: grid, display: display))
         }
-        var folder = folder
-        var outcome: HerdrCoreRunOutcome?
-        if let followed = folder { outcome = await start(in: followed) }
-        if outcome == nil || outcome?.isRefusedForGood == true,
-           let home = await homeFolder(on: connected), home != folder,
-           case .connected(let now) = state, now.generation == connected.generation, listed != nil {
-            folder = home
-            outcome = await start(in: home)
-        }
-        guard let outcome, let folder else {
-            guard case .connected(let now) = state, now.generation == connected.generation, listed != nil else {
-                return .failed(HerdrCoreNewSpace.disconnected)
+        let known = folder ?? (homeCoreID == connected.hello.core.id ? home : nil)
+        let first = known.map { (folder: $0, start: start(in: $0)) }
+        return Task {
+            var folder = first?.folder
+            var outcome = await first?.start.value
+            if outcome == nil || outcome?.isRefusedForGood == true,
+               let home = await homeFolder(on: connected), home != folder,
+               case .connected(let now) = state, now.generation == connected.generation, listed != nil {
+                folder = home
+                outcome = await start(in: home).value
             }
-            return .failed("No session was made: Herdr core didn't say where its home folder is.")
-        }
-        switch outcome {
-        case .started(let address):
-            let placed = await place(address, in: .space(id: space, name: name, folder: folder, tab: tab))
-            // A connection that ended first leaves the space to the next one's listing, as any space is listed.
-            guard let terminal = await listedTerminal(address, on: connected), !terminal.isLive else {
-                return .made(session, terminal: address, folder: folder, layout: placed)
+            guard let outcome, let folder else {
+                guard case .connected(let now) = state, now.generation == connected.generation, listed != nil else {
+                    return .failed(HerdrCoreNewSpace.disconnected)
+                }
+                return .failed("No session was made: Herdr core didn't say where its home folder is.")
             }
-            if let layout = editableLayout {
-                let written = await write(.removeEndedPane(terminal: address), in: layout)
-                GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "unplaced", fields: ["terminal": address, "layout": "\(written)"])
+            switch outcome {
+            case .started(let address):
+                // Core lists it as it answers; a connection that ended first leaves the space to the next one's listing,
+                // as any space is listed.
+                let listedTerminal = await listedTerminal(address, on: connected)
+                if let listedTerminal, !listedTerminal.isLive {
+                    return .failed(await failedStart(of: listedTerminal) ?? "No session was made: its terminal ended as it started.")
+                }
+                if !name.isEmpty { namesBeingWritten[space] = name }
+                Task {
+                    let placed = await place(address, in: .space(id: space, name: name, folder: folder, tab: tab))
+                    namesBeingWritten[space] = nil
+                    GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "placed", fields: ["terminal": address, "layout": "\(String(describing: placed))"])
+                }
+                return .made(session, terminal: address, folder: folder)
+            case .refused where outcome.isHolderUnanswered, .unanswered:
+                return .unanswered(session)
+            case .refused(let refusal):
+                return .failed("Herdr core didn't start the terminal: \(refusal.message)")
             }
-            return .failed(await failedStart(of: terminal) ?? "No session was made: its terminal ended as it started.")
-        case .refused where outcome.isHolderUnanswered, .unanswered:
-            return .unanswered(session)
-        case .refused(let refusal):
-            return .failed("Herdr core didn't start the terminal: \(refusal.message)")
         }
     }
 
@@ -577,9 +599,9 @@ enum HerdrCoreRunOutcome: Equatable, Sendable {
 /// What came of making a space (`HerdrCoreLink.newSpace`).
 enum HerdrCoreNewSpace: Equatable, Sendable {
     /// Its terminal, `terminal`, runs as core lists it, in `folder`, and the space is this session; or the connection
-    /// ended before core listed it, and the next one's listing says. `layout` is what came of putting it in the layout,
-    /// nil where the layout couldn't be written, and the terminal's labels make the space, unnamed.
-    case made(HerdrCoreSessionID, terminal: String, folder: String, layout: HerdrCoreLayoutWrite?)
+    /// ended before core listed it, and the next one's listing says. The layout gets the space meanwhile; where it
+    /// can't, the terminal's labels make the space, unnamed.
+    case made(HerdrCoreSessionID, terminal: String, folder: String)
     /// Core didn't answer the start, or gave up waiting on the computer to start it and keeps it pending; the start
     /// isn't asked again: core's listing says whether this space came.
     case unanswered(HerdrCoreSessionID)

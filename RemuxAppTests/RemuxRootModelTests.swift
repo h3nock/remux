@@ -3237,6 +3237,136 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertEqual(harness.model.state, .library)
     }
 
+    /// A named session opens on core's answer, keeping its name while the layout write that names it is on its way,
+    /// though core lists its space by folder until then. Its terminal then fails to start: the session goes, with its
+    /// entry, and New Session comes back over the library, saying why, with the name typed; one start was asked.
+    func testAHerdrCoreSessionWhoseTerminalFailsToStartReturnsToNewSession() async throws {
+        let pair = makePasswordBackedServer()
+        let transports = HerdrCoreTransports()
+        let harness = makeHarness(
+            servers: [pair.server],
+            identities: [pair.identity],
+            herdrCoreBridgeOpener: { _, _, _ in
+                let transport = try await Self.herdrCore(layout: #"{"spaces":[]}"#)
+                await transports.append(transport)
+                return transport
+            }
+        )
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        await harness.model.load()
+        await harness.model.refreshSessionsAndWait(for: pair.server.id)
+        XCTAssertTrue(harness.model.beginNewWorkspace(for: pair.server.id))
+        harness.model.updateDraft {
+            $0.backend = .herdrCore
+            $0.herdrCoreSessionName = "notes"
+        }
+        let transport = try await heldHerdrCore(harness, on: pair.server.id, transports: transports)
+        try await answerSecondLayoutRead(transport)
+
+        async let saved = harness.model.saveAndConnect()
+        let home = try await HerdrCoreLinkTests.request(transport, "machine.exec", index: 1)
+        await transport.serve(HerdrCoreLinkTests.ranHome(home.id, "/home/lab"))
+        let run = try await HerdrCoreLinkTests.request(transport, "terminal.run")
+        guard case .string(let made)? = run.params["labels"]?["herdr.space"], case .string(let tab)? = run.params["labels"]?["herdr.tab"]
+        else { return XCTFail("\(run.params)") }
+        let created = HerdrCoreLinkTests.created("t5", space: made, tab: tab).replacingOccurrences(of: #""cwd":"/""#, with: #""cwd":"/home/lab""#)
+        await transport.serve(CoreTest.frame(3, created) + CoreTest.reply(run.id, #"{"address":"t5"}"#))
+        _ = await saved
+
+        XCTAssertNil(harness.model.connectionSetup)
+        let session = try XCTUnwrap(harness.model.activeSessions.first)
+        XCTAssertEqual(harness.model.state, .terminal(session.id))
+        let moved = CoreTest.event(7, type: "foreground", terminal: "t5", data: #"{"name":"zsh","cwd":"/home/lab"}"#)
+        await transport.serve(CoreTest.frame(3, moved))
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(harness.model.activeSessions.first?.target.workspace.sessionName, "notes")
+        XCTAssertEqual(harness.model.library.workspace(id: session.id)?.sessionName, "notes")
+
+        let placement = try await HerdrCoreLinkTests.request(transport, "doc.set")
+        await transport.serve(CoreTest.reply(placement.id, #"{"version":2}"#))
+        let finished = CoreTest.event(8, type: "finished", terminal: "t5", data: #"{"exit_code":127,"finished_ms":1500,"reason":"exited","signal":null}"#)
+        await transport.serve(CoreTest.frame(3, finished))
+        let read = try await HerdrCoreLinkTests.request(transport, "terminal.read")
+        await transport.serve(CoreTest.reply(read.id, #"{"complete":true,"how":"screen","text":"zsh: no such file\n"}"#))
+
+        let returned = await waitUntil { harness.model.connectionSetup?.startFailure != nil }
+        XCTAssertTrue(returned, "New Session didn't come back")
+        let setup = try XCTUnwrap(harness.model.connectionSetup)
+        XCTAssertEqual(setup.startFailure, "Terminal failed to start (exit code 127): zsh: no such file")
+        XCTAssertEqual(setup.mode, .newWorkspace(pair.server.id))
+        XCTAssertEqual(setup.draft.backend, .herdrCore)
+        XCTAssertEqual(setup.draft.herdrCoreSessionName, "notes")
+        XCTAssertEqual(harness.model.state, .library)
+        XCTAssertTrue(harness.model.activeSessions.isEmpty)
+        let forgotten = await waitUntil { harness.model.library.workspace(id: session.id) == nil }
+        XCTAssertTrue(forgotten, "the session's entry stayed")
+        let starts = try await HerdrCoreLinkTests.requests(transport, "terminal.run")
+        XCTAssertEqual(starts.count, 1)
+    }
+
+    /// New Session from inside a core session starts the next at that screen's size, and its screen opens measured
+    /// already, so it attaches without waiting for its view. A terminal that then fails to start brings New Session
+    /// back over the session the person came from.
+    func testAHerdrCoreSessionMadeFromAnotherStartsAtItsSizeAndReturnsThere() async throws {
+        let pair = makePasswordBackedServer()
+        let transports = HerdrCoreTransports()
+        let harness = makeHarness(
+            servers: [pair.server],
+            identities: [pair.identity],
+            herdrCoreBridgeOpener: { _, _, _ in
+                let transport = try await Self.herdrCore(layout: #"{"spaces":[]}"#)
+                await transports.append(transport)
+                return transport
+            }
+        )
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        await harness.model.load()
+        await harness.model.refreshSessionsAndWait(for: pair.server.id)
+        XCTAssertTrue(harness.model.beginNewWorkspace(for: pair.server.id))
+        harness.model.updateDraft { $0.backend = .herdrCore }
+        let transport = try await heldHerdrCore(harness, on: pair.server.id, transports: transports)
+        try await answerSecondLayoutRead(transport)
+        async let saved = harness.model.saveAndConnect()
+        let home = try await HerdrCoreLinkTests.request(transport, "machine.exec", index: 1)
+        await transport.serve(HerdrCoreLinkTests.ranHome(home.id, "/home/lab"))
+        let run = try await HerdrCoreLinkTests.request(transport, "terminal.run")
+        guard case .string(let space)? = run.params["labels"]?["herdr.space"], case .string(let tab)? = run.params["labels"]?["herdr.tab"]
+        else { return XCTFail("\(run.params)") }
+        await transport.serve(CoreTest.frame(3, HerdrCoreLinkTests.created("t5", space: space, tab: tab)) + CoreTest.reply(run.id, #"{"address":"t5"}"#))
+        _ = await saved
+        let first = try XCTUnwrap(harness.model.activeSessions.first)
+        guard case .herdrCore(let firstScreen) = harness.model.terminalRuntime(for: first) else { return XCTFail() }
+        firstScreen.prepareViewport(size: CGSize(width: 390, height: 640), scale: 3)
+        let grid = try XCTUnwrap(firstScreen.newSpaceSize?.grid)
+
+        XCTAssertTrue(harness.model.beginNewWorkspace(for: pair.server.id))
+        harness.model.updateDraft { $0.herdrCoreSessionName = "notes" }
+        async let again = harness.model.saveAndConnect()
+        let next = try await HerdrCoreLinkTests.request(transport, "terminal.run", index: 1)
+        XCTAssertEqual(next.params["size"], try HerdrCoreJSON(parsing: Array(#"{"cols":\#(grid.columns),"rows":\#(grid.rows)}"#.utf8)))
+        guard case .string(let made)? = next.params["labels"]?["herdr.space"], case .string(let madeTab)? = next.params["labels"]?["herdr.tab"]
+        else { return XCTFail("\(next.params)") }
+        let created = HerdrCoreLinkTests.created("t6", space: made, tab: madeTab).replacingOccurrences(of: #""seq":6"#, with: #""seq":7"#)
+        await transport.serve(CoreTest.frame(3, created) + CoreTest.reply(next.id, #"{"address":"t6"}"#))
+        _ = await again
+        let second = try XCTUnwrap(harness.model.activeSessions.first { $0.id != first.id })
+        XCTAssertEqual(harness.model.state, .terminal(second.id))
+        guard case .herdrCore(let secondScreen) = harness.model.terminalRuntime(for: second) else { return XCTFail() }
+        XCTAssertEqual(secondScreen.newSpaceSize?.grid.columns, grid.columns, "its screen wasn't measured as it was made")
+        XCTAssertEqual(secondScreen.newSpaceSize?.grid.rows, grid.rows)
+
+        let finished = CoreTest.event(8, type: "finished", terminal: "t6", data: #"{"exit_code":1,"finished_ms":1500,"reason":"exited","signal":null}"#)
+        await transport.serve(CoreTest.frame(3, finished))
+        let read = try await HerdrCoreLinkTests.request(transport, "terminal.read")
+        await transport.serve(CoreTest.reply(read.id, #"{"complete":true,"how":"screen","text":"no shell\n"}"#))
+        let returned = await waitUntil { harness.model.connectionSetup?.startFailure != nil }
+        XCTAssertTrue(returned, "New Session didn't come back")
+        XCTAssertEqual(harness.model.connectionSetup?.startFailure, "Terminal failed to start (exit code 1): no shell")
+        XCTAssertEqual(harness.model.connectionSetup?.draft.herdrCoreSessionName, "notes")
+        XCTAssertEqual(harness.model.state, .terminal(first.id))
+        XCTAssertEqual(harness.model.activeSessions.map(\.id), [first.id])
+    }
+
     /// The server's core link held as New Session holds it while core is offered, once connected and listed; the
     /// transport it runs on.
     private func heldHerdrCore(
@@ -3258,6 +3388,12 @@ final class RemuxRootModelTests: XCTestCase {
         }
         XCTFail("the link wasn't held")
         throw CancellationError()
+    }
+
+    /// Answers the link's second read of the layout, after it subscribes, with no spaces: a layout it can write in.
+    private func answerSecondLayoutRead(_ transport: FakeBridgeTransport) async throws {
+        let read = try await HerdrCoreLinkTests.request(transport, "doc.get", index: 1)
+        await transport.serve(CoreTest.reply(read.id, #"{"value":{"spaces":[]},"version":1}"#))
     }
 
     /// Waits for the refresh to let its core link go.

@@ -991,6 +991,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         await harness.transport.serve(CoreTest.reply(second.id, #"{"value":\#(lone),"version":1}"#))
         try await Task.sleep(for: .milliseconds(50))
         harness.model.made(with: "t1")
+        harness.model.sayFailedStart { _ in false }
 
         // As on a device: the screen's stream closes with the program's exit, then core lists it finished.
         let end = #"{"exit_code":3,"reason":"exited","signal":null}"#
@@ -1010,6 +1011,45 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(harness.model.failure?.kind, .sessionEnded)
         XCTAssertEqual(harness.model.failure?.detail, "Terminal failed to start (exit code 3): no shell here")
         XCTAssertNil(harness.model.terminalScreenAdapter.commandFailureEvent, "said under Session Ended, not under it")
+    }
+
+    /// The same, where who made the session says it in the screen's place, once it can: the screen claims nothing from
+    /// the stream's close on, Session Ended included, until it is said, its space still taken out of the layout.
+    func testASessionsTerminalThatFailsToStartIsSaidByWhoMadeIt() async throws {
+        let lone = #"{"spaces":[{"id":"s","name":"work","tabs":[{"id":"a","name":"","root":{"id":"a","type":"row","children":[{"id":"p1","type":"block","content":{"terminal":"t1"}}]}}]}]}"#
+        let harness = try await makeHarness(layout: lone, tabs: 1)
+        harness.model.made(with: "t1")
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        let second = try await Self.call(harness.transport, "doc.get", index: 1)
+        await harness.transport.serve(CoreTest.reply(second.id, #"{"value":\#(lone),"version":1}"#))
+        try await Task.sleep(for: .milliseconds(50))
+
+        let end = #"{"exit_code":3,"reason":"exited","signal":null}"#
+        await harness.transport.serve(HerdrCoreFrame(channel: 4, kind: .close, payload: Array(end.utf8)).bytes)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertNil(harness.model.failure, "nothing is claimed once the stream closes")
+        let finished = CoreTest.event(7, type: "finished", terminal: "t1", data: #"{"exit_code":3,"finished_ms":1500,"reason":"exited","signal":null}"#)
+        await harness.transport.serve(CoreTest.frame(3, finished))
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertNil(harness.model.failure, "nor once core lists it ended, before who made it can say it")
+        let reads = try await Self.calls(harness.transport, "terminal.read")
+        XCTAssertEqual(reads.count, 0)
+
+        var told: [String] = []
+        harness.model.sayFailedStart { reason in
+            told.append(reason)
+            return true
+        }
+        let tidy = try await Self.call(harness.transport, "doc.set")
+        XCTAssertEqual(((tidy.params["value"] as? [String: Any])?["spaces"] as? [[String: Any]])?.count, 0)
+        await harness.transport.serve(CoreTest.reply(tidy.id, #"{"version":2}"#))
+        let read = try await Self.call(harness.transport, "terminal.read")
+        await harness.transport.serve(CoreTest.reply(read.id, #"{"complete":true,"how":"screen","text":"no shell here\n"}"#))
+        try await Self.waitUntil("the failed start wasn't told") { !told.isEmpty }
+        XCTAssertEqual(told, ["Terminal failed to start (exit code 3): no shell here"])
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertNil(harness.model.failure)
+        XCTAssertNil(harness.model.terminalScreenAdapter.commandFailureEvent)
     }
 
     /// A new terminal whose program ends with an error later than 2 s after it started, as a shell left with `exit`

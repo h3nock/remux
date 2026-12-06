@@ -115,6 +115,11 @@ private struct RemuxWorkspaceShell: View {
     @Binding var tailscaleSSHCheckRequest: TailscaleSSHCheckRequest?
     @State private var retainedTerminalID: SavedWorkspace.ID?
     @State private var isSessionSwitcherPresented = false
+    /// The Sessions sheet or the setup sheet was closed by the app and hasn't gone yet: a setup that comes meanwhile,
+    /// as New Session brought back, shows once it has, as one sheet shows only once the one going has gone, and the
+    /// going cancels nothing.
+    @State private var isSessionSwitcherLeaving = false
+    @State private var isConnectionSetupSheetLeaving = false
     @State private var presentedServerID: SavedServer.ID?
     @State private var connectionSetupSheetShowsServerSummary = true
     @State private var isConnectionSetupSheetPresented = false
@@ -174,6 +179,11 @@ private struct RemuxWorkspaceShell: View {
                 isSessionSwitcherPresented = false
             case .terminal:
                 presentedServerID = nil
+                // What the Sessions sheet's New Session made opens now; the rest of Start follows behind it.
+                if model.isSetupActionInProgress, isSessionSwitcherPresented {
+                    isSessionSwitcherLeaving = true
+                    isSessionSwitcherPresented = false
+                }
             case .loading, .failed:
                 isSessionSwitcherPresented = false
                 presentedServerID = nil
@@ -185,7 +195,13 @@ private struct RemuxWorkspaceShell: View {
         )
         .sheet(
             isPresented: $isSessionSwitcherPresented,
-            onDismiss: cancelSessionSetupIfNeeded
+            onDismiss: {
+                let closedByApp = isSessionSwitcherLeaving
+                isSessionSwitcherLeaving = false
+                if !closedByApp {
+                    cancelSessionSetupIfNeeded()
+                }
+            }
         ) {
             SessionSwitcherView(
                 projection: SessionSwitcherProjection(
@@ -252,9 +268,11 @@ private struct RemuxWorkspaceShell: View {
         .sheet(
             isPresented: $isConnectionSetupSheetPresented,
             onDismiss: {
+                let closedByApp = isConnectionSetupSheetLeaving
+                isConnectionSetupSheetLeaving = false
                 // Pulled down while the app still means to show it: cancel the setup, as the X does. When the session
                 // switcher takes the setup over, the sheet isn't meant to show and the setup carries on there.
-                if model.connectionSetup != nil, showsConnectionSetupSheet {
+                if !closedByApp, model.connectionSetup != nil, showsConnectionSetupSheet {
                     model.cancelSetup()
                 }
                 if model.connectionSetup == nil {
@@ -262,6 +280,10 @@ private struct RemuxWorkspaceShell: View {
                 }
                 // A question belongs to the sheet it was asked in.
                 setupDiscardQuestion = SetupDiscardQuestion()
+                // A setup that came while it went.
+                if showsConnectionSetupSheet {
+                    isConnectionSetupSheetPresented = true
+                }
             }
         ) {
             connectionSetupSheet
@@ -277,7 +299,9 @@ private struct RemuxWorkspaceShell: View {
         }
         .onChange(of: showsConnectionSetupSheet, initial: true) { _, shows in
             guard !shows else {
-                isConnectionSetupSheetPresented = true
+                if !isConnectionSetupSheetLeaving {
+                    isConnectionSetupSheetPresented = true
+                }
                 return
             }
             // A closing sheet holding a password first redraws its secure fields
@@ -285,11 +309,11 @@ private struct RemuxWorkspaceShell: View {
             // dismisses a sheet, so that one is dismissed on the next turn; a
             // sheet without one has nothing to redraw and goes at once.
             guard lastConnectionSetup.setup.map({ holdsSecretText($0.draft) }) ?? false else {
-                isConnectionSetupSheetPresented = false
+                closeConnectionSetupSheet()
                 return
             }
             DispatchQueue.main.async {
-                isConnectionSetupSheetPresented = showsConnectionSetupSheet
+                if !showsConnectionSetupSheet { closeConnectionSetupSheet() }
             }
         }
         .alert(
@@ -315,7 +339,12 @@ private struct RemuxWorkspaceShell: View {
     }
 
     private var showsConnectionSetupSheet: Bool {
-        model.connectionSetup != nil && !isSessionSwitcherPresented
+        model.connectionSetup != nil && !isSessionSwitcherPresented && !isSessionSwitcherLeaving
+    }
+
+    private func closeConnectionSetupSheet() {
+        if isConnectionSetupSheetPresented { isConnectionSetupSheetLeaving = true }
+        isConnectionSetupSheetPresented = false
     }
 
     @ViewBuilder
@@ -611,16 +640,20 @@ private struct RemuxWorkspaceShell: View {
     }
 
     private func saveConnectionSetupSheet() {
+        let saving = model.submitSetup()
         Task {
-            if let serverID = await model.saveAndConnect() {
+            if let serverID = await saving.value {
                 presentedServerID = serverID
             }
         }
     }
 
+    /// The Sessions sheet closes once what its New Session made opens (`onChange(of: model.state)`), and otherwise once
+    /// Start is done with no setup left.
     private func saveSessionFromTerminal() {
+        let saving = model.submitSetup()
         Task {
-            _ = await model.saveAndConnect()
+            _ = await saving.value
             if model.connectionSetup == nil {
                 isSessionSwitcherPresented = false
             }
@@ -3021,14 +3054,15 @@ struct ConnectionSetupView: View {
         )
     }
 
+    /// What Start sends goes before the keyboard does, which holds the main thread for a while.
     private func submitIfPossible() {
         guard canSubmit else {
             Haptic.error()
             return
         }
+        onConnect()
         Haptic.tap()
         dismissKeyboard()
-        onConnect()
     }
 
     private var canSubmit: Bool {
