@@ -3185,7 +3185,11 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertEqual(next.params["cwd"], .string("/home/lab/src/api"))
         await transport.serve(CoreTest.frame(0, #"{"error":{"code":-32000,"data":{"hint":"","kind":"spawn_failed"},"message":"the holder did not answer"},"id":\#(next.id),"jsonrpc":"2.0"}"#))
         _ = await again
-        XCTAssertEqual(harness.model.connectionSetup?.startFailure, "Herdr core didn't start the terminal: the holder did not answer")
+        // Core keeps a terminal its holder didn't answer for pending, so the sheet says what it says with no answer.
+        XCTAssertEqual(
+            harness.model.connectionSetup?.startFailure,
+            "Herdr core didn't answer. If the session started, it’s listed with the others."
+        )
         let homeAsks = try await HerdrCoreLinkTests.requests(transport, "machine.exec")
         XCTAssertEqual(homeAsks.count, 2, "a start where the terminal is needs no home folder")
     }

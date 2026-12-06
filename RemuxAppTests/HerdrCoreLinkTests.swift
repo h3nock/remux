@@ -358,8 +358,8 @@ final class HerdrCoreLinkTests: XCTestCase {
 
     /// A start core refuses for good in the folder followed, as it refuses one that is gone, goes once more in the home
     /// folder, as the desktop's does (app `window.rs` `run_following_folder`), with the same labels, and the space is
-    /// made for the home folder. One core may still start (a holder that didn't answer), or one refused in the home
-    /// folder itself, isn't asked again.
+    /// made for the home folder. One core may still start (a holder that didn't answer), which is unanswered, or one
+    /// refused in the home folder itself, isn't asked again.
     func testANewSpaceWhoseFolderIsRefusedStartsInTheHomeFolder() async throws {
         func refusal(_ id: UInt64, _ message: String) -> [UInt8] {
             CoreTest.frame(0, #"{"error":{"code":-32000,"data":{"hint":"check the program name and cwd","kind":"spawn_failed"},"message":"\#(message)"},"id":\#(id),"jsonrpc":"2.0"}"#)
@@ -394,7 +394,14 @@ final class HerdrCoreLinkTests: XCTestCase {
             let run = try await Self.request(transport, "terminal.run")
             await transport.serve(refusal(run.id, message))
             let outcome = await made
-            XCTAssertEqual(outcome, .failed("Herdr core didn't start the terminal: \(message)"))
+            if folder == "/w/slow" {
+                // Core keeps that terminal pending, so whether the space came is its listing's to say.
+                guard case .unanswered(let session) = outcome, case .string(let space)? = run.params["labels"]?["herdr.space"]
+                else { return XCTFail("\(outcome)") }
+                XCTAssertEqual(session.place, .space(space))
+            } else {
+                XCTAssertEqual(outcome, .failed("Herdr core didn't start the terminal: \(message)"))
+            }
             let runs = try await Self.requests(transport, "terminal.run")
             XCTAssertEqual(runs.count, 1, folder)
             link.close()

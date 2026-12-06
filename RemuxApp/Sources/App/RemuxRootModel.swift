@@ -1550,8 +1550,8 @@ final class RemuxRootModel: ObservableObject {
     /// `herdrCoreSessionSize(on:)`. Once core lists its terminal running, the sheet closes and the session opens, as a
     /// new tmux session does, and its screen hears the terminal it was made with, which may still fail to start
     /// (`HerdrCoreScreenModel.made(with:)`). Otherwise the sheet stays, with what was typed, and says why: nothing was
-    /// asked, core refused the start, or its terminal ended as it started; or core didn't answer, and the start isn't
-    /// asked again.
+    /// asked, core refused the start, or its terminal ended as it started; or core didn't answer, or may start it yet,
+    /// and the start isn't asked again.
     private func startHerdrCoreSession(_ setup: ConnectionSetupState, serverID: SavedServer.ID, action: SetupAction) async {
         guard isCurrentSetupAction(action), let server = library.server(id: serverID) else { return }
         var asking = setup

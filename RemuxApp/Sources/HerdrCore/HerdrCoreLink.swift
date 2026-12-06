@@ -205,8 +205,9 @@ final class HerdrCoreLink {
     /// (`place`). It is made once core lists its terminal running; one listed ended took the space with it, and what
     /// went in the layout goes again, as the desktop takes out a pane whose terminal ended (`check_closed`). A start
     /// core refused for good in the followed folder, as it refuses a folder that is gone, goes once more in the home
-    /// folder, as the desktop's does (`run_following_folder`); each start goes once. Nothing is asked, then or later,
-    /// while the link isn't connected and listed, or where it needs the home folder and core doesn't say it.
+    /// folder, as the desktop's does (`run_following_folder`); each start goes once, and one core may yet start is
+    /// unanswered. Nothing is asked, then or later, while the link isn't connected and listed, or where it needs the
+    /// home folder and core doesn't say it.
     func newSpace(
         named name: String,
         in folder: String?,
@@ -247,10 +248,10 @@ final class HerdrCoreLink {
                 GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "unplaced", fields: ["terminal": address, "layout": "\(written)"])
             }
             return .failed(await failedStart(of: terminal) ?? "No session was made: its terminal ended as it started.")
+        case .refused where outcome.isHolderUnanswered, .unanswered:
+            return .unanswered(session)
         case .refused(let refusal):
             return .failed("Herdr core didn't start the terminal: \(refusal.message)")
-        case .unanswered:
-            return .unanswered(session)
         }
     }
 
@@ -559,11 +560,17 @@ enum HerdrCoreRunOutcome: Equatable, Sendable {
     /// No answer came in time, or before the connection ended, or there was no connection to ask on.
     case unanswered
 
-    /// Core refused it for good, with nothing started: a `spawn_failed` that isn't a holder that didn't answer, after
-    /// which core may still keep a terminal (core `api/run.rs` `run`, `remote/run.rs` `not_started`).
+    /// Core refused it for good, with nothing started: a `spawn_failed` that isn't a holder that didn't answer.
     var isRefusedForGood: Bool {
         guard case .refused(let refusal) = self else { return false }
-        return refusal.kind == "spawn_failed" && !refusal.message.contains("the holder did not answer")
+        return refusal.kind == "spawn_failed" && !isHolderUnanswered
+    }
+
+    /// Core gave up waiting on the computer to start it and keeps it pending (core `api/run.rs` `run`,
+    /// `remote/run.rs` `not_started`): it may run yet, as one with no answer may.
+    var isHolderUnanswered: Bool {
+        guard case .refused(let refusal) = self else { return false }
+        return refusal.kind == "spawn_failed" && refusal.message.contains("the holder did not answer")
     }
 }
 
@@ -573,7 +580,8 @@ enum HerdrCoreNewSpace: Equatable, Sendable {
     /// ended before core listed it, and the next one's listing says. `layout` is what came of putting it in the layout,
     /// nil where the layout couldn't be written, and the terminal's labels make the space, unnamed.
     case made(HerdrCoreSessionID, terminal: String, folder: String, layout: HerdrCoreLayoutWrite?)
-    /// Core didn't answer the start, which isn't asked again: its listing says whether this space came.
+    /// Core didn't answer the start, or gave up waiting on the computer to start it and keeps it pending; the start
+    /// isn't asked again: core's listing says whether this space came.
     case unanswered(HerdrCoreSessionID)
     /// No space is left, for this reason, in words for the person: nothing was made, or its terminal ended as it
     /// started.
