@@ -797,15 +797,23 @@ final class HerdrCoreScreenModel {
         }
     }
 
-    /// A terminal New Tab started that core lists finished: one whose program exited with an error within 2 s of
-    /// starting failed to start, and the screen says so with the last line it wrote, as the desktop tells one it
-    /// started (app `window.rs` `notify_launch_failure`, `launch_failure`).
+    /// A terminal New Tab or a split started that core lists finished: one whose program exited with an error within
+    /// 2 s of starting failed to start, and the screen says so with the last line it wrote, as the desktop tells one it
+    /// started (app `window.rs` `notify_launch_failure`, `launch_failure`). Its pane, which may have gone in the layout
+    /// before core said it ended, is taken out again, as the desktop takes out its own (`check_closed`), so the layout
+    /// doesn't keep it until a desktop opens. That is tidying alone: whatever comes of it, the screen says nothing.
     private func noticeFailedStarts() {
         guard let link else { return }
         for address in started {
             guard let terminal = record(address), !terminal.isLive else { continue }
             started.remove(address)
             guard let code = terminal.failedStartCode else { continue }
+            if let layout = link.editableLayout {
+                Task {
+                    let written = await link.write(.removePane(terminal: address), in: layout)
+                    GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "unplaced", fields: ["terminal": address, "layout": "\(written)"])
+                }
+            }
             Task { [weak self] in
                 let output = await link.read(address, lines: 5)
                 guard let self, !self.stopped else { return }

@@ -905,6 +905,61 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(harness.model.view.tabs.map(\.id), ["a", "b"])
     }
 
+    /// A new tab whose terminal core says ended while the tab is on its way into the layout, as on a real link: once the
+    /// layout holds it, the tab is taken out again, as the desktop takes out its own (`check_closed`), and the screen
+    /// says only that the terminal failed to start.
+    func testAFailedStartsTabThatWentInTheLayoutIsTakenOutAgain() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        try await Self.answerSecondRead(harness.transport)
+        XCTAssertTrue(harness.model.newTab())
+        let run = try await Self.call(harness.transport, "terminal.run")
+        let tab = try Self.tab(of: run)
+        await harness.transport.serve(CoreTest.reply(run.id, Self.made("t3", tab: tab)))
+        let placement = try await Self.call(harness.transport, "doc.set")
+        let finished = CoreTest.event(7, type: "finished", terminal: "t3", data: #"{"exit_code":3,"finished_ms":1500,"reason":"exited","signal":null}"#)
+        await harness.transport.serve(CoreTest.frame(3, Self.created("t3", tab: tab)) + CoreTest.frame(3, finished))
+        let read = try await Self.call(harness.transport, "terminal.read")
+        await harness.transport.serve(CoreTest.reply(read.id, #"{"complete":true,"how":"screen","text":"no shell here\n"}"#))
+        await harness.transport.serve(CoreTest.reply(placement.id, #"{"version":2}"#))
+
+        let tidy = try await Self.call(harness.transport, "doc.set", index: 1)
+        XCTAssertEqual(tidy.params["version"] as? Int, 2)
+        let value = try XCTUnwrap(tidy.params["value"] as? [String: Any])
+        let tabs = try XCTUnwrap((value["spaces"] as? [[String: Any]])?.first?["tabs"] as? [[String: Any]])
+        XCTAssertEqual(tabs.map { $0["id"] as? String }, ["a", "b"])
+        await harness.transport.serve(CoreTest.reply(tidy.id, #"{"version":3}"#))
+        let adapter = harness.model.terminalScreenAdapter
+        try await Self.waitUntil("the failed start wasn't told") { adapter.commandFailureEvent != nil }
+        XCTAssertEqual(adapter.commandFailureEvent?.message, "Terminal failed to start (exit code 3): no shell here")
+        try await Task.sleep(for: .milliseconds(150))
+        let writes = try await Self.calls(harness.transport, "doc.set")
+        XCTAssertEqual(writes.count, 2)
+        XCTAssertEqual(harness.model.view.tabs.map(\.id), ["a", "b"])
+    }
+
+    /// A split whose terminal core lists ended before it answers the start: nothing goes in the layout, so nothing is
+    /// taken out of it.
+    func testASplitWhoseStartFailedFirstWritesNothing() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        try await Self.answerSecondRead(harness.transport)
+        let adapter = harness.model.terminalScreenAdapter
+        XCTAssertEqual(adapter.splitFocusedPane(GHOSTTY_SPLIT_DIRECTION_DOWN), .queued)
+        let run = try await Self.call(harness.transport, "terminal.run")
+        let finished = CoreTest.event(7, type: "finished", terminal: "t3", data: #"{"exit_code":3,"finished_ms":1500,"reason":"exited","signal":null}"#)
+        await harness.transport.serve(CoreTest.frame(3, Self.created("t3", tab: "a")) + CoreTest.frame(3, finished))
+        try await Self.waitUntil("t3 wasn't listed ended") { harness.model.record("t3").map { !$0.isLive } == true }
+        await harness.transport.serve(CoreTest.reply(run.id, Self.made("t3", tab: "a")))
+        let read = try await Self.call(harness.transport, "terminal.read")
+        await harness.transport.serve(CoreTest.reply(read.id, #"{"complete":true,"how":"screen","text":"no shell here\n"}"#))
+        try await Self.waitUntil("the failed start wasn't told") { adapter.commandFailureEvent != nil }
+        try await Task.sleep(for: .milliseconds(150))
+        let writes = try await Self.calls(harness.transport, "doc.set")
+        XCTAssertEqual(writes.count, 0)
+        XCTAssertEqual(harness.model.view.tabs.map(\.id), ["a", "b"])
+    }
+
     /// A new terminal whose program ends with an error later than 2 s after it started, as a shell left with `exit`
     /// after a failed command does, started fine: nothing is told.
     func testANewTerminalThatEndsLaterIsNoFailedStart() async throws {
