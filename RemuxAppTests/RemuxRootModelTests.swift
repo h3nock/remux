@@ -3429,6 +3429,57 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertEqual(harness.model.activeSessions.map(\.id), [first.id])
     }
 
+    /// From a tmux session's screen, a new Herdr core session's screen opens at that screen's terminal area, measured as
+    /// it is made (every kind's screen is the same view), so it attaches without waiting for its own view; its terminal
+    /// starts at core's own size, the phone's grid for core being what a Herdr core screen holds.
+    func testAHerdrCoreSessionMadeFromATmuxSessionOpensAtItsArea() async throws {
+        let pair = makePasswordBackedServer()
+        let workspace = SavedWorkspace(serverID: pair.server.id, sessionName: "base")
+        let transports = HerdrCoreTransports()
+        let tmuxTransports = RecordingRootTransportFactory()
+        let harness = makeHarness(
+            servers: [pair.server],
+            workspaces: [workspace],
+            identities: [pair.identity],
+            transportFactory: { target, trustedHostStore, _ in
+                tmuxTransports.makeTransport(target: target, trustedHostStore: trustedHostStore)
+            },
+            herdrCoreBridgeOpener: { _, _, _ in
+                let transport = try await Self.herdrCore(layout: #"{"spaces":[]}"#)
+                await transports.append(transport)
+                return transport
+            }
+        )
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        await harness.model.load()
+        await harness.model.connect(to: workspace.id)
+        let tmux = try XCTUnwrap(harness.model.activeSessions.first)
+        let area = CGSize(width: 390, height: 640)
+        harness.model.terminalRuntime(for: tmux).tmuxModel.terminalScreenAdapter
+            .prepareInitialViewport(size: area, scale: 3, claimActiveViewport: false)
+        XCTAssertEqual(harness.model.terminalRuntime(for: tmux).terminalArea?.size, area)
+
+        await harness.model.refreshSessionsAndWait(for: pair.server.id)
+        XCTAssertTrue(harness.model.beginNewWorkspace(for: pair.server.id))
+        harness.model.updateDraft { $0.backend = .herdrCore }
+        let transport = try await heldHerdrCore(harness, on: pair.server.id, transports: transports)
+        try await answerSecondLayoutRead(transport)
+        async let saved = harness.model.saveAndConnect()
+        let home = try await HerdrCoreLinkTests.request(transport, "machine.exec", index: 1)
+        await transport.serve(HerdrCoreLinkTests.ranHome(home.id, "/home/lab"))
+        let run = try await HerdrCoreLinkTests.request(transport, "terminal.run")
+        XCTAssertNil(run.params["size"], "a tmux screen gave core a grid")
+        guard case .string(let space)? = run.params["labels"]?["herdr.space"], case .string(let tab)? = run.params["labels"]?["herdr.tab"]
+        else { return XCTFail("\(run.params)") }
+        await transport.serve(CoreTest.frame(3, HerdrCoreLinkTests.created("t5", space: space, tab: tab)) + CoreTest.reply(run.id, #"{"address":"t5"}"#))
+        _ = await saved
+        let made = try XCTUnwrap(harness.model.activeSessions.first { $0.id != tmux.id })
+        XCTAssertEqual(harness.model.state, .terminal(made.id))
+        guard case .herdrCore(let screen) = harness.model.terminalRuntime(for: made) else { return XCTFail() }
+        XCTAssertEqual(screen.lastViewport?.size, area)
+        XCTAssertNotNil(screen.newSpaceSize, "its screen wasn't measured as it was made")
+    }
+
     /// The server's core link held as New Session holds it while core is offered, once connected and listed; the
     /// transport it runs on.
     private func heldHerdrCore(

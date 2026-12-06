@@ -115,6 +115,15 @@ enum TerminalRuntime {
         }
     }
 
+    /// The terminal area its screen last reported: every kind's screen is the same view.
+    var terminalArea: (size: CGSize, scale: CGFloat)? {
+        switch self {
+        case .tmux(let model): model.lastViewport
+        case .herdr(let model): model.lastViewport
+        case .herdrCore(let model): model.lastViewport
+        }
+    }
+
     /// True when no connection is open or opening, so the root may replace the model.
     var isDisconnected: Bool {
         switch self {
@@ -651,7 +660,7 @@ final class RemuxRootModel: ObservableObject {
     )
     /// The terminal each Herdr core session showed last, which it shows again when it next opens.
     private var herdrCoreShownTerminals: [HerdrCoreSessionID: String] = [:]
-    /// The terminal area a session New Session made opens with (`herdrCoreStartSize(on:)`), until its screen is made.
+    /// The terminal area a session New Session made opens with (`herdrCoreStartSize()`), until its screen is made.
     private var herdrCoreStartViewports: [HerdrCoreSessionID: (size: CGSize, scale: CGFloat)] = [:]
     // Keep the user's order across library reloads, including reads started before a move.
     private var preferredServerOrder: [SavedServer.ID]?
@@ -866,15 +875,19 @@ final class RemuxRootModel: ObservableObject {
         return HerdrCoreNewSessionStart(folder: name == "~" ? nil : HerdrCoreListing.shownFolder(folder, home: home), name: name)
     }
 
-    /// The size a Herdr core session made on the server starts at (`HerdrCoreLink.newSpace`), and the terminal area its
-    /// screen opens with, measured already, so it attaches without waiting for its view: those of the terminal on
-    /// screen, when a session of that core shows one; else nil, core's own size, and the screen measures first.
-    private func herdrCoreStartSize(
-        on serverID: SavedServer.ID
-    ) -> (size: HerdrCoreScreenModel.NewSpaceSize?, viewport: (size: CGSize, scale: CGFloat)?)? {
-        guard case .terminal(let id) = state, let model = herdrCoreModel(of: id), model.target.server.id == serverID
+    /// What a new Herdr core session starts from, taken from the terminal on screen: the terminal area its screen opens
+    /// with, measured already, so it attaches without waiting for its view, whatever the kind of the session on screen,
+    /// as every kind's screen is the same view; and the size its terminal starts at (`HerdrCoreLink.newSpace`), the
+    /// phone's grid and display, which a Herdr core screen holds. Without one, core's own size, and the screen measures
+    /// first.
+    private func herdrCoreStartSize() -> (size: HerdrCoreScreenModel.NewSpaceSize?, viewport: (size: CGSize, scale: CGFloat)?)? {
+        guard case .terminal(let id) = state, let session = RemuxActiveSessionCollection.session(id, in: activeSessions),
+              let runtime = terminalRuntimes[TerminalRuntimeAttemptKey(session: session)]
         else { return nil }
-        return (model.newSpaceSize, model.lastViewport)
+        if case .herdrCore(let model) = runtime {
+            return (model.newSpaceSize, model.lastViewport)
+        }
+        return (nil, runtime.terminalArea)
     }
 
     func beginEditServer(serverID: SavedServer.ID) async {
@@ -1567,7 +1580,7 @@ final class RemuxRootModel: ObservableObject {
 
     /// New Session's Start for a Herdr core session: a space made on the server's core (`HerdrCoreLink.newSpace`), named
     /// as typed, else by the folder it started in, starting in the setup's `startFolder`, else the home folder, at
-    /// `herdrCoreStartSize(on:)`. The start goes now, and the server's sign-in is read while core answers. Once core
+    /// `herdrCoreStartSize()`. The start goes now, and the server's sign-in is read while core answers. Once core
     /// lists its terminal running, the sheet closes and the session opens, as a new tmux session does, its screen
     /// measured already, so it attaches at once while the layout takes the space; and once the session is saved, its
     /// screen hears the terminal it was made with, which may still fail to start: the screen says so, and the session
@@ -1579,7 +1592,7 @@ final class RemuxRootModel: ObservableObject {
         var asking = setup
         asking.startFailure = nil
         connectionSetup = asking
-        let start = herdrCoreStartSize(on: serverID)
+        let start = herdrCoreStartSize()
         let named = setup.draft.herdrCoreSessionName.trimmingCharacters(in: .whitespacesAndNewlines)
         let making = herdrCoreLinks.link(serverID)?.newSpace(
             named: named, in: setup.startFolder, grid: start?.size?.grid, display: start?.size?.display
