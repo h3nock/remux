@@ -778,7 +778,8 @@ final class HerdrCoreScreenModel {
         }
     }
 
-    /// What core answered a start: a split's terminal is gone to once listed; a refusal is said.
+    /// What core answered a start: a split's terminal is gone to once listed; a refusal is said. One core may start yet
+    /// (`HerdrCoreRunOutcome.isHolderUnanswered`) is taken as no answer: New Tab's tab shows once core lists it.
     private func answered(_ run: HerdrCoreRunOutcome, at place: HerdrCoreLayoutDocument.Edit.Place) {
         guard !stopped else { return }
         switch run {
@@ -789,11 +790,11 @@ final class HerdrCoreScreenModel {
                 if showMade() { reconcile() }
             }
             noticeFailedStarts()
+        case .refused where run.isHolderUnanswered, .unanswered:
+            if making == .pane(nil) { making = nil }
         case .refused(let refusal):
             if making == .pane(nil) { making = nil }
             terminalScreenAdapter.presentFailure("Herdr core didn't start the terminal: \(refusal.message)")
-        case .unanswered:
-            if making == .pane(nil) { making = nil }
         }
     }
 

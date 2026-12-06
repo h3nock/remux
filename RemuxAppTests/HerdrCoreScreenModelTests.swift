@@ -833,10 +833,10 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(again.count, 0, "the start was asked again")
     }
 
-    /// Core refuses the start: the screen says so in core's words and stays. Core may have kept a terminal whose start
-    /// it gave up waiting on (`api/run.rs` `start`): once it lists one in the tab, the screen goes there, without a
-    /// second start.
-    func testARefusedNewTabSaysWhyAndGoesThereOnlyIfCoreListsItAfterAll() async throws {
+    /// Core gives up waiting on its holder to start the terminal, and keeps it pending (`api/run.rs` `run`): the screen
+    /// takes that as no answer, says nothing and stays; once core lists the terminal in the tab, the screen goes there,
+    /// without a second start.
+    func testANewTabWhoseHolderDidNotAnswerGoesThereOnlyIfCoreListsItAfterAll() async throws {
         let harness = try await makeHarness()
         _ = try await shownTerminal(harness, "t1", channel: 4)
         let adapter = harness.model.terminalScreenAdapter
@@ -846,8 +846,8 @@ final class HerdrCoreScreenModelTests: XCTestCase {
 
         let refusal = #"{"code":-32000,"data":{"hint":"check the program name and cwd","kind":"spawn_failed"},"message":"the holder did not answer"}"#
         await harness.transport.serve(CoreTest.frame(0, #"{"error":\#(refusal),"id":\#(run.id),"jsonrpc":"2.0"}"#))
-        try await Self.waitUntil("the refusal wasn't shown") { adapter.commandFailureEvent != nil }
-        XCTAssertEqual(adapter.commandFailureEvent?.message, "Herdr core didn't start the terminal: the holder did not answer")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNil(adapter.commandFailureEvent, "the start was said to have failed")
         XCTAssertEqual(harness.model.view.shown, "t1")
         XCTAssertNil(harness.model.failure)
 
