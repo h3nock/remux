@@ -1370,6 +1370,32 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(harness.model.view.shown, "t1")
     }
 
+    /// While this phone places the session's space under a name, Rename Session starts with that name, though the
+    /// layout holds another meanwhile (a Herdr window that adopted the terminal first stores it unnamed); once core
+    /// has answered, with the name the layout holds.
+    func testRenameSessionStartsWithTheNameBeingPlaced() async throws {
+        // A window adopted t3 in tab a, as it adopts a terminal labelled there.
+        let adopted = Self.layout.replacingOccurrences(
+            of: #"{"id":"p1","type":"block","content":{"terminal":"t1"}}"#,
+            with: #"{"id":"p1","type":"block","content":{"terminal":"t1"}},{"id":"w3","type":"block","content":{"terminal":"t3"}}"#
+        )
+        let harness = try await makeHarness(extra: [Self.made("t3", tab: "a")], layout: adopted)
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        let read = try await Self.call(harness.transport, "doc.get", index: 1)
+        await harness.transport.serve(CoreTest.reply(read.id, #"{"value":\#(adopted),"version":1}"#))
+        try await Self.waitUntil("the layout wasn't read") { harness.model.spaceRenameField != nil }
+        XCTAssertEqual(harness.model.spaceRenameField?.name, "work")
+        let link = try XCTUnwrap(harness.links.link(harness.server))
+        let placing = link.place("t3", in: .space(id: "s", name: "notes", folder: "/work", tab: "a"))
+        let write = try await Self.call(harness.transport, "doc.set")
+        XCTAssertEqual(harness.model.spaceRenameField?.name, "notes")
+
+        await harness.transport.serve(CoreTest.reply(write.id, #"{"version":2}"#))
+        _ = await placing.value
+        XCTAssertEqual(harness.model.spaceRenameField?.name, "notes")
+        XCTAssertTrue(link.placing.isEmpty)
+    }
+
     /// The tab a start labels its terminal with.
     private static func tab(of run: Call) throws -> String {
         try XCTUnwrap((run.params["labels"] as? [String: String])?["herdr.tab"])

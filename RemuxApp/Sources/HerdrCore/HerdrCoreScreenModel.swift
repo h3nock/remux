@@ -608,34 +608,36 @@ final class HerdrCoreScreenModel {
     // MARK: - Renaming
 
     /// What renaming one of the space's tabs starts with, while the layout can be written and holds the tab, or this
-    /// phone is placing it: its name, and its number as the automatic name an empty one gives it (app `model.rs`
-    /// `tab_name`).
+    /// phone is placing it: its name, the one it is being given while it is placed, as the layout may hold it unnamed
+    /// meanwhile (a Herdr window that adopted its terminal first); and its number as the automatic name an empty one
+    /// gives it (app `model.rs` `tab_name`).
     func renameField(ofTab id: String?) -> TerminalRenameField? {
         guard let id, case .space(let spaceID) = session.place else { return nil }
-        if let space = editableSpace, let index = space.tabs.firstIndex(where: { $0.id == id }) {
-            return TerminalRenameField(name: space.tabs[index].name, placeholder: String(index + 1), allowsEmpty: true)
-        }
-        guard let index = view.tabs.firstIndex(where: { $0.id == id }), let name = link?.placing.lazy.compactMap({ place -> String? in
+        let placing = link?.placing.lazy.compactMap { place -> String? in
             switch place {
             case .space(spaceID, _, _, id): ""
             case .tab(id, let name, spaceID, _): HerdrCoreLayoutDocument.trimmed(name)
             default: nil
             }
-        }).first else { return nil }
-        return TerminalRenameField(name: name, placeholder: String(index + 1), allowsEmpty: true)
+        }.first
+        if let placing, let index = view.tabs.firstIndex(where: { $0.id == id }) {
+            return TerminalRenameField(name: placing, placeholder: String(index + 1), allowsEmpty: true)
+        }
+        guard let space = editableSpace, let index = space.tabs.firstIndex(where: { $0.id == id }) else { return nil }
+        return TerminalRenameField(name: space.tabs[index].name, placeholder: String(index + 1), allowsEmpty: true)
     }
 
     /// What renaming the space starts with, while the layout can be written and holds the space, or this phone is
-    /// placing it: its name, and the automatic name an empty one gives it, its first terminal's folder (app `model.rs`
-    /// `space_name`).
+    /// placing it: its name, the one it is being given while it is placed, as for a tab; and the automatic name an
+    /// empty one gives it, its first terminal's folder (app `model.rs` `space_name`).
     var spaceRenameField: TerminalRenameField? {
         guard case .space(let id) = session.place, link?.listed?.core == session.core, let listed = link?.listed else {
             return nil
         }
-        let name = editableSpace?.name ?? link?.placing.lazy.compactMap { place -> String? in
+        let placing = link?.placing.lazy.compactMap { place -> String? in
             if case .space(id, let name, _, _) = place { HerdrCoreLayoutDocument.trimmed(name) } else { nil }
         }.first
-        guard let name else { return nil }
+        guard let name = placing ?? editableSpace?.name else { return nil }
         let automatic = HerdrCoreListing(core: listed.core, live: listed.live, home: link?.home).spaces.first { $0.id == id }?.automaticName
         return TerminalRenameField(name: name, placeholder: automatic ?? "", allowsEmpty: true)
     }
