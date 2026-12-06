@@ -1260,6 +1260,66 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(again.count, 0, "asked again")
     }
 
+    /// A split and a rename tapped while this phone's placement of New Tab's terminal hasn't been answered, as on a slow
+    /// link with a Herdr window open on the same core: the window adopts the terminal under a pane of its own first, so
+    /// core refuses the placement as a conflict, the layout read then holds the window's pane, and the placement is
+    /// written in it. Both wait for that: the rename is made in that layout and stored, and the split goes beside the
+    /// pane core holds, one terminal for it.
+    func testASplitAndARenameInAPlacementsWindowWaitForIt() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        try await Self.answerSecondRead(harness.transport)
+        XCTAssertTrue(harness.model.newTab())
+        let run = try await Self.call(harness.transport, "terminal.run")
+        let tab = try Self.tab(of: run)
+        await harness.transport.serve(CoreTest.frame(3, Self.created("t3", tab: tab)) + CoreTest.reply(run.id, Self.made("t3", tab: tab)))
+        let placement = try await Self.call(harness.transport, "doc.set")
+        try await Self.waitUntil("New Tab's terminal wasn't shown") { harness.model.view.shown == "t3" }
+
+        XCTAssertEqual(harness.model.renameField(ofTab: tab)?.name, "")
+        XCTAssertTrue(harness.model.renameTab(tab, to: "docs"))
+        XCTAssertTrue(harness.model.split(.row))
+        try await Task.sleep(for: .milliseconds(100))
+        let early = try await Self.calls(harness.transport, "terminal.run")
+        XCTAssertEqual(early.count, 1, "the split started before the placement was answered")
+        let writes = try await Self.calls(harness.transport, "doc.set")
+        XCTAssertEqual(writes.count, 1, "the rename went before the placement was answered")
+
+        let conflict = #"{"code":-32000,"data":{"hint":"","kind":"conflict"},"message":"elsewhere"}"#
+        await harness.transport.serve(CoreTest.frame(0, #"{"error":\#(conflict),"id":\#(placement.id),"jsonrpc":"2.0"}"#))
+        let read = try await Self.call(harness.transport, "doc.get", index: 2)
+        let adopted = String(Self.layout.dropLast(4))
+            + #",{"id":"\#(tab)","name":"","root":{"id":"\#(tab)","type":"row","children":[{"id":"w3","type":"block","content":{"terminal":"t3"}}]}}]}]}"#
+        await harness.transport.serve(CoreTest.reply(read.id, #"{"value":\#(adopted),"version":2}"#))
+        let again = try await Self.call(harness.transport, "doc.set", index: 1)
+        XCTAssertEqual(again.params["version"] as? Int, 2)
+        await harness.transport.serve(CoreTest.reply(again.id, #"{"version":3}"#))
+
+        let rename = try await Self.call(harness.transport, "doc.set", index: 2)
+        XCTAssertEqual(rename.params["version"] as? Int, 3)
+        let renamed = try XCTUnwrap(((rename.params["value"] as? [String: Any])?["spaces"] as? [[String: Any]])?.first?["tabs"] as? [[String: Any]])
+        XCTAssertEqual(renamed.first { $0["id"] as? String == tab }?["name"] as? String, "docs")
+        await harness.transport.serve(CoreTest.reply(rename.id, #"{"version":4}"#))
+
+        let split = try await Self.call(harness.transport, "terminal.run", index: 1)
+        XCTAssertEqual(try Self.tab(of: split), tab)
+        await harness.transport.serve(CoreTest.frame(3, CoreTest.event(7, type: "created", terminal: "t4", data: Self.made("t4", tab: tab))) + CoreTest.reply(split.id, Self.made("t4", tab: tab)))
+        let beside = try await Self.call(harness.transport, "doc.set", index: 3)
+        XCTAssertEqual(beside.params["version"] as? Int, 4)
+        let tabs = try XCTUnwrap(((beside.params["value"] as? [String: Any])?["spaces"] as? [[String: Any]])?.first?["tabs"] as? [[String: Any]])
+        let root = try XCTUnwrap(tabs.first { $0["id"] as? String == tab }?["root"] as? [String: Any])
+        func blocks(_ node: [String: Any]) -> [(pane: String?, terminal: String?)] {
+            guard node["type"] as? String != "block" else {
+                return [(node["id"] as? String, (node["content"] as? [String: String])?["terminal"])]
+            }
+            return (node["children"] as? [[String: Any]] ?? []).flatMap(blocks)
+        }
+        XCTAssertEqual(blocks(root).map(\.terminal), ["t3", "t4"])
+        XCTAssertEqual(blocks(root).first?.pane, "w3")
+        let runs = try await Self.calls(harness.transport, "terminal.run")
+        XCTAssertEqual(runs.count, 2)
+    }
+
     /// The tab a start labels its terminal with.
     private static func tab(of run: Call) throws -> String {
         try XCTUnwrap((run.params["labels"] as? [String: String])?["herdr.tab"])

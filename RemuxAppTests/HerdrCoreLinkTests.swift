@@ -258,7 +258,7 @@ final class HerdrCoreLinkTests: XCTestCase {
     func testAStartedTerminalIsPlacedInTheLayoutListed() async throws {
         let place = HerdrCoreLayoutDocument.Edit.Place.tab(id: "n", name: "docs", space: "s", after: nil)
         let (link, transport) = try await Self.listedLink()
-        async let placed = link.place("t9", in: place)
+        async let placed = link.place("t9", in: place).value
         let write = try await Self.request(transport, "doc.set")
         let pane = try XCTUnwrap(write.params["value"]?["spaces"]?[0]?["tabs"]?[0]?["root"]?["children"]?[0]?.nodeID)
         XCTAssertNotNil(pane.wholeMatch(of: /p[0-9a-f]{32}/), pane)
@@ -276,7 +276,7 @@ final class HerdrCoreLinkTests: XCTestCase {
         _ = try await unreadable.written(0)
         await unreadable.serve(try CoreTest.hello() + Self.subscribed(terminals: ["t1"]) + CoreTest.reply(2, #"{"value":{"spaces":5},"version":3}"#))
         try await Self.wait(other, "the listing") { $0.listed?.live.documentFailure != nil }
-        let none = await other.place("t1", in: place)
+        let none = await other.place("t1", in: place).value
         XCTAssertNil(none)
         let writes = try await Self.requests(unreadable, "doc.set")
         XCTAssertEqual(writes.count, 0)

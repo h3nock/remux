@@ -607,35 +607,51 @@ final class HerdrCoreScreenModel {
 
     // MARK: - Renaming
 
-    /// What renaming one of the space's tabs starts with, while the layout can be written and holds the tab: its name,
-    /// and its number as the automatic name an empty one gives it (app `model.rs` `tab_name`).
+    /// What renaming one of the space's tabs starts with, while the layout can be written and holds the tab, or this
+    /// phone is placing it: its name, and its number as the automatic name an empty one gives it (app `model.rs`
+    /// `tab_name`).
     func renameField(ofTab id: String?) -> TerminalRenameField? {
-        guard let id, let space = editableSpace, let index = space.tabs.firstIndex(where: { $0.id == id }) else { return nil }
-        return TerminalRenameField(name: space.tabs[index].name, placeholder: String(index + 1), allowsEmpty: true)
+        guard let id, case .space(let spaceID) = session.place else { return nil }
+        if let space = editableSpace, let index = space.tabs.firstIndex(where: { $0.id == id }) {
+            return TerminalRenameField(name: space.tabs[index].name, placeholder: String(index + 1), allowsEmpty: true)
+        }
+        guard let index = view.tabs.firstIndex(where: { $0.id == id }), let name = link?.placing.lazy.compactMap({ place -> String? in
+            switch place {
+            case .space(spaceID, _, _, id): ""
+            case .tab(id, let name, spaceID, _): HerdrCoreLayoutDocument.trimmed(name)
+            default: nil
+            }
+        }).first else { return nil }
+        return TerminalRenameField(name: name, placeholder: String(index + 1), allowsEmpty: true)
     }
 
-    /// What renaming the space starts with, while the layout can be written and holds the space: its name, and the
-    /// automatic name an empty one gives it, its first terminal's folder (app `model.rs` `space_name`).
+    /// What renaming the space starts with, while the layout can be written and holds the space, or this phone is
+    /// placing it: its name, and the automatic name an empty one gives it, its first terminal's folder (app `model.rs`
+    /// `space_name`).
     var spaceRenameField: TerminalRenameField? {
-        guard let space = editableSpace, let listed = link?.listed else { return nil }
-        let automatic = HerdrCoreListing(core: listed.core, live: listed.live, home: link?.home).spaces.first { $0.id == space.id }?.automaticName
-        return TerminalRenameField(name: space.name, placeholder: automatic ?? "", allowsEmpty: true)
+        guard case .space(let id) = session.place, link?.listed?.core == session.core, let listed = link?.listed else {
+            return nil
+        }
+        let name = editableSpace?.name ?? link?.placing.lazy.compactMap { place -> String? in
+            if case .space(id, let name, _, _) = place { HerdrCoreLayoutDocument.trimmed(name) } else { nil }
+        }.first
+        guard let name else { return nil }
+        let automatic = HerdrCoreListing(core: listed.core, live: listed.live, home: link?.home).spaces.first { $0.id == id }?.automaticName
+        return TerminalRenameField(name: name, placeholder: automatic ?? "", allowsEmpty: true)
     }
 
     /// Renames one of the space's tabs, as the desktop's `tab.rename` does; false when it isn't offered.
     @discardableResult
     func renameTab(_ id: String, to name: String) -> Bool {
         guard renameField(ofTab: id) != nil else { return false }
-        write(.renameTab(id: id, name: name))
-        return true
+        return afterPlacing { $0.write(.renameTab(id: id, name: name)) }
     }
 
     /// Renames the space, as the desktop's `space.rename` does; false when it isn't offered.
     @discardableResult
     func renameSpace(to name: String) -> Bool {
-        guard let space = editableSpace else { return false }
-        write(.renameSpace(id: space.id, name: name))
-        return true
+        guard spaceRenameField != nil, case .space(let id) = session.place else { return false }
+        return afterPlacing { $0.write(.renameSpace(id: id, name: name)) }
     }
 
     /// The session's space in the layout as it can be written; nil for a terminal's session, and while the layout
@@ -645,15 +661,32 @@ final class HerdrCoreScreenModel {
         return link?.editableLayout?.spaces.first { $0.id == id }
     }
 
-    /// The link writes the edit, made in the layout shown; the screen says what kept it from the layout.
-    private func write(_ edit: HerdrCoreLayoutDocument.Edit) {
-        guard let link, let layout = link.editableLayout else { return }
+    /// Carries out an edit of the layout once this phone's placements have core's answer (`HerdrCoreLink.placed()`),
+    /// at once while none is pending, with what that says: a split then finds its pane under the id core holds it by,
+    /// which another screen may have given it, and an edit is made in a layout no placement's conflict reads past.
+    /// True while it waits; not carried out if the screen has stopped by then.
+    private func afterPlacing(_ act: @escaping (HerdrCoreScreenModel) -> Bool) -> Bool {
+        guard let link, !link.placing.isEmpty else { return act(self) }
+        Task { [weak self] in
+            await link.placed()
+            guard let self, !self.stopped else { return }
+            _ = act(self)
+        }
+        return true
+    }
+
+    /// The link writes the edit, made in the layout shown; the screen says what kept it from the layout. Whether it
+    /// went to the link.
+    @discardableResult
+    private func write(_ edit: HerdrCoreLayoutDocument.Edit) -> Bool {
+        guard let link, let layout = link.editableLayout else { return false }
         Task { [weak self] in
             let outcome = await link.write(edit, in: layout)
             GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "layoutWrite", fields: ["outcome": "\(outcome)"])
             guard let self, !self.stopped, let message = Self.message(outcome) else { return }
             self.terminalScreenAdapter.presentFailure(message)
         }
+        return true
     }
 
     /// What the screen says of an edit that didn't reach the layout: a layout changed elsewhere in the desktop's words
@@ -704,16 +737,23 @@ final class HerdrCoreScreenModel {
     /// terminal once core answers with it and lists it, unless a person went to another terminal first. False, and
     /// nothing is asked, then or later, while the session can't ask core, as for New Tab; or while the terminal on
     /// screen has no pane of the layout to split, which the screen says too: as the desktop splits only a pane of its
-    /// tree, not a terminal floating over one, nor one its labels alone place.
+    /// tree, not a terminal floating over one, nor one its labels alone place. While this phone is placing a terminal,
+    /// the split waits for core's answer (`afterPlacing`), then splits the terminal that was on screen at the tap.
     @discardableResult
     func split(_ axis: HerdrCoreLayoutDocument.Edit.Axis) -> Bool {
-        guard !stopped, case .space(let space) = session.place, let measurement else { return false }
+        guard !stopped, case .space = session.place, measurement != nil else { return false }
         guard let link, link.listed?.core == session.core else {
             GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "split", fields: ["asked": "false"])
             terminalScreenAdapter.presentFailure("No pane was made: not connected to Herdr core.")
             return false
         }
-        guard let shown = view.shown, let target = link.editableLayout.flatMap({ Self.pane(of: shown, in: space, $0) }) else {
+        let shown = view.shown
+        return afterPlacing { $0.split(axis, beside: shown) }
+    }
+
+    private func split(_ axis: HerdrCoreLayoutDocument.Edit.Axis, beside shown: String?) -> Bool {
+        guard case .space(let space) = session.place, let measurement, let link else { return false }
+        guard let shown, let target = link.editableLayout.flatMap({ Self.pane(of: shown, in: space, $0) }) else {
             GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "split", fields: ["asked": "false", "pane": "none"])
             terminalScreenAdapter.presentFailure(link.editableLayout == nil
                 ? "No pane was made: this computer's Herdr layout isn't available."
@@ -775,7 +815,7 @@ final class HerdrCoreScreenModel {
             let run = await starting.value
             GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "run", fields: ["outcome": "\(run)"])
             self?.answered(run, at: place)
-            guard case .started(let address) = run, let written = await link.place(address, in: place) else { return }
+            guard case .started(let address) = run, let written = await link.place(address, in: place).value else { return }
             GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "placed", fields: ["terminal": address, "layout": "\(written)"])
             guard let self, !self.stopped, let message = Self.message(written) else { return }
             self.terminalScreenAdapter.presentFailure(message)
@@ -827,11 +867,13 @@ final class HerdrCoreScreenModel {
             let made = madeWith.flatMap { $0.address == address ? $0 : nil }
             if made != nil { madeWith = nil }
             guard terminal.failedStartCode != nil else { continue }
-            if let layout = link.editableLayout {
-                Task {
-                    let written = await link.write(.removeEndedPane(terminal: address), in: layout)
-                    GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "unplaced", fields: ["terminal": address, "layout": "\(written)"])
-                }
+            // Made once this phone's placements have core's answer, as any edit of the screen's is (`afterPlacing`),
+            // whatever comes of the screen meanwhile.
+            Task {
+                await link.placed()
+                guard let layout = link.editableLayout else { return }
+                let written = await link.write(.removeEndedPane(terminal: address), in: layout)
+                GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "unplaced", fields: ["terminal": address, "layout": "\(written)"])
             }
             Task { [weak self] in
                 let message = await link.failedStart(of: terminal)

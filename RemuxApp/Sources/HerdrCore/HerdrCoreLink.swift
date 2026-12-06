@@ -199,20 +199,50 @@ final class HerdrCoreLink {
     /// it on every screen until then, and for good where it isn't written: nil while there's no layout to write it in.
     /// One whose program ended while it was written is taken out again once core holds it, in the layout then held, as
     /// the desktop takes out a pane whose terminal ended (app `window.rs` `check_closed`); one that ends later is the
-    /// screen's to take out (`HerdrCoreScreenModel.noticeFailedStarts`).
-    func place(_ address: String, in place: HerdrCoreLayoutDocument.Edit.Place) async -> HerdrCoreLayoutWrite? {
-        guard let layout = editableLayout else { return nil }
-        let written = await write(.place(terminal: address, pane: HerdrCoreLayoutDocument.freshID("p"), in: place), in: layout)
-        if written == .written, listed?.live.terminals[address]?.isLive == false, let layout = editableLayout {
-            let removed = await write(.removeEndedPane(terminal: address), in: layout)
-            GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "unplaced", fields: ["terminal": address, "layout": "\(removed)"])
+    /// screen's to take out (`HerdrCoreScreenModel.noticeFailedStarts`). The task answers what came of it; until core
+    /// has answered, it is pending (`placing`, `placed()`).
+    func place(_ address: String, in place: HerdrCoreLayoutDocument.Edit.Place) -> Task<HerdrCoreLayoutWrite?, Never> {
+        guard let layout = editableLayout else { return Task { nil } }
+        let edit = HerdrCoreLayoutDocument.Edit.place(terminal: address, pane: HerdrCoreLayoutDocument.freshID("p"), in: place)
+        let writing = Task { () -> HerdrCoreLayoutWrite? in
+            let written = await write(edit, in: layout)
+            placements[address] = nil
+            if written == .written, listed?.live.terminals[address]?.isLive == false, let layout = editableLayout {
+                let removed = await write(.removeEndedPane(terminal: address), in: layout)
+                GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "unplaced", fields: ["terminal": address, "layout": "\(removed)"])
+            }
+            return written
         }
-        return written
+        placements[address] = (place, writing)
+        return writing
+    }
+
+    /// This phone's placements whose write core hasn't answered yet (`place`), by the terminal each places: where it
+    /// goes, and the write.
+    private var placements: [String: (place: HerdrCoreLayoutDocument.Edit.Place, writing: Task<HerdrCoreLayoutWrite?, Never>)] = [:]
+
+    /// Where this phone's pending placements go. The labels of a terminal being placed list its space and tab
+    /// meanwhile; the layout gets them, with the names given, once core takes the write.
+    var placing: [HerdrCoreLayoutDocument.Edit.Place] {
+        placements.values.map(\.place)
+    }
+
+    /// Returns once each placement asked so far, and each asked meanwhile, has core's answer. An edit of the layout
+    /// made before then can find it without what is being placed, or be made in a layout that a placement's conflict
+    /// then reads past, which the layout drops (`HerdrCoreLive`): a split or a rename waits for this.
+    func placed() async {
+        while let pending = placements.values.first?.writing {
+            _ = await pending.value
+        }
     }
 
     /// The names of the spaces this phone made whose layout write core hasn't answered yet, by space: listed by their
     /// labels meanwhile, each is called by its folder, and its session keeps the name it was given until then.
-    private(set) var namesBeingWritten: [String: String] = [:]
+    var namesBeingWritten: [String: String] {
+        placing.reduce(into: [:]) { names, place in
+            if case .space(let id, let name, _, _) = place, !name.isEmpty { names[id] = name }
+        }
+    }
 
     /// A space made as the desktop's `space.new` makes one (app `window.rs` `new_space`): its terminal starts in
     /// `folder`, followed from a terminal, else in the computer's home folder, labelled with a new space and tab, at
@@ -262,10 +292,9 @@ final class HerdrCoreLink {
                 if let listedTerminal, !listedTerminal.isLive {
                     return .failed(await failedStart(of: listedTerminal) ?? "No session was made: its terminal ended as it started.")
                 }
-                if !name.isEmpty { namesBeingWritten[space] = name }
+                let placing = place(address, in: .space(id: space, name: name, folder: folder, tab: tab))
                 Task {
-                    let placed = await place(address, in: .space(id: space, name: name, folder: folder, tab: tab))
-                    namesBeingWritten[space] = nil
+                    let placed = await placing.value
                     GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "placed", fields: ["terminal": address, "layout": "\(String(describing: placed))"])
                 }
                 return .made(session, terminal: address, folder: folder)
