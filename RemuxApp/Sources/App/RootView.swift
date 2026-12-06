@@ -3029,8 +3029,8 @@ struct ConnectionSetupView: View {
             Haptic.error()
             return
         }
-        onConnect()
         Haptic.tap()
+        onConnect()
         dismissKeyboard()
     }
 
