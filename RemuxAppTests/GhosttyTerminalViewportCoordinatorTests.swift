@@ -345,6 +345,23 @@ final class GhosttyTerminalViewportCoordinatorTests: XCTestCase {
         XCTAssertEqual(coordinator.effectiveSize(liveSize: full), full)
     }
 
+    /// A screen that appears under a sheet, as a session opened from the Sessions sheet does, is held from its first
+    /// layout, so no size reaches its terminal then; the release says it had none, so the screen gives it the size it
+    /// shows at, though that is the size held.
+    func testACoverOverAFirstLayoutEndsByGivingTheTerminalItsSize() {
+        let none = CGSize(width: 1, height: 1)
+        let full = CGSize(width: 430, height: 820)
+        for appearing in [CGSize(width: 0, height: 0), full] {
+            var coordinator = GhosttyTerminalViewportCoordinator()
+            coordinator.setCoveredPresentation(true, liveSize: appearing)
+            XCTAssertFalse(coordinator.observeLiveSize(full).didApplyStableSize)
+
+            XCTAssertEqual(coordinator.setCoveredPresentation(false, liveSize: full), .release(previousEffectiveSize: none))
+            XCTAssertFalse(coordinator.isFrozen)
+            XCTAssertEqual(coordinator.effectiveSize(liveSize: full), full)
+        }
+    }
+
     func testCoveredPresentationReleasesAtFinalRotatedViewport() {
         var coordinator = GhosttyTerminalViewportCoordinator()
         let portrait = CGSize(width: 402, height: 452)
