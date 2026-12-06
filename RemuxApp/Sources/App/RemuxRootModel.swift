@@ -1975,6 +1975,20 @@ final class RemuxRootModel: ObservableObject {
         herdrCoreModelOnScreen(workspaceID)?.close(question)
     }
 
+    /// Makes a space on the server's Herdr core (`HerdrCoreLink.newSpace`), named `name`, empty for one called by its
+    /// folder: where the terminal on screen is, at its grid, when a session of that core shows one, as the desktop's
+    /// `space.new` starts in the focused pane's folder on the same machine (app `window.rs` `new_space`); else in the
+    /// home folder. The space opens as any space the server lists does; where a person asks for one is still to be
+    /// chosen (N12b).
+    func makeHerdrCoreSpace(on serverID: SavedServer.ID, named name: String) async -> HerdrCoreNewSpace {
+        guard let link = herdrCoreLinks.link(serverID) else { return .failed(HerdrCoreNewSpace.disconnected) }
+        var here: HerdrCoreScreenModel.Start?
+        if case .terminal(let id) = state, let model = herdrCoreModel(of: id), model.target.server.id == serverID {
+            here = model.newSpaceStart
+        }
+        return await link.newSpace(named: name, in: here?.folder, grid: here?.grid, display: here?.display)
+    }
+
     /// The current Herdr core session's notice publisher, observed by the sheet that issues its commands.
     func herdrCoreScreen(of workspaceID: SavedWorkspace.ID) -> HerdrCoreTerminalScreenAdapter? {
         herdrCoreModelOnScreen(workspaceID)?.terminalScreenAdapter
@@ -2891,7 +2905,7 @@ final class RemuxRootModel: ObservableObject {
             serverID,
             serverName: server.displayName,
             runtimeState: runtimeState,
-            listed: link.listed.map { (HerdrCoreListing(core: $0.core, live: $0.live), $0.live, link.agents) }
+            listed: link.listed.map { (HerdrCoreListing(core: $0.core, live: $0.live, home: link.home), $0.live, link.agents) }
         )
         if !whileAway.isEmpty { herdrCoreAlerted(serverID, whileAway) }
     }
@@ -2978,7 +2992,7 @@ final class RemuxRootModel: ObservableObject {
             GhosttyRuntimeTrace.flowBegin(flow, event: "connecting")
         case .connected:
             guard let listed = link.listed else { return }
-            let listing = HerdrCoreListing(core: listed.core, live: listed.live)
+            let listing = HerdrCoreListing(core: listed.core, live: listed.live, home: link.home)
             discovery.herdrCore = shown.finishingRefresh(with: SessionListing(
                 executablePath: HerdrCoreLink.defaultProgram,
                 sessions: listing.sessions

@@ -97,10 +97,11 @@ struct HerdrCoreClosePlan: Equatable, Sendable {
         ends.isSubset(of: asked.ends) && tabs.isSubset(of: asked.tabs) && scope.reach <= asked.scope.reach
     }
 
-    /// What closing `target` does now, in `state`: its terminals and layout as one connection holds them.
-    init(_ target: HerdrCoreCloseTarget, in state: HerdrCoreLive.State) throws(HerdrCoreCloseRefusal) {
+    /// What closing `target` does now, in `state`: its terminals and layout as one connection holds them. `home`, core's
+    /// home folder when known, names a space there as the listing names it (`HerdrCoreListing`).
+    init(_ target: HerdrCoreCloseTarget, in state: HerdrCoreLive.State, home: String? = nil) throws(HerdrCoreCloseRefusal) {
         guard state.documentFailure == nil, let document = state.document else { throw .layoutUnavailable }
-        let model = Model(state: state, document: document)
+        let model = Model(state: state, document: document, home: home)
         let part: Model.Part
         switch target {
         case .space(let id):
@@ -167,10 +168,10 @@ struct HerdrCoreClosePlan: Equatable, Sendable {
         /// The terminals the stored trees show, which have a pane in the desktop's model.
         let inPanes: Set<String>
 
-        init(state: HerdrCoreLive.State, document: HerdrCoreLayoutDocument) {
+        init(state: HerdrCoreLive.State, document: HerdrCoreLayoutDocument, home: String?) {
             self.state = state
             self.document = document
-            listing = HerdrCoreListing(core: "", live: state)
+            listing = HerdrCoreListing(core: "", live: state, home: home)
             let isLive = { (address: String) in state.terminals[address]?.isLive == true && !state.closing.contains(address) }
             // A block whose program exited or was killed, or one core doesn't know, is taken out by the desktop
             // (`check_closed`); one a kept terminal waits in stays.

@@ -124,7 +124,7 @@ final class HerdrCoreListingTests: XCTestCase {
                 terminals: try Self.terminals(terminals),
                 document: nil,
                 documentFailure: failure
-            ))
+            ), home: nil)
             XCTAssertEqual(listing.spaces, [Listing.Space(id: "s1", name: "site", automaticName: "site", tabs: [Listing.Tab(id: "a", terminals: ["t1", "t2"])])])
             XCTAssertEqual(listing.terminals.map(\.address), ["t3"])
         }
@@ -161,14 +161,19 @@ final class HerdrCoreListingTests: XCTestCase {
         XCTAssertEqual(listing.spaces.map(\.name), ["remux", "docs", "~", "w"])
     }
 
-    /// The desktop's own cases (app `model.rs`, its `folder_name` test), whose home folder Remux doesn't know.
+    /// The desktop's own cases (app `model.rs`, its `folder_name` test); a home folder core hasn't said yet is no
+    /// folder's.
     func testAFolderIsNamedByItsLastPart() {
-        XCTAssertEqual(Listing.folderName("/Users/can/Projects/herdr"), "herdr")
-        XCTAssertEqual(Listing.folderName("/"), "/")
-        XCTAssertEqual(Listing.folderName(""), "~")
-        XCTAssertEqual(Listing.folderName(#"C:\Users\can\src\api"#), "api")
-        XCTAssertEqual(Listing.folderName(#"\\?\C:\Users\can\src\api\"#), "api")
-        XCTAssertEqual(Listing.folderName("C:/Users/can/src/web"), "web")
+        XCTAssertEqual(Listing.folderName("/home/can", home: "/home/can"), "~")
+        XCTAssertEqual(Listing.folderName("/home/can/", home: "/home/can"), "~")
+        XCTAssertEqual(Listing.folderName("/Users/can/Projects/herdr", home: "/Users/can"), "herdr")
+        XCTAssertEqual(Listing.folderName("/", home: "/home/can"), "/")
+        XCTAssertEqual(Listing.folderName("", home: "/home/can"), "~")
+        XCTAssertEqual(Listing.folderName(#"C:\Users\can\src\api"#, home: #"C:\Users\can"#), "api")
+        XCTAssertEqual(Listing.folderName(#"\\?\C:\Users\can\src\api\"#, home: #"C:\Users\can"#), "api")
+        XCTAssertEqual(Listing.folderName("C:/Users/can/src/web", home: #"C:\Users\can"#), "web")
+        XCTAssertEqual(Listing.folderName("/home/can", home: nil), "can")
+        XCTAssertEqual(Listing.folderName("", home: nil), "~")
     }
 
     /// The desktop's own cases (app `terminal.rs`, `a_titles_spinner_is_not_part_of_it` and
@@ -224,9 +229,9 @@ final class HerdrCoreListingTests: XCTestCase {
 
     // MARK: - Helpers
 
-    private static func listing(_ records: [String], layout: String) throws -> Listing {
+    private static func listing(_ records: [String], layout: String, home: String? = nil) throws -> Listing {
         let document = try HerdrCoreLayoutDocumentTests.read(#"{"value":\#(layout),"version":1}"#)
-        return Listing(core: "c0re", live: HerdrCoreLive.State(terminals: try terminals(records), document: document))
+        return Listing(core: "c0re", live: HerdrCoreLive.State(terminals: try terminals(records), document: document), home: home)
     }
 
     private static func terminals(_ records: [String]) throws -> HerdrCoreTerminals {

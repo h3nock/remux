@@ -383,6 +383,118 @@ final class HerdrCoreLiveTests: XCTestCase {
         XCTAssertEqual(written, .written)
     }
 
+    /// Terminal t3, started for a new tab n of space s, placed in that tab after t, and that tab in `tabbed` and in
+    /// `elsewhere`.
+    private static let started = HerdrCoreCloseTests.record("t3", labels: [HerdrCoreLabel.space: "s", HerdrCoreLabel.tab: "n"])
+    private static let placement = HerdrCoreLayoutDocument.Edit.place(terminal: "t3", pane: "p", in: .tab(id: "n", name: "", space: "s", after: "t"))
+    private static let placedTab = #"{"id":"n","name":"","root":{"id":"n","type":"row","children":[{"id":"p","type":"block","content":{"terminal":"t3"}}]}}"#
+    private static let placed = tabbed.replacingOccurrences(of: #""type":"row"}}]"#, with: #""type":"row"}},\#(placedTab)]"#)
+    private static let placedElsewhere = elsewhere.replacingOccurrences(of: #""type":"row"}}]"#, with: #""type":"row"}},\#(placedTab)]"#)
+
+    /// A terminal's placement overtaken by another screen's layout is made in that layout and written at its version:
+    /// dropped, the terminal would stay where its labels place it.
+    func testAPlacementOvertakenByAnotherScreensLayoutIsWrittenInIt() async throws {
+        let (transport, watcher, live) = try await following(version: 7, Self.tabbed, extra: [Self.started])
+        await transport.serve(CoreTest.frame(3, Self.docEvent(8)))
+        try await Self.waitForCalls(transport, Self.reads(3))
+        let layout = try Self.layout(7, Self.tabbed)
+        async let outcome = live.write(Self.placement, in: layout)
+        await transport.serve(CoreTest.reply(4, Self.result(version: 8, Self.elsewhere)))
+        let calls = try await Self.waitForCalls(transport, Self.reads(3) + ["doc.set"])
+        XCTAssertEqual(calls.last?.params, #"{"name":"herdr-app","value":\#(Self.placedElsewhere),"version":8}"#)
+        await transport.serve(CoreTest.reply(5, #"{"version":9}"#))
+        let written = await outcome
+        XCTAssertEqual(written, .written)
+        let state = try await watcher.state { $0.document?.version == 9 }
+        XCTAssertEqual(state.document?.spaces.first?.tabs.map(\.id), ["t", "n"])
+    }
+
+    /// A placement core refuses as written at a version the layout is no longer at is made again in the layout core
+    /// holds then, and written at its version.
+    func testAPlacementInAConflictIsMadeAgainInTheLayoutCoreHolds() async throws {
+        let (transport, watcher, live) = try await following(version: 7, Self.tabbed, extra: [Self.started])
+        let layout = try Self.layout(7, Self.tabbed)
+        async let outcome = live.write(Self.placement, in: layout)
+        let first = try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set"])
+        XCTAssertEqual(first.last?.params, #"{"name":"herdr-app","value":\#(Self.placed),"version":7}"#)
+        await transport.serve(CoreTest.frame(0, Self.conflict(4)))
+        try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set", "doc.get"])
+        await transport.serve(CoreTest.reply(5, Self.result(version: 9, Self.elsewhere)))
+        let calls = try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set", "doc.get", "doc.set"])
+        XCTAssertEqual(calls.last?.params, #"{"name":"herdr-app","value":\#(Self.placedElsewhere),"version":9}"#)
+        await transport.serve(CoreTest.reply(6, #"{"version":10}"#))
+        let written = await outcome
+        XCTAssertEqual(written, .written)
+        let state = try await watcher.state { $0.document?.version == 10 }
+        XCTAssertEqual(state.document?.spaces.map(\.name), ["play"])
+    }
+
+    /// A placement core doesn't answer in time isn't written again, as no write is: it may have landed under the layout
+    /// read after it.
+    func testAnUnansweredPlacementIsntWrittenAgain() async throws {
+        let clock = ManualClock()
+        let (transport, _, live) = try await following(version: 7, Self.tabbed, clock: clock, extra: [Self.started])
+        let layout = try Self.layout(7, Self.tabbed)
+        async let outcome = live.write(Self.placement, in: layout)
+        try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set"])
+        clock.advance(by: .seconds(11))
+        try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set", "doc.get"])
+        await transport.serve(CoreTest.reply(5, Self.result(version: 8, Self.elsewhere)))
+        let landed = await outcome
+        XCTAssertEqual(landed, .changedElsewhere)
+        try await Task.sleep(for: .milliseconds(100))
+        let calls = try await Self.calls(transport)
+        XCTAssertEqual(calls.map(\.method), Self.reads(2) + ["doc.set", "doc.get"])
+    }
+
+    /// A placement is written only while its terminal runs and is labelled for the tab it goes in, as the desktop
+    /// adopts only such a one (app `window.rs` `adoptable`): not made again after a conflict once another screen
+    /// closed or parked it, nor written at all once its program ended.
+    func testAPlacementIsWrittenOnlyWhileItsTerminalRunsAndIsLabelledThere() async throws {
+        for change in ["closed", "parked"] {
+            let started = HerdrCoreCloseTests.record("t3", labels: [HerdrCoreLabel.space: "s", HerdrCoreLabel.tab: "b"])
+            let adopted = Self.twoTabs.replacingOccurrences(
+                of: #""id":"p2","type":"block"}]"#,
+                with: #""id":"p2","type":"block"},{"content":{"terminal":"t3"},"id":"p3","type":"block"}]"#
+            )
+            let (transport, watcher, live) = try await following(version: 7, adopted, extra: [started])
+            let split = HerdrCoreLayoutDocument.Edit.place(terminal: "t3", pane: "new", in: .split(pane: "p2", axis: .column, container: "c"))
+            let layout = try Self.layout(7, adopted)
+            async let outcome = live.write(split, in: layout)
+            let written = Self.reads(2) + ["doc.set"]
+            try await Self.waitForCalls(transport, written)
+            await transport.serve(CoreTest.frame(0, Self.conflict(4)))
+            try await Self.waitForCalls(transport, written + ["doc.get"])
+            if change == "parked" {
+                let labels = #"{"jsonrpc":"2.0","method":"event","params":{"data":{"labels":{}},"seq":6,"terminal":"t3","type":"labels"}}"# + "\n"
+                await transport.serve(CoreTest.frame(3, labels))
+                _ = try await watcher.state { $0.terminals["t3"]?.labels.isEmpty == true }
+            } else {
+                await transport.serve(CoreTest.frame(3, Self.finished("t3", seq: 6)))
+                _ = try await watcher.state { $0.terminals["t3"]?.isLive == false }
+            }
+            // Another screen took its pane out.
+            await transport.serve(CoreTest.reply(5, Self.result(version: 8, Self.twoTabs)))
+            let placed = await outcome
+            XCTAssertEqual(placed, .notFound, change)
+            let state = try await watcher.state { $0.document?.version == 8 }
+            XCTAssertEqual(state.document?.spaces.first?.tabs.last?.root.terminals, ["t2"], change)
+            try await Task.sleep(for: .milliseconds(100))
+            let calls = try await Self.calls(transport)
+            XCTAssertEqual(calls.map(\.method), written + ["doc.get"], change)
+            live.end()
+        }
+
+        let ended = HerdrCoreCloseTests.record("t3", state: "finished", reason: "exited", labels: [HerdrCoreLabel.space: "s", HerdrCoreLabel.tab: "n"])
+        let (transport, _, live) = try await following(version: 7, Self.tabbed, extra: [ended])
+        let placed = await live.write(Self.placement, in: try Self.layout(7, Self.tabbed))
+        XCTAssertEqual(placed, .notFound)
+        XCTAssertNil(HerdrCoreScreenModel.message(placed))
+        try await Task.sleep(for: .milliseconds(100))
+        let calls = try await Self.calls(transport)
+        XCTAssertEqual(calls.map(\.method), Self.reads(2))
+    }
+
     /// An edit that leaves the layout as it is isn't written, as the desktop writes only a layout that differs from the
     /// one stored, and says nothing.
     func testAnEditThatChangesNothingIsntWritten() async throws {
@@ -445,7 +557,7 @@ final class HerdrCoreLiveTests: XCTestCase {
         XCTAssertEqual(killed.last?.params, #"{"terminal":"t1"}"#)
         let closing = try await watcher.state { $0.document?.version == 8 }
         XCTAssertEqual(closing.closing, ["t1"])
-        XCTAssertEqual(HerdrCoreListing(core: "c", live: closing).spaces.map { $0.tabs.map(\.terminals) }, [[["t2"]]])
+        XCTAssertEqual(HerdrCoreListing(core: "c", live: closing, home: nil).spaces.map { $0.tabs.map(\.terminals) }, [[["t2"]]])
 
         await transport.serve(CoreTest.reply(5, HerdrCoreTerminalsTests.record("t1", state: "finished")))
         let done = await outcome

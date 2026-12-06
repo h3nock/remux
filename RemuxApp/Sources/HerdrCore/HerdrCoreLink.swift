@@ -43,6 +43,11 @@ final class HerdrCoreLink {
     /// The agents in `live`'s terminals, as Herdr's desktop knows them; they go with `live` when a hello names another
     /// core.
     private(set) var agents = HerdrCoreAgents()
+    /// The home folder of the computer core runs on, as core's own environment has it, which core starts a terminal in
+    /// for a caller from afar (core `exec.rs` `folder`) and the desktop takes as its own (app `window.rs` `home`): asked
+    /// in each connection's hello write, and when a new space needs it and doesn't have it. Nil until core said; it
+    /// stays while the link reaches that core.
+    private(set) var home: String?
 
     /// Called after `state` or `live` changes, for an owner that keeps something of them elsewhere.
     @ObservationIgnored var onChange: (@MainActor () -> Void)?
@@ -56,6 +61,8 @@ final class HerdrCoreLink {
     @ObservationIgnored private var task: Task<Void, Never>?
     /// The core `live` came from.
     @ObservationIgnored private var liveCoreID: String?
+    /// The core `home` came from.
+    @ObservationIgnored private var homeCoreID: String?
     /// The subscription `live` came from, and its connection's generation.
     @ObservationIgnored private var liveSubscription: UInt64?
     @ObservationIgnored private var liveGeneration: UInt64?
@@ -128,7 +135,7 @@ final class HerdrCoreLink {
     func closePlan(_ target: HerdrCoreCloseTarget) -> Result<HerdrCoreClosePlan, HerdrCoreCloseRefusal> {
         guard case .connected(let connected) = state, let live = listed?.live else { return .failure(.disconnected) }
         guard connected.hello.endsSubAgentsWithParent else { return .failure(.needsNewerCore(version: connected.hello.version)) }
-        return Result { () throws(HerdrCoreCloseRefusal) in try HerdrCoreClosePlan(target, in: live) }
+        return Result { () throws(HerdrCoreCloseRefusal) in try HerdrCoreClosePlan(target, in: live, home: home) }
     }
 
     /// Closes what the person agreed to on `core`, worked out again on the current connection as it then holds the
@@ -181,6 +188,90 @@ final class HerdrCoreLink {
     /// `terminal.run`'s result: the new terminal's record, of which only the address is read.
     private struct Started: Decodable, Sendable {
         let address: String
+    }
+
+    /// Puts terminal `address`, started already, in the layout where `place` says, in a pane of its own
+    /// (`HerdrCoreLayoutDocument.Edit.place`), as the desktop's command that starts one places its own. Its labels place
+    /// it on every screen until then, and for good where it isn't written: nil while there's no layout to write it in.
+    func place(_ address: String, in place: HerdrCoreLayoutDocument.Edit.Place) async -> HerdrCoreLayoutWrite? {
+        guard let layout = editableLayout else { return nil }
+        return await write(.place(terminal: address, pane: HerdrCoreLayoutDocument.freshID("p"), in: place), in: layout)
+    }
+
+    /// A space made as the desktop's `space.new` makes one (app `window.rs` `new_space`): its terminal starts in
+    /// `folder`, else in the computer's home folder, labelled with a new space and tab, at `grid` when given, else at
+    /// core's own; once core answers with its address, the layout gets the space after the others, named `name` (empty:
+    /// called by its folder), made for that folder, with that one tab (`place`). The space is listed once core lists
+    /// the terminal or the layout. The start goes once; nothing is asked, then or later, while the link isn't
+    /// connected and listed, or where it needs the home folder and core doesn't say it.
+    func newSpace(
+        named name: String,
+        in folder: String?,
+        grid: (columns: UInt16, rows: UInt16)? = nil,
+        display: HerdrCoreDisplay? = nil
+    ) async -> HerdrCoreNewSpace {
+        guard case .connected(let connected) = state, listed != nil else { return .failed(HerdrCoreNewSpace.disconnected) }
+        var folder = folder
+        if folder == nil {
+            folder = await homeFolder(on: connected)
+            guard case .connected(let now) = state, now.generation == connected.generation, listed != nil else {
+                return .failed(HerdrCoreNewSpace.disconnected)
+            }
+        }
+        guard let folder else { return .failed("No space was made: Herdr core didn't say where its home folder is.") }
+        let space = HerdrCoreLayoutDocument.freshID("sp")
+        let tab = HerdrCoreLayoutDocument.freshID("tb")
+        let session = HerdrCoreSessionID(core: connected.hello.core.id, place: .space(space))
+        switch await run(HerdrCoreNewTerminal(space: space, tab: tab, folder: folder, grid: grid, display: display)) {
+        case .started(let address):
+            return .made(session, layout: await place(address, in: .space(id: space, name: name, folder: folder, tab: tab)))
+        case .refused(let refusal):
+            return .failed("Herdr core didn't start the terminal: \(refusal.message)")
+        case .unanswered:
+            return .unanswered(session)
+        }
+    }
+
+    /// `home`, asked of core on `connected` when the link doesn't know it for that core.
+    private func homeFolder(on connected: Connected) async -> String? {
+        if homeCoreID == connected.hello.core.id, let home { return home }
+        guard let asked = try? await Self.askHome(on: connected.connection) else { return nil }
+        let home = await Self.home(from: asked)
+        took(home, from: connected.hello.core.id)
+        return home
+    }
+
+    /// Takes `home` while the link reaches the core it came from.
+    private func took(_ home: String?, from core: String) {
+        guard let home, case .connected(let connected) = state, connected.hello.core.id == core,
+              home != self.home || core != homeCoreID
+        else { return }
+        self.home = home
+        homeCoreID = core
+        onChange?()
+    }
+
+    /// Asks core for its `HOME`, as a program it runs on its computer sees it (`machine.exec`, on every core release
+    /// Remux runs on), without waiting for the answer.
+    private static func askHome(on connection: HerdrCoreConnection) async throws -> HerdrCoreCall<Ran> {
+        try await connection.call("machine.exec", Exec(argv: ["/bin/sh", "-c", #"printf %s "$HOME""#]), returning: Ran.self)
+    }
+
+    /// The home folder in core's answer: a path, or nil when core didn't run it, or it printed none.
+    private static func home(from call: HerdrCoreCall<Ran>) async -> String? {
+        guard let ran = try? await call.value, ran.code == 0, let bytes = Data(base64Encoded: ran.stdout) else { return nil }
+        let home = String(decoding: bytes, as: UTF8.self)
+        return home.hasPrefix("/") ? home : nil
+    }
+
+    private struct Exec: Encodable, Sendable {
+        let argv: [String]
+    }
+
+    /// `machine.exec`'s result: how the program ended and what it wrote, base64.
+    private struct Ran: Decodable, Sendable {
+        let code: Int32?
+        let stdout: String
     }
 
     /// The text a terminal shows, with `lines` of history above its screen, as core's `terminal.read` gives it; nil
@@ -277,9 +368,15 @@ final class HerdrCoreLink {
             // here and followed from here on, is in place before the snapshot can come.
             var followed: (number: UInt64, live: HerdrCoreLive.Following)?
             if !isPaused { followed = try await follow(connection, attempt) }
+            // And the home folder, which the listing names a space in `~` by, as the desktop does.
+            let askedHome = try await Self.askHome(on: connection)
             let hello = try await connection.open()
             if isCurrent(attempt) {
                 connected(Connected(connection: connection, hello: hello, generation: attempt))
+                Task { [weak self] in
+                    let home = await Self.home(from: askedHome)
+                    self?.took(home, from: hello.core.id)
+                }
             }
             while isCurrent(attempt) {
                 if let followed { try await take(followed, from: hello, attempt) }
@@ -351,6 +448,10 @@ final class HerdrCoreLink {
             live = nil
             agents = HerdrCoreAgents()
         }
+        if homeCoreID != connected.hello.core.id {
+            home = nil
+            homeCoreID = nil
+        }
         state = .connected(connected)
         onChange?()
     }
@@ -377,7 +478,8 @@ final class HerdrCoreLink {
 /// `run`): that computer's own shell, with the desktop's terminal identity, kept through a lost program, and labelled
 /// with its space and tab, which places it there on every screen; a desktop with no pane for it adopts it into its
 /// layout (`window.rs` `reconcile`, `adopt_layout`). It starts at the grid it will be attached at, and with the display
-/// that answers its program's questions until then. A core older than these fields ignores the ones it lacks.
+/// that answers its program's questions until then, when they are known. A core older than these fields ignores the
+/// ones it lacks.
 struct HerdrCoreNewTerminal: Encodable, Equatable, Sendable {
     struct Size: Encodable, Equatable, Sendable {
         let cols: UInt16
@@ -391,14 +493,15 @@ struct HerdrCoreNewTerminal: Encodable, Equatable, Sendable {
     let env = ["TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "herdr"]
     let labels: [String: String]
     let keep = true
-    let size: Size
-    let display: HerdrCoreDisplay
+    /// Nil: core's own, until a client attaches it.
+    let size: Size?
+    let display: HerdrCoreDisplay?
 
     /// In tab `tab` of space `space`, unseen as the desktop starts each (`herdr.seen` 0), in `folder`.
-    init(space: String, tab: String, folder: String?, grid: (columns: UInt16, rows: UInt16), display: HerdrCoreDisplay) {
+    init(space: String, tab: String, folder: String?, grid: (columns: UInt16, rows: UInt16)?, display: HerdrCoreDisplay?) {
         cwd = folder
         labels = [HerdrCoreLabel.space: space, HerdrCoreLabel.tab: tab, HerdrCoreLabel.seen: "0"]
-        size = Size(cols: grid.columns, rows: grid.rows)
+        size = grid.map { Size(cols: $0.columns, rows: $0.rows) }
         self.display = display
     }
 }
@@ -412,6 +515,19 @@ enum HerdrCoreRunOutcome: Equatable, Sendable {
     case refused(HerdrCoreCallError)
     /// No answer came in time, or before the connection ended, or there was no connection to ask on.
     case unanswered
+}
+
+/// What came of making a space (`HerdrCoreLink.newSpace`).
+enum HerdrCoreNewSpace: Equatable, Sendable {
+    /// Its terminal runs: the space is this session once core lists it. `layout` is what came of putting it in the
+    /// layout, nil where the layout couldn't be written, and the terminal's labels make the space, unnamed.
+    case made(HerdrCoreSessionID, layout: HerdrCoreLayoutWrite?)
+    /// Core didn't answer the start, which isn't asked again: its listing says whether this space came.
+    case unanswered(HerdrCoreSessionID)
+    /// Nothing was made, for this reason, in words for the person.
+    case failed(String)
+
+    static let disconnected = "No space was made: not connected to Herdr core."
 }
 
 /// herdr-core on the server didn't give Remux a connection.

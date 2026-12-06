@@ -16,7 +16,7 @@ final class HerdrCoreAgentStoreTests: XCTestCase {
         let state = try Record.state(records)
         var agents = HerdrCoreAgents()
         _ = agents.take(state, core: Record.core, subscription: 1)
-        return (HerdrCoreListing(core: Record.core.id, live: state), state, agents)
+        return (HerdrCoreListing(core: Record.core.id, live: state, home: nil), state, agents)
     }
 
     /// A computer's agents show once its link lists them, stay as the last known while it comes back, and go when no

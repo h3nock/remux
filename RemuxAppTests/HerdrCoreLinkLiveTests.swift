@@ -29,6 +29,8 @@ struct HerdrCoreLinkLiveConfiguration: Decodable {
     let bumpDocument: String
     /// How many times `testTheFirstLayout` opens the link.
     let layoutRuns: Int?
+    /// A folder on the host for `testANewSpaceIsMadeAndPlaced`'s second space; it skips without one.
+    let spaceFolder: String?
 
     static func load() throws -> Self {
         guard let path = ProcessInfo.processInfo.environment["REMUX_LIVE_HERDR_CORE_CONFIG"], !path.isEmpty else {
@@ -166,6 +168,35 @@ final class HerdrCoreLinkLiveTests: XCTestCase {
         try await until(named, "the layout") { $0.live?.document != nil }
         evidence("core running, by name", named, namedConnected, namedTimeline, runs: nil, extra: [:])
         await close(named)
+    }
+
+    /// Spaces made as the phone makes them (`HerdrCoreLink.newSpace`): one named, with no folder, in the home folder
+    /// core says; one unnamed in `spaceFolder`. Each starts one terminal and goes in the layout after the others; the
+    /// lab compares the layout core then holds with what the Herdr window stores for the same `space.new`.
+    func testANewSpaceIsMadeAndPlaced() async throws {
+        guard let folder = configuration.spaceFolder else { throw XCTSkip("No spaceFolder in the live config.") }
+        let (link, timeline) = makeLink(program: configuration.program)
+        link.open()
+        let connected = try await connected(link)
+        try await until(link, "the layout") { $0.editableLayout != nil }
+        try await until(link, "the home folder") { $0.home != nil }
+        let before = try XCTUnwrap(link.live?.terminals.live.count)
+        let named = await link.newSpace(named: " notes ", in: nil)
+        let unnamed = await link.newSpace(named: "", in: folder)
+        // Unchanged where a Herdr window adopted the terminal first, exactly where it was meant.
+        for made in [named, unnamed] {
+            guard case .made(_, layout: let layout?) = made, [.written, .unchanged].contains(layout) else {
+                return XCTFail("\(made)")
+            }
+        }
+        try await until(link, "both terminals") { $0.live?.terminals.live.count == before + 2 }
+        evidence("new space", link, connected, timeline, runs: nil, extra: [
+            "home": link.home ?? "",
+            "named": "\(named)",
+            "unnamed": "\(unnamed)",
+            "layout_version": link.live?.document?.version ?? 0,
+        ])
+        await close(link)
     }
 
     func testAMissingProgramFailsWithoutRunningAnything() async throws {

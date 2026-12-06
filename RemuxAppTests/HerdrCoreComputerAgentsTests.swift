@@ -55,7 +55,7 @@ final class HerdrCoreComputerAgentsTests: XCTestCase {
         var agents = HerdrCoreAgents()
         _ = agents.take(state, core: core, subscription: 1)
         return HerdrCoreComputerAgents(
-            listing: HerdrCoreListing(core: core.id, live: state),
+            listing: HerdrCoreListing(core: core.id, live: state, home: nil),
             live: state,
             agents: agents,
             after: previous,
@@ -97,7 +97,7 @@ final class HerdrCoreComputerAgentsTests: XCTestCase {
         let space = HerdrCoreSessionID(core: "c0re", place: .space("s1"))
 
         let floated = try Self.computer(records, layout: floating)
-        XCTAssertEqual(HerdrCoreListing(core: "c0re", live: try Self.state(records, layout: floating)).spaces.first?.tabs.first?.terminals, ["t1", "t2"], "still a tile")
+        XCTAssertEqual(HerdrCoreListing(core: "c0re", live: try Self.state(records, layout: floating), home: nil).spaces.first?.tabs.first?.terminals, ["t1", "t2"], "still a tile")
         XCTAssertEqual(floated.agents.map(\.address), ["t1"])
         XCTAssertEqual(floated.status(ofSpace: space), .working)
         XCTAssertEqual(floated.alerts(after: HerdrCoreComputerAgents()), [])
