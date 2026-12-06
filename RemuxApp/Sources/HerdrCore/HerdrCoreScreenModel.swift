@@ -809,10 +809,11 @@ final class HerdrCoreScreenModel {
 
     /// A terminal New Tab, a split or the session's making started that core lists finished: one whose program exited
     /// with an error within 2 s of starting failed to start, and the screen says so with the last line it wrote, as the
-    /// desktop tells one it started (app `window.rs` `notify_launch_failure`, `launch_failure`). Its pane, which may have
-    /// gone in the layout before core said it ended, is taken out again, with its tab and space when it leaves them
-    /// empty, as the desktop takes out its own (`check_closed`), so the layout doesn't keep it until a desktop opens.
-    /// That is tidying alone: whatever comes of it, the screen says nothing.
+    /// desktop tells one it started (app `window.rs` `notify_launch_failure`, `launch_failure`): over the terminal on
+    /// screen, or, where it was the session's last, under Session Ended, which covers the screen then. Its pane, which
+    /// may have gone in the layout before core said it ended, is taken out again, with its tab and space when it leaves
+    /// them empty, as the desktop takes out its own (`check_closed`), so the layout doesn't keep it until a desktop
+    /// opens. That is tidying alone: whatever comes of it, the screen says nothing.
     private func noticeFailedStarts() {
         guard let link else { return }
         for address in started {
@@ -827,7 +828,16 @@ final class HerdrCoreScreenModel {
             }
             Task { [weak self] in
                 guard let message = await link.failedStart(of: terminal), let self, !self.stopped else { return }
-                self.terminalScreenAdapter.presentFailure(message)
+                let ended = self.failure.flatMap { $0.kind == .sessionEnded ? $0 : nil }
+                GhosttyRuntimeTrace.flowEvent(
+                    HerdrCorePane.flow, event: "failedStart", fields: ["terminal": address, "said": ended == nil ? "notice" : "ended"]
+                )
+                if let ended {
+                    self.failure = TerminalDisconnectReason(kind: .sessionEnded, message: ended.message, detail: message)
+                    self.didChange()
+                } else {
+                    self.terminalScreenAdapter.presentFailure(message)
+                }
             }
         }
     }

@@ -176,6 +176,18 @@ final class HerdrCoreListingTests: XCTestCase {
         XCTAssertEqual(Listing.folderName("", home: nil), "~")
     }
 
+    /// New Session shows where a core session starts as a shell prompt writes the folder: from `~` under the home
+    /// folder, whole elsewhere and while the home folder isn't known.
+    func testAFolderIsShownFromHome() {
+        XCTAssertEqual(Listing.shownFolder("/home/lab/src/api", home: "/home/lab"), "~/src/api")
+        XCTAssertEqual(Listing.shownFolder("/home/lab/src/api/", home: "/home/lab/"), "~/src/api")
+        XCTAssertEqual(Listing.shownFolder("/home/lab", home: "/home/lab"), "~")
+        XCTAssertEqual(Listing.shownFolder("/home/labx/api", home: "/home/lab"), "/home/labx/api", "a sibling isn't under it")
+        XCTAssertEqual(Listing.shownFolder("/srv/api", home: "/home/lab"), "/srv/api")
+        XCTAssertEqual(Listing.shownFolder("/home/lab/api", home: nil), "/home/lab/api")
+        XCTAssertEqual(Listing.shownFolder("/srv/api", home: "/"), "/srv/api", "a home of / abbreviates nothing")
+    }
+
     /// The desktop's own cases (app `terminal.rs`, `a_titles_spinner_is_not_part_of_it` and
     /// `a_spinner_after_a_short_prefix_is_not_part_of_it`).
     func testATitleIsShownWithoutItsSpinner() {

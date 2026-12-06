@@ -3119,7 +3119,8 @@ final class RemuxRootModelTests: XCTestCase {
 
     /// Once the computer's core has listed its sessions, New Session offers Herdr core, and a core session opened last
     /// chooses it. Start with no name, from no core session, makes a space in the home folder called `~`; once core
-    /// lists its terminal running, the sheet closes and the space opens.
+    /// lists its terminal running, the sheet closes and the space opens. From inside that session, the next starts
+    /// where its terminal is now, called by that folder.
     func testNewSessionStartsAHerdrCoreSessionOnAComputerThatRunsCore() async throws {
         let pair = makePasswordBackedServer()
         let transports = HerdrCoreTransports()
@@ -3168,6 +3169,22 @@ final class RemuxRootModelTests: XCTestCase {
         guard case .herdrCore = harness.model.terminalRuntime(for: session) else {
             return XCTFail("a Herdr core session runs on a Herdr core runtime")
         }
+
+        let moved = CoreTest.event(7, type: "foreground", terminal: "t5", data: #"{"name":"zsh","cwd":"/home/lab/src/api"}"#)
+        await transport.serve(CoreTest.frame(3, moved))
+        let inside = HerdrCoreNewSessionStart(folder: "~/src/api", name: "api")
+        let preview = await waitUntil { harness.model.herdrCoreNewSessionStart(on: pair.server.id) == inside }
+        XCTAssertTrue(preview, "\(harness.model.herdrCoreNewSessionStart(on: pair.server.id))")
+        XCTAssertTrue(harness.model.beginNewWorkspace(for: pair.server.id))
+        XCTAssertEqual(harness.model.connectionSetup?.draft.backend, .herdrCore)
+        async let again = harness.model.saveAndConnect()
+        let next = try await HerdrCoreLinkTests.request(transport, "terminal.run", index: 1)
+        XCTAssertEqual(next.params["cwd"], .string("/home/lab/src/api"))
+        await transport.serve(CoreTest.frame(0, #"{"error":{"code":-32000,"data":{"hint":"","kind":"spawn_failed"},"message":"no shell"},"id":\#(next.id),"jsonrpc":"2.0"}"#))
+        _ = await again
+        XCTAssertEqual(harness.model.connectionSetup?.startFailure, "Herdr core didn't start the terminal: no shell")
+        let homeAsks = try await HerdrCoreLinkTests.requests(transport, "machine.exec")
+        XCTAssertEqual(homeAsks.count, 2, "a start where the terminal is needs no home folder")
     }
 
     /// A start core refuses leaves the sheet up, saying so in core's words, with the name typed kept, and opens

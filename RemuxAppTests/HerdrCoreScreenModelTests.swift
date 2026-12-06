@@ -792,6 +792,24 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(runs.count, 1)
     }
 
+    /// A session made from New Session while this one is on screen starts as the desktop's `space.new` from a focused
+    /// pane: where the terminal on screen is now, at the grid and display its own attach asked for.
+    func testANewSessionStartsWhereTheTerminalOnScreenIsAtItsGrid() async throws {
+        let shell = #"{"name":"zsh","cwd":"/work/api"}"#
+        let harness = try await makeHarness(t1: HerdrCoreTerminalsTests.record("t1", foreground: shell, pid: 11))
+        XCTAssertNil(harness.model.newSpaceStart?.grid, "no grid before the screen is measured")
+        harness.model.prepareViewport(size: Self.screen, scale: 3)
+        harness.model.setSelected(true)
+        let attach = try await Self.call(harness.transport, "terminal.attach")
+
+        let start = try XCTUnwrap(harness.model.newSpaceStart)
+        XCTAssertEqual(start.folder, "/work/api")
+        let columns = try XCTUnwrap(attach.params["cols"] as? Int), rows = try XCTUnwrap(attach.params["rows"] as? Int)
+        XCTAssertEqual(start.grid.map { [Int($0.columns), Int($0.rows)] }, [columns, rows])
+        let display = try JSONSerialization.jsonObject(with: JSONEncoder().encode(XCTUnwrap(start.display)))
+        XCTAssertEqual(display as? NSDictionary, attach.params["display"] as? NSDictionary)
+    }
+
     /// The link ends right after the start went: it is never asked again, and the next connection's listing, which
     /// has the terminal in its tab, moves the screen there.
     func testANewTabWhoseLinkEndsIsNeverAskedAgainAndTheNextListingShowsIt() async throws {
@@ -960,8 +978,8 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(harness.model.view.tabs.map(\.id), ["a", "b"])
     }
 
-    /// The terminal a new session was made with, opened running, fails to start after all: the screen says so as for
-    /// New Tab's, and the session's space, which it alone held, goes from the layout with it.
+    /// The terminal a new session was made with, opened running, fails to start after all: the session's space, which
+    /// it alone held, goes from the layout with it, and the session has ended, saying why under Session Ended.
     func testASessionsTerminalThatFailsToStartAfterOpeningTakesItsSpace() async throws {
         let lone = #"{"spaces":[{"id":"s","name":"work","tabs":[{"id":"a","name":"","root":{"id":"a","type":"row","children":[{"id":"p1","type":"block","content":{"terminal":"t1"}}]}}]}]}"#
         let harness = try await makeHarness(layout: lone, tabs: 1)
@@ -971,6 +989,10 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(50))
         harness.model.made(with: "t1")
 
+        // As on a device: the screen's stream closes with the program's exit, then core lists it finished.
+        let end = #"{"exit_code":3,"reason":"exited","signal":null}"#
+        await harness.transport.serve(HerdrCoreFrame(channel: 4, kind: .close, payload: Array(end.utf8)).bytes)
+        try await Task.sleep(for: .milliseconds(50))
         let finished = CoreTest.event(7, type: "finished", terminal: "t1", data: #"{"exit_code":3,"finished_ms":1500,"reason":"exited","signal":null}"#)
         await harness.transport.serve(CoreTest.frame(3, finished))
         let tidy = try await Self.call(harness.transport, "doc.set")
@@ -980,9 +1002,11 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         let read = try await Self.call(harness.transport, "terminal.read")
         XCTAssertEqual(read.params["terminal"] as? String, "t1")
         await harness.transport.serve(CoreTest.reply(read.id, #"{"complete":true,"how":"screen","text":"no shell here\n"}"#))
-        let adapter = harness.model.terminalScreenAdapter
-        try await Self.waitUntil("the failed start wasn't told") { adapter.commandFailureEvent != nil }
-        XCTAssertEqual(adapter.commandFailureEvent?.message, "Terminal failed to start (exit code 3): no shell here")
+        let said = "Terminal failed to start (exit code 3): no shell here"
+        try await Self.waitUntil("the failed start wasn't told") { harness.model.failure?.detail == said }
+        XCTAssertEqual(harness.model.failure?.kind, .sessionEnded)
+        XCTAssertEqual(harness.model.failure?.detail, "Terminal failed to start (exit code 3): no shell here")
+        XCTAssertNil(harness.model.terminalScreenAdapter.commandFailureEvent, "said under Session Ended, not under it")
     }
 
     /// A new terminal whose program ends with an error later than 2 s after it started, as a shell left with `exit`

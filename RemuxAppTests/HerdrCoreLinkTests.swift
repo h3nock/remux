@@ -403,6 +403,26 @@ final class HerdrCoreLinkTests: XCTestCase {
         link.close()
     }
 
+    /// The connection ends after core started the terminal and the layout took the space, before core listed it: the
+    /// space is made, for the next connection's listing to say, and nothing goes again.
+    func testANewSpaceWhoseConnectionEndsBeforeItIsListedIsMade() async throws {
+        let (link, transport) = try await Self.listedLink()
+        let core = try await Self.connected(link).hello.core.id
+        async let made = link.newSpace(named: "", in: "/w/a")
+        let run = try await Self.request(transport, "terminal.run")
+        guard case .string(let space)? = run.params["labels"]?["herdr.space"] else { return XCTFail("\(run.params)") }
+        await transport.serve(CoreTest.reply(run.id, #"{"address":"t5"}"#))
+        let placement = try await Self.request(transport, "doc.set")
+        await transport.serve(CoreTest.reply(placement.id, #"{"version":4}"#))
+        await transport.finishServing()
+
+        let outcome = await made
+        XCTAssertEqual(outcome, .made(HerdrCoreSessionID(core: core, place: .space(space)), terminal: "t5", layout: .written))
+        let writes = try await Self.requests(transport, "doc.set")
+        XCTAssertEqual(writes.count, 1)
+        link.close()
+    }
+
     // MARK: - Helpers
 
     fileprivate static func link(_ opener: FakeOpener) -> HerdrCoreLink {

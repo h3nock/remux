@@ -157,8 +157,13 @@ struct HerdrCoreListing: Equatable, Sendable {
 
     /// A folder as a shell prompt writes it: under the home folder, when `home` is known, from `~`.
     static func shownFolder(_ path: String, home: String?) -> String {
-        guard var home, !home.isEmpty else { return path }
-        while home.count > 1, home.hasSuffix("/") { home.removeLast() }
+        func trimmed(_ path: String) -> String {
+            var path = path
+            while path.count > 1, path.hasSuffix("/") { path.removeLast() }
+            return path
+        }
+        let path = trimmed(path)
+        guard let home = home.map(trimmed), home.count > 1 else { return path }
         if path == home { return "~" }
         return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
     }
