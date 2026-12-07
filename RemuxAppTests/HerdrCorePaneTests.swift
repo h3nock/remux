@@ -389,6 +389,54 @@ final class HerdrCorePaneTests: XCTestCase {
         XCTAssertEqual(producers.sizes, [[50, 41]])
     }
 
+    /// Off screen the pane stays attached without the keys: what comes is fed but not credited, so core sends no more
+    /// than its window, and the pane says once that core may be holding output back; a new grid or a tap there tells
+    /// core nothing, so the phone's grid doesn't become core's for a terminal nobody looks at. Shown again, core is
+    /// credited all it sent, and hears the grid and the keys.
+    func testAHiddenPaneKeepsItsStreamWithoutKeysOrCreditAndCatchesUpWhenShown() async throws {
+        let (transport, connection) = try await opened()
+        let producers = CorePaneProducers()
+        let pane = HerdrCorePane(
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display, copies: true,
+            makeProducer: producers.factory
+        )
+        let running = Task { await pane.run() }
+        defer { running.cancel() }
+        let attach = try await Self.waitForTheAttach(transport)
+        let paint = CoreTest.paint(4, "paint")
+        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 4, columns: 50, rows: 41)) + paint)
+        _ = await Self.next(pane.updates)
+        pane.update(geometry: Self.phone, display: Self.display, focused: true)
+        _ = try await CoreTest.waitForWritten(transport) { $0.contains(.focus(4, focused: true)) }
+
+        pane.hide()
+        _ = try await CoreTest.waitForWritten(transport) { $0.contains(.focus(4, focused: false)) }
+        let landscape = HerdrCorePane.Geometry(columns: 93, rows: 18, cell: Self.cell)
+        pane.update(geometry: landscape, display: Self.display, focused: true)
+        pane.touched()
+        let chunk = [UInt8](repeating: UInt8(ascii: "x"), count: 50_000)
+        for _ in 0..<3 { await transport.serve(CoreTest.frame(4, chunk)) }
+        try await Self.waitUntil { producers.fed.count == 4 }
+        try await Task.sleep(for: .milliseconds(100))
+        let quiet = try await CoreTest.writtenFrames(transport).filter { $0.channel == 4 }
+        XCTAssertEqual(quiet.filter { $0.kind != .credit && $0.kind != .focus }, [], "a hidden pane told core its grid")
+        XCTAssertEqual(quiet.filter { $0.kind == .credit }, [], "a hidden pane credited what it took")
+        await transport.serve(CoreTest.frame(4, chunk))
+        let behind = await Self.next(pane.updates)
+        guard case .behind = behind else { return XCTFail("got \(String(describing: behind))") }
+
+        pane.show()
+        let written = try await CoreTest.waitForWritten(transport) { $0.contains(.focus(4, focused: true)) && $0.filter { $0.kind == .focus }.count == 3 }
+        let fed = paint.count - HerdrCoreWire.headerLength + 4 * chunk.count
+        let credited = written.filter { $0.channel == 4 && $0.kind == .credit }.map { frame in
+            frame.payload.withUnsafeBytes { Int($0.loadUnaligned(as: UInt32.self).littleEndian) }
+        }
+        XCTAssertEqual(credited.reduce(0, +), fed, "core wasn't credited what it sent")
+        XCTAssertEqual(written.filter { $0.channel == 4 && $0.kind != .credit }, [
+            .focus(4, focused: true), .focus(4, focused: false), .resize(4, columns: 93, rows: 18), .focus(4, focused: true),
+        ])
+    }
+
     /// The terminal answers what core leaves to viewers, from the first paint on: a size report for a program in mode
     /// 2048 that the phone attached to, and a question core's screen doesn't answer (DECXCPR, the cursor with its page),
     /// each once the feed that wrote it has returned, as AUTOMATIC_INPUT where the hello and the attach both offer it.

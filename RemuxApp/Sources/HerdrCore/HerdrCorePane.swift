@@ -63,6 +63,14 @@ struct HerdrCoreDisplay: Encodable, Equatable, Sendable {
 /// hears the phone's grid when it changes and when a person touches the terminal, which makes it core's again, as a
 /// click on the desktop's pane does; typing does that by itself on core.
 ///
+/// A pane its owner takes off screen stays attached (`hide()`), as the desktop keeps a hidden tab's pane: core keeps
+/// the phone's grid for it until another viewer takes the size, so its program doesn't redraw. It loses the keys, as
+/// the desktop blurs a hidden pane (app `terminal.rs` `blur`), and sends core nothing that would make its grid core's
+/// again. What its program prints meanwhile is fed as it comes but not credited, so core sends it no more than its
+/// window (`server.rs` `write_frames`) and holds the rest; shown again (`show()`), the pane credits what it took, and
+/// core sends what it held. Once what came off screen nears the window, core may be holding output back
+/// (`Event.behind`): the terminal is behind by however much that is, up to core's 4 MiB and its repaint after.
+///
 /// The terminal answers the program's questions that core leaves to viewers (core `relay.rs`): core's own screen answers
 /// what it can and passes the rest on, and in-band size reports (mode 2048) are always a viewer's, since only a viewer
 /// knows its pixels. What the terminal writes back goes once the call that fed or resized it has returned, as the
@@ -86,6 +94,9 @@ actor HerdrCorePane: HerdrRendererHost {
         case changed
         /// A program copied text, for the phone's clipboard.
         case copied(String)
+        /// Off screen, the pane took nearly all core sends without credit, so core may be holding output back: the
+        /// terminal is behind by an amount the phone can't know. Said once per time off screen.
+        case behind
         /// Nothing follows.
         case ended(Ending)
     }
@@ -125,6 +136,8 @@ actor HerdrCorePane: HerdrRendererHost {
         var focused = false
         /// Goes up each time a person touches the terminal.
         var touches: UInt64 = 0
+        /// The terminal is on screen.
+        var shown = true
     }
 
     /// The trace flow each pane's milestones go to.
@@ -132,6 +145,10 @@ actor HerdrCorePane: HerdrRendererHost {
 
     /// The rows of history each attach asks core for, as the desktop asks (app `hc.rs` `attach`).
     static let historyRows = 2_000
+
+    /// Output off screen from which core may be holding some back: core sends a stream no more than `window` past what
+    /// it was credited, and the connection may still owe it up to `creditBatch` of what came before.
+    static let behindAfter = HerdrCoreWire.window - HerdrCoreWire.creditBatch
 
     /// The most history the phone's terminal keeps, in bytes of its own pages, the desktop's limit (app `vt.rs`
     /// `SCROLLBACK_MAX_BYTES`): the rows an attach brings and what scrolls off after them, oldest dropped first. That is
@@ -174,6 +191,12 @@ actor HerdrCorePane: HerdrRendererHost {
     private var display: HerdrCoreDisplay
     /// Whether core heard the pane has the keys; a stream opens without them.
     private var focused = false
+    /// The pane is on screen, as core last heard it.
+    private var shown = true
+    /// Bytes fed off screen and not credited yet.
+    private var withheld = 0
+    /// `Event.behind` was said for this time off screen.
+    private var behind = false
     /// The terminal was handed to the owner.
     private var announced = false
     private var paintEnd = HerdrCorePaintEnd()
@@ -334,6 +357,18 @@ actor HerdrCorePane: HerdrRendererHost {
         Task { await apply() }
     }
 
+    /// The terminal went off screen: the pane stays attached, without the keys and without more credit.
+    nonisolated func hide() {
+        wanted.withLock { $0.shown = false }
+        Task { await apply() }
+    }
+
+    /// The terminal is on screen again: core is credited what came meanwhile, and hears the rest as `update` gave it.
+    nonisolated func show() {
+        wanted.withLock { $0.shown = true }
+        Task { await apply() }
+    }
+
     /// Core hears what changed: the display's facts, then the size, as the desktop fits a pane (app `terminal.rs`
     /// `Grid::fit`), and whether the pane has the keys, as the desktop tells it (`render`).
     ///
@@ -341,9 +376,24 @@ actor HerdrCorePane: HerdrRendererHost {
     /// sends its grid on each click in a pane (`terminal.rs`, its left `on_mouse_down`). Either makes the phone's
     /// grid core's (`viewers.rs` `touch`), and the terminal takes it when core says so, as it takes any grid core
     /// gives it. A new cell alone sends no size: the terminal takes it at once, and core hears it in the facts.
+    ///
+    /// Off screen, the pane has no keys, and its size and touches wait until it is shown: either would make the
+    /// phone's grid core's for a terminal nobody on the phone is looking at.
     private func apply() {
         guard ending == nil, let channel, let producer, let grid, let told else { return }
         let wanted = wanted.withLock { $0 }
+        if wanted.shown != shown {
+            shown = wanted.shown
+            GhosttyRuntimeTrace.flowEvent(Self.flow, event: shown ? "shown" : "hidden", fields: [
+                "terminal": address, "withheld": "\(withheld)", "behind": "\(behind)",
+            ])
+        }
+        // On screen, whatever was taken off screen is credited, however quickly it went off and back.
+        if shown, withheld > 0 || behind {
+            if withheld > 0 { connection.credit(channel, bytes: withheld) }
+            withheld = 0
+            behind = false
+        }
         if wanted.display != display, let json = try? JSONEncoder.sortedKeys.encode(wanted.display) {
             display = wanted.display
             connection.send(.facts(channel, [UInt8](json)))
@@ -357,7 +407,7 @@ actor HerdrCorePane: HerdrRendererHost {
             wake()
         }
         let touched = wanted.touches != toldTouches
-        if touched || !wanted.geometry.hasGrid(of: told) {
+        if shown, touched || !wanted.geometry.hasGrid(of: told) {
             self.told = wanted.geometry
             toldTouches = wanted.touches
             connection.send(.resize(channel, columns: wanted.geometry.columns, rows: wanted.geometry.rows))
@@ -365,8 +415,9 @@ actor HerdrCorePane: HerdrRendererHost {
                 "terminal": address, "grid": Self.label(wanted.geometry), "by": touched ? "touch" : "grid",
             ])
         }
-        if wanted.focused != focused {
-            focused = wanted.focused
+        let focused = shown && wanted.focused
+        if focused != self.focused {
+            self.focused = focused
             connection.send(.focus(channel, focused: focused))
             GhosttyRuntimeTrace.flowEvent(Self.flow, event: "focus", fields: ["terminal": address, "focused": "\(focused)"])
         }
@@ -442,8 +493,18 @@ actor HerdrCorePane: HerdrRendererHost {
         guard let producer, let channel else { return }
         producer.allowCopies(copies.load(ordering: .relaxed))
         guard producer.feed(bytes) == GHOSTTY_TERMINAL_PRODUCER_RESULT_OK else { return end(.undrawable) }
-        // Credit once the bytes are in the terminal, not as they arrive.
-        connection.credit(channel, bytes: bytes.count)
+        // Credit once the bytes are in the terminal, not as they arrive; off screen, once it is shown again. Off screen
+        // as the owner says now, so what comes before the stream has heard it (`apply`) isn't credited either.
+        if wanted.withLock({ $0.shown }) {
+            connection.credit(channel, bytes: bytes.count)
+        } else {
+            withheld += bytes.count
+            if !behind, withheld >= Self.behindAfter {
+                behind = true
+                GhosttyRuntimeTrace.flowEvent(Self.flow, event: "behind", fields: ["terminal": address, "withheld": "\(withheld)"])
+                continuation.yield(.behind)
+            }
+        }
         answer(producer.takeReplies())
         if let copy = producer.takeCopy() {
             GhosttyRuntimeTrace.flowEvent(Self.flow, event: "copied", fields: ["terminal": address, "bytes": "\(copy.utf8.count)"])

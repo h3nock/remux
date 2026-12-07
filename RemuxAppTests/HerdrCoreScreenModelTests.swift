@@ -353,6 +353,144 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(subscriptions.count, 3)
     }
 
+    // MARK: - Terminals left stay attached
+
+    /// A switch keeps the terminal left attached off screen, without the keys and with no size sent, and going back to
+    /// it asks core nothing: the terminal as it was left gets a new renderer, and the one left now is kept in turn.
+    func testASwitchKeepsTheTerminalLeftAttachedAndGoingBackAsksCoreNothing() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        let left = try XCTUnwrap(harness.model.surface?.terminal)
+
+        harness.model.show("t2", by: .sheet)
+        let attach = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        XCTAssertEqual(attach.params["terminal"] as? String, "t2")
+        await Self.answer(attach, on: harness.transport, channel: 9, "$ two", address: "t2")
+        try await Self.waitUntil("t2 didn't come on screen") {
+            harness.model.surface?.address == "t2" && harness.model.isInputAvailable
+        }
+        harness.model.show("t1", by: .sheet)
+        try await Self.waitUntil("t1 didn't come back") {
+            harness.model.surface?.terminal === left && harness.model.isInputAvailable && harness.model.presentation == .ready
+        }
+
+        try await Task.sleep(for: .milliseconds(100))
+        let attaches = try await Self.calls(harness.transport, "terminal.attach")
+        XCTAssertEqual(attaches.count, 2, "going back attached again")
+        let written = try await CoreTest.writtenFrames(harness.transport)
+        XCTAssertFalse(written.contains { $0.kind == .close && $0.channel > 3 }, "a terminal left was detached")
+        XCTAssertEqual(written.filter { $0.channel == 4 && ($0.kind == .focus || $0.kind == .resize) }, [
+            .focus(4, focused: true), .focus(4, focused: false), .focus(4, focused: true),
+        ])
+        XCTAssertEqual(written.filter { $0.channel == 9 && ($0.kind == .focus || $0.kind == .resize) }, [
+            .focus(9, focused: true), .focus(9, focused: false),
+        ])
+    }
+
+    /// Going back to a kept terminal shows it scrolled where it was left, to the part of a row: the terminal keeps the
+    /// row, and its new renderer takes the rest from the one before.
+    func testGoingBackToAKeptTerminalShowsItScrolledWhereItWasLeft() async throws {
+        let harness = try await makeHarness()
+        let renderer = try await shownTerminal(harness, "t1", channel: 4)
+        let surface = try XCTUnwrap(renderer.managedSurface)
+        await harness.transport.serve(CoreTest.frame(4, (1...200).map { "\($0)\r\n" }.joined()))
+        try await Self.waitUntil("no history to scroll") { surface.scrollState.maxRow > 100 }
+        surface.scrollToPosition(row: 50, cellOffset: 0.5)
+
+        harness.model.show("t2", by: .sheet)
+        let second = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        await Self.answer(second, on: harness.transport, channel: 9, "$ two", address: "t2")
+        try await Self.waitUntil("t2 didn't come on screen") { harness.model.surface?.address == "t2" }
+        harness.model.show("t1", by: .sheet)
+        try await Self.waitUntil("t1 didn't come back") {
+            harness.model.surface?.address == "t1" && harness.model.surface?.renderer !== renderer
+        }
+
+        let back = try XCTUnwrap(harness.model.surface?.renderer.managedSurface?.scrollState)
+        XCTAssertEqual(back.offset, 50)
+        XCTAssertEqual(back.cellOffset, 0.5, accuracy: 0.01)
+    }
+
+    /// A terminal kept long enough off screen that core may be holding its output back attaches again on the way back,
+    /// at its latest output, and its old stream closes only once core has answered the new one, so core never goes
+    /// without the phone's viewer.
+    func testAKeptTerminalThatFellBehindAttachesAgainAndLetsItsOldStreamGoOnceAnswered() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        harness.model.show("t2", by: .sheet)
+        let second = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        await Self.answer(second, on: harness.transport, channel: 9, "$ two", address: "t2")
+        try await Self.waitUntil("t2 didn't come on screen") { harness.model.surface?.address == "t2" }
+        let chunk = String(repeating: "x", count: 50_000)
+        for _ in 0..<4 { await harness.transport.serve(CoreTest.frame(4, chunk)) }
+        try await Task.sleep(for: .milliseconds(200))
+
+        harness.model.show("t1", by: .sheet)
+        let again = try await Self.call(harness.transport, "terminal.attach", index: 2)
+        XCTAssertEqual(again.params["terminal"] as? String, "t1")
+        try await Task.sleep(for: .milliseconds(100))
+        let before = try await CoreTest.writtenFrames(harness.transport)
+        XCTAssertFalse(before.contains(.close(4)), "the old stream closed before core answered the new one")
+        await Self.answer(again, on: harness.transport, channel: 11, "$ latest")
+        try await CoreTest.waitForWritten(harness.transport) { $0.contains(.close(4)) }
+        try await Self.waitUntil("t1 didn't come back") { harness.model.surface?.address == "t1" && harness.model.isInputAvailable }
+        let written = try await CoreTest.writtenFrames(harness.transport)
+        XCTAssertFalse(written.contains(.close(9)), "t2, kept, was detached")
+    }
+
+    /// Quick picks back and forth, while a terminal's first renderer is still being made, end on the terminal picked
+    /// last, drawn, with each terminal attached once: a kept terminal's renderer waits for its last one to close.
+    func testQuickPicksBetweenKeptTerminalsEndOnTheLastOneDrawn() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        harness.model.show("t2", by: .swipe)
+        let second = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        await Self.answer(second, on: harness.transport, channel: 9, "$ two", address: "t2")
+        for address in ["t1", "t2", "t1", "t2"] {
+            harness.model.show(address, by: .swipe)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try await Self.waitUntil("t2 didn't come on screen") {
+            harness.model.surface?.address == "t2" && harness.model.isInputAvailable && harness.model.presentation == .ready
+        }
+        let attaches = try await Self.calls(harness.transport, "terminal.attach")
+        XCTAssertEqual(attaches.count, 2)
+        XCTAssertNil(harness.model.failure)
+    }
+
+    /// Going Home, or the app going away, lets every kept terminal go with the one on screen, as the size goes back
+    /// when the phone leaves; coming back attaches the one on screen again.
+    func testLeavingTheScreenOrTheAppLetsEveryKeptTerminalGo() async throws {
+        for leaves in [{ (harness: Harness) in harness.model.setSelected(false) }, { Self.appLeaves($0) }] {
+            let harness = try await makeHarness()
+            _ = try await shownTerminal(harness, "t1", channel: 4)
+            harness.model.show("t2", by: .sheet)
+            let second = try await Self.call(harness.transport, "terminal.attach", index: 1)
+            await Self.answer(second, on: harness.transport, channel: 9, "$ two", address: "t2")
+            try await Self.waitUntil("t2 didn't come on screen") { harness.model.surface?.address == "t2" }
+
+            leaves(harness)
+            try await CoreTest.waitForWritten(harness.transport) { $0.contains(.close(4)) && $0.contains(.close(9)) }
+        }
+    }
+
+    /// A kept terminal's program that exits off screen is gone at once, as on screen: its stream isn't kept, and the
+    /// way back to it is gone with its tab.
+    func testAKeptTerminalWhoseProgramExitsIsLetGo() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        harness.model.show("t2", by: .sheet)
+        let second = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        await Self.answer(second, on: harness.transport, channel: 9, "$ two", address: "t2")
+        try await Self.waitUntil("t2 didn't come on screen") { harness.model.surface?.address == "t2" }
+
+        let end = #"{"exit_code":0,"reason":"exited","signal":null}"#
+        await harness.transport.serve(HerdrCoreFrame(channel: 4, kind: .close, payload: Array(end.utf8)).bytes)
+        try await Self.waitUntil("t1's tab stayed") { harness.model.view.index(of: "t1") == nil }
+        XCTAssertEqual(harness.model.surface?.address, "t2")
+        XCTAssertTrue(harness.model.isInputAvailable)
+    }
+
     // MARK: - Navigation stays while input doesn't
 
     /// During a switch the screen keeps the Tabs and Panes, so a person can go elsewhere, while the keys and the
@@ -2018,10 +2156,12 @@ final class HerdrCoreScreenModelTests: XCTestCase {
             + CoreTest.reply(read.id, #"{"value":\#(layout),"version":1}"#))
     }
 
-    /// Core answers `attach` of t1, at the grid it asked, on `channel`, with `text` first on it.
-    private static func answer(_ attach: Call, on transport: FakeBridgeTransport, channel: UInt32, _ text: String) async {
+    /// Core answers `attach` of `address`, at the grid it asked, on `channel`, with `text` first on it.
+    private static func answer(
+        _ attach: Call, on transport: FakeBridgeTransport, channel: UInt32, _ text: String, address: String = "t1"
+    ) async {
         let columns = attach.params["cols"] as? Int ?? 0, rows = attach.params["rows"] as? Int ?? 0
-        let attached = #"{"automatic_input":true,"channel":\#(channel),"resize_notifications":false,"terminal":{"address":"t1","cols":\#(columns),"rows":\#(rows)}}"#
+        let attached = #"{"automatic_input":true,"channel":\#(channel),"resize_notifications":false,"terminal":{"address":"\#(address)","cols":\#(columns),"rows":\#(rows)}}"#
         await transport.serve(CoreTest.reply(attach.id, attached) + CoreTest.paint(channel, text))
     }
 
