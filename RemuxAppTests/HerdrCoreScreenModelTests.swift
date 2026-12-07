@@ -793,8 +793,8 @@ final class HerdrCoreScreenModelTests: XCTestCase {
     }
 
     /// A session made from New Session while this one is on screen starts as the desktop's `space.new` from a focused
-    /// pane: where the terminal in front is now, which it says as a preview's relative path is resolved, at the grid and
-    /// display its own attach asked for, while the terminal's area is still the one it was measured at.
+    /// pane: where the terminal in front is now, at the grid and display its own attach asked for, while the terminal's
+    /// area is still the one it was measured at.
     func testANewSessionStartsWhereTheTerminalOnScreenIsAtItsGrid() async throws {
         let shell = #"{"name":"zsh","cwd":"/work/api"}"#
         let harness = try await makeHarness(t1: HerdrCoreTerminalsTests.record("t1", foreground: shell, pid: 11))
@@ -803,9 +803,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         harness.model.setSelected(true)
         let attach = try await Self.call(harness.transport, "terminal.attach")
 
-        let folder = try XCTUnwrap(TerminalRuntime.herdrCore(harness.model).focusedPaneCurrentDirectory())
-        let here = try await folder()
-        XCTAssertEqual(here, "/work/api")
+        XCTAssertEqual(harness.model.shownFolder, "/work/api")
         let turned = CGSize(width: Self.screen.height, height: Self.screen.width)
         XCTAssertNil(harness.model.newSpaceSize(at: (turned, 3)), "a grid for an area the screen isn't measured at")
         let size = try XCTUnwrap(harness.model.newSpaceSize(at: (Self.screen, 3)))

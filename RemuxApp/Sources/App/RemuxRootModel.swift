@@ -147,16 +147,6 @@ enum TerminalRuntime {
         }
     }
 
-    /// The current directory of the pane in front, as a preview's relative path finds a pane's: tmux is asked, the Herdr
-    /// TUI and Herdr core say it as it changes; nil while no pane is in front, or it isn't known.
-    func focusedPaneCurrentDirectory() -> (@Sendable () async throws -> String)? {
-        switch self {
-        case .tmux(let model): model.focusedPaneCurrentDirectory()
-        case .herdr(let model): model.focusedPaneCurrentDirectory()
-        case .herdrCore(let model): model.focusedPaneCurrentDirectory()
-        }
-    }
-
     func handleAppLifecyclePhase(_ phase: GhosttyAppLifecyclePhase) {
         switch self {
         case .tmux(let model): model.handleAppLifecyclePhase(phase)
@@ -539,9 +529,9 @@ final class RemuxRootModel: ObservableObject {
         /// Why New Session's last Start of a Herdr core session left none, in words for the person, until the next Start
         /// or a change to the form.
         var startFailure: String?
-        /// The folder of the terminal on screen when New Session began over a session on its computer, of any kind,
-        /// where a Herdr core session started from it starts (`RemuxRootModel.lookUpStartFolder(on:)`); nil until that
-        /// session says, and for none.
+        /// The folder of the terminal on screen when New Session began over a Herdr core session on its computer, where a
+        /// Herdr core session started from it starts (`RemuxRootModel.herdrCoreFolderInFront(on:)`); nil, the home
+        /// folder, for any other.
         var startFolder: String?
         let mode: SetupMode
         /// The draft as the setup began.
@@ -815,31 +805,22 @@ final class RemuxRootModel: ObservableObject {
             backend: backend,
             sessionName: backend.defaultSessionName
         )
-        connectionSetup = ConnectionSetupState(
+        var setup = ConnectionSetupState(
             draft: TmuxConnectionDraft(server: server, workspace: workspace),
             mode: .newWorkspace(serverID)
         )
-        lookUpStartFolder(on: serverID)
+        setup.startFolder = herdrCoreFolderInFront(on: serverID)
+        connectionSetup = setup
         return true
     }
 
-    /// Asks the session on screen, when it is on the server, for the folder of its terminal in front, which New Session
-    /// shows and starts a Herdr core session in: the desktop's `space.new` starts in the focused pane's folder on the
-    /// same machine (app `window.rs` `new_space`), whatever runs there. Asked whether or not core is offered yet, as
-    /// core may be listed while the sheet is up. A session that can't say leaves the home folder.
-    private func lookUpStartFolder(on serverID: SavedServer.ID) {
-        guard case .terminal(let id) = state,
-              let session = RemuxActiveSessionCollection.session(id, in: activeSessions),
-              session.target.server.id == serverID,
-              let directory = terminalRuntimes[TerminalRuntimeAttemptKey(session: session)]?.focusedPaneCurrentDirectory()
-        else { return }
-        let setupID = currentSetupID
-        Task { [weak self] in
-            let folder = try? await directory()
-            guard let folder, let self, self.currentSetupID == setupID, var setup = self.connectionSetup else { return }
-            setup.startFolder = folder
-            self.connectionSetup = setup
-        }
+    /// The folder of the terminal a Herdr core session of the server shows, where New Session starts a Herdr core
+    /// session made from it, as the desktop's `space.new` starts in the focused pane's folder (app `window.rs`
+    /// `new_space`); nil, the home folder, from anything else, as another kind of session has no Herdr core terminal.
+    private func herdrCoreFolderInFront(on serverID: SavedServer.ID) -> String? {
+        guard case .terminal(let id) = state, let model = herdrCoreModel(of: id), model.target.server.id == serverID
+        else { return nil }
+        return model.shownFolder
     }
 
     /// A new session starts on the kind New Session makes there that was most recently opened on its server, else tmux.

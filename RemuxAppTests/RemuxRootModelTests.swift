@@ -3120,7 +3120,7 @@ final class RemuxRootModelTests: XCTestCase {
     /// Once the computer's core has listed its sessions, New Session offers Herdr core, and a core session opened last
     /// chooses it. Start with no name, from no core session, makes a space in the home folder called `~`; once core
     /// lists its terminal running, the sheet closes and the space opens. From inside that session, the next starts
-    /// where its terminal is now, called by that folder, which the sheet asks the session for as it opens.
+    /// where its terminal is now, called by that folder, as the sheet opens over it.
     func testNewSessionStartsAHerdrCoreSessionOnAComputerThatRunsCore() async throws {
         let pair = makePasswordBackedServer()
         let transports = HerdrCoreTransports()
@@ -3178,8 +3178,7 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertTrue(harness.model.beginNewWorkspace(for: pair.server.id))
         XCTAssertEqual(harness.model.connectionSetup?.draft.backend, .herdrCore)
         let inside = HerdrCoreNewSessionStart(folder: "~/src/api", name: "api")
-        let preview = await waitUntil { harness.model.herdrCoreNewSessionStart(on: pair.server.id) == inside }
-        XCTAssertTrue(preview, "\(harness.model.herdrCoreNewSessionStart(on: pair.server.id))")
+        XCTAssertEqual(harness.model.herdrCoreNewSessionStart(on: pair.server.id), inside)
         async let again = harness.model.saveAndConnect()
         let next = try await HerdrCoreLinkTests.request(transport, "terminal.run", index: 1)
         XCTAssertEqual(next.params["cwd"], .string("/home/lab/src/api"))
@@ -3518,12 +3517,15 @@ final class RemuxRootModelTests: XCTestCase {
         await harness.model.refreshSessionsAndWait(for: pair.server.id)
         XCTAssertTrue(harness.model.beginNewWorkspace(for: pair.server.id))
         harness.model.updateDraft { $0.backend = .herdrCore }
+        // A tmux session is no Herdr core terminal to follow: home, whatever its pane's folder.
+        XCTAssertEqual(harness.model.herdrCoreNewSessionStart(on: pair.server.id), HerdrCoreNewSessionStart(folder: nil, name: "~"))
         let transport = try await heldHerdrCore(harness, on: pair.server.id, transports: transports)
         try await answerSecondLayoutRead(transport)
         async let saved = harness.model.saveAndConnect()
         let home = try await HerdrCoreLinkTests.request(transport, "machine.exec", index: 1)
         await transport.serve(HerdrCoreLinkTests.ranHome(home.id, "/home/lab"))
         let run = try await HerdrCoreLinkTests.request(transport, "terminal.run")
+        XCTAssertEqual(run.params["cwd"], .string("/home/lab"))
         guard case .string(let space)? = run.params["labels"]?["herdr.space"], case .string(let tab)? = run.params["labels"]?["herdr.tab"]
         else { return XCTFail("\(run.params)") }
         await transport.serve(CoreTest.frame(3, HerdrCoreLinkTests.created("t5", space: space, tab: tab)) + CoreTest.reply(run.id, #"{"address":"t5"}"#))

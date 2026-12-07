@@ -1736,21 +1736,11 @@ final class HerdrScreenModel {
     /// screen: Herdr sends a pane's directory whenever it changes, so it is read now, at the tap. A popup's is
     /// unknown, since Herdr sends only its panes'.
     func paneCurrentDirectory(from surfaceID: UUID) -> @Sendable () async throws -> String {
-        guard let directory = terminalScreenAdapter.paneID(for: surfaceID).flatMap(currentDirectory(ofPane:)) else {
+        guard let paneID = terminalScreenAdapter.paneID(for: surfaceID),
+              let snapshot, snapshot.bootID == layout?.bootID,
+              let directory = snapshot.currentDirectory(ofPane: paneID)
+        else {
             return { throw TerminalPreviewPathError.invalidCurrentDirectory }
-        }
-        return directory
-    }
-
-    /// The current directory of the pane in front (`screenPaneID`), read as a preview's pane's is; nil while there is
-    /// none, or Herdr hasn't said it.
-    func focusedPaneCurrentDirectory() -> (@Sendable () async throws -> String)? {
-        screenPaneID.flatMap(currentDirectory(ofPane:))
-    }
-
-    private func currentDirectory(ofPane paneID: String) -> (@Sendable () async throws -> String)? {
-        guard let snapshot, snapshot.bootID == layout?.bootID, let directory = snapshot.currentDirectory(ofPane: paneID) else {
-            return nil
         }
         return { directory }
     }

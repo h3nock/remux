@@ -1267,9 +1267,9 @@ final class HerdrCoreScreenModel {
 
     /// Where the terminal the screen shows is now (`HerdrCoreTerminal.folder`); nil while it shows none, or core hasn't
     /// said.
-    func focusedPaneCurrentDirectory() -> (@Sendable () async throws -> String)? {
+    var shownFolder: String? {
         guard let folder = view.shown.flatMap(record)?.folder, !folder.isEmpty else { return nil }
-        return { folder }
+        return folder
     }
 
     // MARK: - The pane
