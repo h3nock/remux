@@ -54,7 +54,8 @@ struct HerdrCoreDisplay: Encodable, Equatable, Sendable {
 /// terminal here, off the main thread and in the order it came, and core is credited for it once it is in, so a phone
 /// that falls behind holds back this stream alone. The renderer registered over the terminal is woken after each
 /// chunk. The terminal is handed to its owner once core's whole picture is in it (`HerdrCorePaintEnd`), so the renderer
-/// made for it starts from the screen and never shows history rows where the screen will be.
+/// made for it starts from the screen and never shows history rows where the screen will be; or at `pictureLimit` after
+/// core answered, whatever the stream is doing, and the rest of the picture then shows as it arrives.
 ///
 /// The terminal has one size on core, the grid of the typing viewer that typed, resized or focused last (`viewers.rs`
 /// `apply_size`), and its program draws for that grid. The phone's terminal is always at core's grid: the attach's,
@@ -139,10 +140,11 @@ actor HerdrCorePane: HerdrRendererHost {
     /// come, so a terminal holds that much only once that much output has scrolled off.
     static let scrollbackBytes = 10_000_000
 
-    /// How long the stream may say nothing before the terminal is shown with what of core's picture came: core sends
-    /// nothing for a picture its queue can't hold (`wire.rs` `Outbox::data`, 4 MiB), and a picture that ends otherwise
-    /// than `HerdrCorePaintEnd` knows would never be shown. Longer than a slow link's pauses mid-picture.
-    static let pictureQuiet = Duration.seconds(2)
+    /// How long after core answers the terminal waits for core's whole picture before it is shown with what came, so the
+    /// wait ends whatever the stream does: core sends nothing for a picture its queue can't hold (`wire.rs`
+    /// `Outbox::data`, 4 MiB), a picture may end otherwise than `HerdrCorePaintEnd` knows, and output that never stops
+    /// keeps a stream from going quiet. Chunks don't put it off; the end of the picture only shows the terminal sooner.
+    static let pictureLimit = Duration.seconds(2)
 
     nonisolated let address: String
     nonisolated let updates: AsyncStream<Event>
@@ -175,9 +177,7 @@ actor HerdrCorePane: HerdrRendererHost {
     /// The terminal was handed to the owner.
     private var announced = false
     private var paintEnd = HerdrCorePaintEnd()
-    /// When the stream last said something, its answer or a chunk, while the terminal waits for its picture.
-    private var lastHeard: ContinuousClock.Instant?
-    private let pictureQuiet: Duration
+    private let pictureLimit: Duration
     /// Bytes fed so far, for the trace.
     private var fed = 0
     private var ending: Ending?
@@ -191,7 +191,7 @@ actor HerdrCorePane: HerdrRendererHost {
         geometry: Geometry,
         display: HerdrCoreDisplay,
         copies: Bool,
-        pictureQuiet: Duration = HerdrCorePane.pictureQuiet,
+        pictureLimit: Duration = HerdrCorePane.pictureLimit,
         makeProducer: @escaping ProducerFactory = {
             try HerdrPaneProducer(
                 columns: $0, rows: $1, scrollbackBytes: HerdrCorePane.scrollbackBytes, images: false, answers: true,
@@ -205,7 +205,7 @@ actor HerdrCorePane: HerdrRendererHost {
         wanted = Mutex(Wanted(geometry: geometry, display: display))
         self.copies = Atomic(copies)
         self.display = display
-        self.pictureQuiet = pictureQuiet
+        self.pictureLimit = pictureLimit
         self.makeProducer = makeProducer
         (updates, continuation) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
     }
@@ -238,9 +238,11 @@ actor HerdrCorePane: HerdrRendererHost {
         // What changed while the attach was on its way goes now, the grid before any of the paint is read.
         apply()
         continuation.yield(.opened)
-        lastHeard = .now
-        let waiting = Task { await self.showOnceQuiet() }
-        defer { waiting.cancel() }
+        let limit = Task {
+            do { try await Task.sleep(for: self.pictureLimit) } catch { return }
+            self.announce(by: "limit")
+        }
+        defer { limit.cancel() }
         do {
             for try await event in attachment.events {
                 switch event {
@@ -455,33 +457,19 @@ actor HerdrCorePane: HerdrRendererHost {
             GhosttyRuntimeTrace.observeInboundData(Data(bytes), source: "herdrCore")
         }
         wake()
-        guard announced || paintEnd.ends(in: bytes) else {
-            lastHeard = .now
-            return
-        }
+        guard announced || paintEnd.ends(in: bytes) else { return }
         announce(by: "picture")
         continuation.yield(.changed)
     }
 
-    /// Hands the terminal to the owner, once: with core's whole picture in it, or with what came of it once the stream
-    /// stayed quiet.
+    /// Hands the terminal to the owner, once: with core's whole picture in it, or with what came of it by `pictureLimit`.
     private func announce(by cause: String) {
         guard !announced, ending == nil, let terminal, let grid else { return }
         announced = true
-        lastHeard = nil
         GhosttyRuntimeTrace.flowEvent(Self.flow, event: "pictured", fields: [
             "terminal": address, "bytes": "\(fed)", "by": cause,
         ])
         continuation.yield(.terminal(terminal, columns: grid.columns, rows: grid.rows))
-    }
-
-    /// Shows the terminal as it is once the stream has been quiet for `pictureQuiet` before its picture was complete.
-    private func showOnceQuiet() async {
-        while !announced, ending == nil, let heard = lastHeard {
-            let due = heard.advanced(by: pictureQuiet)
-            guard ContinuousClock.now < due else { return announce(by: "quiet") }
-            do { try await Task.sleep(until: due, clock: .continuous) } catch { return }
-        }
     }
 
     /// What the terminal wrote back goes to its program, behind everything queued before it: as AUTOMATIC_INPUT where

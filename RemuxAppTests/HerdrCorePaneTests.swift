@@ -205,30 +205,41 @@ final class HerdrCorePaneTests: XCTestCase {
         XCTAssertEqual(producers.fed, chunks.map { Array($0.utf8) })
     }
 
-    /// A picture that never ends as core ends it is shown once the stream has been quiet for a while: as when core
-    /// sends nothing for a picture too big for its queue (`wire.rs` `Outbox::data`), or a screen without the mode. Each
-    /// chunk starts the wait again; the terminal comes at the grid the attach asked.
-    func testAPictureThatDoesntEndIsShownOnceTheStreamIsQuiet() async throws {
-        for chunks in [[], ["$ "], ["1\r\n", "$ "]] {
+    /// A picture that never ends as core ends it is shown at the limit after core's answer, whatever the stream does
+    /// meanwhile: as when core sends nothing for a picture too big for its queue (`wire.rs` `Outbox::data`), a screen
+    /// without the mode, or output that doesn't stop. Chunks don't put the limit off; the terminal comes at the grid the
+    /// attach asked, and the chunks after it are told as they come.
+    func testAPictureThatDoesntEndIsShownAtTheLimitWhateverTheStreamDoes() async throws {
+        let limit = Duration.milliseconds(400)
+        // No chunk at all, one chunk and then nothing, and a chunk every 50 ms for 3 s, through the limit and past it.
+        for chunks in [0, 1, 60] {
             let (transport, connection) = try await opened()
             let pane = HerdrCorePane(
                 connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display, copies: true,
-                pictureQuiet: .milliseconds(300)
+                pictureLimit: limit
             )
             let running = Task { await pane.run() }
+            defer { running.cancel() }
             try await Self.waitForTheAttach(transport)
             let answered = ContinuousClock.now
-            await transport.serve(CoreTest.reply(1, Self.attached(channel: 4, columns: 50, rows: 41)) + (chunks.first.map { CoreTest.frame(4, $0) } ?? []))
-            if chunks.count > 1 {
-                try await Task.sleep(for: .milliseconds(200))
-                await transport.serve(CoreTest.frame(4, chunks[1]))
+            await transport.serve(CoreTest.reply(1, Self.attached(channel: 4, columns: 50, rows: 41)))
+            let output = Task {
+                for line in 0..<chunks {
+                    await transport.serve(CoreTest.frame(4, "\(line)\r\n"))
+                    try await Task.sleep(for: .milliseconds(50))
+                }
             }
+            defer { output.cancel() }
 
             let shown = await Self.next(pane.updates)
             let waited = ContinuousClock.now - answered
             guard case .terminal(_, 50, 41) = shown else { return XCTFail("\(chunks): got \(String(describing: shown))") }
-            XCTAssertGreaterThanOrEqual(waited, .milliseconds(chunks.count > 1 ? 500 : 300), "\(chunks)")
-            running.cancel()
+            XCTAssertGreaterThanOrEqual(waited, limit, "\(chunks)")
+            XCTAssertLessThan(waited, .seconds(2), "\(chunks): the chunks put the limit off")
+            if chunks > 1 {
+                let after = await Self.next(pane.updates, changes: true)
+                guard case .changed = after else { return XCTFail("got \(String(describing: after)) after the terminal") }
+            }
         }
     }
 
