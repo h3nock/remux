@@ -922,8 +922,8 @@ private struct GhosttyChromeDockButtonStyle: ButtonStyle {
 }
 
 /// "Latest Output": over a terminal whose history a person reads toward its live rows, the way back to them, centred
-/// above the toolbar. The system's own round button, glass from iOS 26 and bordered before it, showing only its
-/// arrow; its name is what VoiceOver reads.
+/// above the toolbar. The system's own round button, glass from iOS 26 and bordered on a material before it, showing
+/// only its arrow; its name is what VoiceOver reads.
 struct GhosttyLatestOutputButton: View {
     let action: () -> Void
 
@@ -943,7 +943,11 @@ struct GhosttyLatestOutputButton: View {
             if #available(iOS 26.0, *) {
                 content.buttonStyle(.glass)
             } else {
-                content.buttonStyle(.bordered)
+                // As floating controls were before Liquid Glass: on the regular material, its arrow in the label colour.
+                content
+                    .buttonStyle(.bordered)
+                    .tint(.primary)
+                    .background(.regularMaterial, in: Circle())
             }
         }
     }
