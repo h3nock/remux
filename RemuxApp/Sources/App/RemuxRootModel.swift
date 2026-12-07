@@ -587,6 +587,7 @@ final class RemuxRootModel: ObservableObject {
     }
 
     @Published private(set) var state: State = .loading {
+        willSet { keepShownTerminalArea() }
         didSet { reconcileRuntimeSelection() }
     }
     @Published private(set) var connectionSetup: ConnectionSetupState?
@@ -662,6 +663,9 @@ final class RemuxRootModel: ObservableObject {
     private var herdrCoreShownTerminals: [HerdrCoreSessionID: String] = [:]
     /// The terminal area a session New Session made opens with (`herdrCoreStartSize()`), until its screen is made.
     private var herdrCoreStartViewports: [HerdrCoreSessionID: (size: CGSize, scale: CGFloat)] = [:]
+    /// The area of the terminal last on screen, kept as the screen leaves it and as its session goes, for a Herdr core
+    /// session New Session starts where no terminal is (`herdrCoreStartSize()`).
+    private var lastTerminalArea: (size: CGSize, scale: CGFloat)?
     // Keep the user's order across library reloads, including reads started before a move.
     private var preferredServerOrder: [SavedServer.ID]?
     private var pendingServerOrder: [SavedServer.ID]?
@@ -875,19 +879,26 @@ final class RemuxRootModel: ObservableObject {
         return HerdrCoreNewSessionStart(folder: name == "~" ? nil : HerdrCoreListing.shownFolder(folder, home: home), name: name)
     }
 
-    /// What a new Herdr core session starts from, taken from the terminal on screen: the terminal area its screen opens
-    /// with, measured already, so it attaches without waiting for its view, whatever the kind of the session on screen,
-    /// as every kind's screen is the same view; and the size its terminal starts at (`HerdrCoreLink.newSpace`), the
-    /// phone's grid and display, which a Herdr core screen holds. Without one, core's own size, and the screen measures
-    /// first.
-    private func herdrCoreStartSize() -> (size: HerdrCoreScreenModel.NewSpaceSize?, viewport: (size: CGSize, scale: CGFloat)?)? {
-        guard case .terminal(let id) = state, let session = RemuxActiveSessionCollection.session(id, in: activeSessions),
-              let runtime = terminalRuntimes[TerminalRuntimeAttemptKey(session: session)]
+    /// What a new Herdr core session starts from: the terminal area of the terminal on screen, whatever its kind, as
+    /// every kind's screen is the same view, else of the one last on screen; its screen opens with it, measured already,
+    /// so it attaches without waiting for its view; and the size its terminal starts at (`HerdrCoreLink.newSpace`), that
+    /// area's grid and display, so its program never starts at core's own size to be resized as the screen attaches, which
+    /// a shell drawing its first prompt then shows as a prompt left at the old width. Nil before any terminal has been on
+    /// screen: core's own size, and the screen measures first.
+    private func herdrCoreStartSize() -> (size: HerdrCoreScreenModel.NewSpaceSize?, viewport: (size: CGSize, scale: CGFloat))? {
+        guard let area = shownRuntime?.terminalArea ?? lastTerminalArea else { return nil }
+        return (HerdrCoreScreenModel.NewSpaceSize(area: area, settings: terminalSettings), area)
+    }
+
+    /// The runtime of the session on screen; nil outside a terminal.
+    private var shownRuntime: TerminalRuntime? {
+        guard case .terminal(let id) = state, let session = RemuxActiveSessionCollection.session(id, in: activeSessions)
         else { return nil }
-        if case .herdrCore(let model) = runtime {
-            return (model.newSpaceSize, model.lastViewport)
-        }
-        return (nil, runtime.terminalArea)
+        return terminalRuntimes[TerminalRuntimeAttemptKey(session: session)]
+    }
+
+    private func keepShownTerminalArea() {
+        if let area = shownRuntime?.terminalArea { lastTerminalArea = area }
     }
 
     func beginEditServer(serverID: SavedServer.ID) async {
@@ -3341,6 +3352,7 @@ final class RemuxRootModel: ObservableObject {
         reason: TerminalRuntimeStopReason = .sessionEnded,
         where shouldStop: (TerminalRuntimeAttemptKey, TerminalRuntime) -> Bool
     ) {
+        keepShownTerminalArea()
         let removed = terminalRuntimes.filter(shouldStop)
         for (key, runtime) in removed {
             terminalRuntimes[key] = nil

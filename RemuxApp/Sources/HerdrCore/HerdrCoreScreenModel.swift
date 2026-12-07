@@ -788,19 +788,23 @@ final class HerdrCoreScreenModel {
         return nil
     }
 
-    /// Where a new terminal of the session starts: its folder, and the phone's grid and display while the screen is
-    /// measured.
+    /// The size a new space's terminal starts at (`HerdrCoreLink.newSpace`): the phone's grid and display, so its program
+    /// starts at the size its screen's attach asks for, as the desktop starts a new space's at its pane's.
     struct NewSpaceSize {
         let grid: (columns: UInt16, rows: UInt16)
         let display: HerdrCoreDisplay
-    }
 
-    /// The size a space made while this session is on screen starts at: the phone's grid and display, as a terminal
-    /// it starts in its own space has (`newTerminal`); nil before the screen is measured.
-    var newSpaceSize: NewSpaceSize? {
-        guard let measurement else { return nil }
-        let geometry = paneGeometry(measurement)
-        return NewSpaceSize(grid: (geometry.columns, geometry.rows), display: display(measurement))
+        /// For a screen whose terminal area is `area`: what a Herdr core screen measured there asks for (`paneGeometry`,
+        /// `display`) while its program is on the main screen, as a new shell is, measured with the terminal settings
+        /// `settings` by a runtime of its own, as the screen doesn't exist yet; nil if Ghostty can't measure it.
+        @MainActor
+        init?(area: (size: CGSize, scale: CGFloat), settings: TerminalSettings) {
+            guard let runtime = try? GhosttyKitRuntime(terminalSettings: settings),
+                  let measured = try? runtime.measureTmuxViewportLayout(size: area.size, scale: area.scale)
+            else { return nil }
+            grid = (measured.controlViewport.columns, measured.controlViewport.rows)
+            display = HerdrCoreDisplay(colors: try? runtime.terminalColors(), cell: measured.cellMetrics)
+        }
     }
 
     /// A terminal for tab `tab` of the space, as the desktop starts one (`spawn`) from `terminal`'s pane, at the phone's
