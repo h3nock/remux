@@ -49,8 +49,8 @@ final class TmuxScreenModel: ObservableObject {
     private var stopped = false
     private var initialViewport: TmuxControlViewport?
     private var lastSubmittedClientSize: TmuxSessionController.ClientSize?
-    /// The terminal area its screen last reported.
-    private(set) var lastViewport: (size: CGSize, scale: CGFloat)?
+    private var lastViewportPointSize: CGSize?
+    private var lastViewportScale: CGFloat?
 
     private let initialClientSize: TmuxSessionController.ClientSize?
 
@@ -193,7 +193,8 @@ final class TmuxScreenModel: ObservableObject {
     ) {
         guard !stopped else { return }
         guard let runtime else { return }
-        lastViewport = (size, scale)
+        lastViewportPointSize = size
+        lastViewportScale = scale
 
         do {
             guard let measurement = try runtime.measureTmuxViewportLayout(
@@ -318,8 +319,8 @@ final class TmuxScreenModel: ObservableObject {
         try runtime?.applyTerminalSettings(settings)
         currentTerminalSettings = settings
         session?.applyTerminalConfiguration(theme: settings.theme)
-        if let lastViewport {
-            prepareInitialViewport(size: lastViewport.size, scale: lastViewport.scale)
+        if let lastViewportPointSize, let lastViewportScale {
+            prepareInitialViewport(size: lastViewportPointSize, scale: lastViewportScale)
         }
     }
 

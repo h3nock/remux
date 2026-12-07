@@ -115,15 +115,6 @@ enum TerminalRuntime {
         }
     }
 
-    /// The terminal area its screen last reported: every kind's screen is the same view.
-    var terminalArea: (size: CGSize, scale: CGFloat)? {
-        switch self {
-        case .tmux(let model): model.lastViewport
-        case .herdr(let model): model.lastViewport
-        case .herdrCore(let model): model.lastViewport
-        }
-    }
-
     /// True when no connection is open or opening, so the root may replace the model.
     var isDisconnected: Bool {
         switch self {
@@ -587,7 +578,6 @@ final class RemuxRootModel: ObservableObject {
     }
 
     @Published private(set) var state: State = .loading {
-        willSet { keepShownTerminalArea() }
         didSet { reconcileRuntimeSelection() }
     }
     @Published private(set) var connectionSetup: ConnectionSetupState?
@@ -663,9 +653,8 @@ final class RemuxRootModel: ObservableObject {
     private var herdrCoreShownTerminals: [HerdrCoreSessionID: String] = [:]
     /// The terminal area a session New Session made opens with (`herdrCoreStartSize()`), until its screen is made.
     private var herdrCoreStartViewports: [HerdrCoreSessionID: (size: CGSize, scale: CGFloat)] = [:]
-    /// The area of the terminal last on screen, kept as the screen leaves it and as its session goes, for a Herdr core
-    /// session New Session starts where no terminal is (`herdrCoreStartSize()`).
-    private var lastTerminalArea: (size: CGSize, scale: CGFloat)?
+    /// The area a terminal has on screen now, whether one is shown or not (`updateTerminalArea`).
+    private var terminalArea: (size: CGSize, scale: CGFloat)?
     // Keep the user's order across library reloads, including reads started before a move.
     private var preferredServerOrder: [SavedServer.ID]?
     private var pendingServerOrder: [SavedServer.ID]?
@@ -879,26 +868,28 @@ final class RemuxRootModel: ObservableObject {
         return HerdrCoreNewSessionStart(folder: name == "~" ? nil : HerdrCoreListing.shownFolder(folder, home: home), name: name)
     }
 
-    /// What a new Herdr core session starts from: the terminal area of the terminal on screen, whatever its kind, as
-    /// every kind's screen is the same view, else of the one last on screen; its screen opens with it, measured already,
-    /// so it attaches without waiting for its view; and the size its terminal starts at (`HerdrCoreLink.newSpace`), that
-    /// area's grid and display, so its program never starts at core's own size to be resized as the screen attaches, which
-    /// a shell drawing its first prompt then shows as a prompt left at the old width. Nil before any terminal has been on
-    /// screen: core's own size, and the screen measures first.
+    /// The area a terminal has on screen now, whether one is shown or not: the window's, less its safe areas and the
+    /// toolbar (`RootView`).
+    func updateTerminalArea(size: CGSize, scale: CGFloat) {
+        terminalArea = (size, scale)
+    }
+
+    /// What a new Herdr core session starts from: the area a terminal has on screen now, which its screen opens with,
+    /// measured already, so it attaches without waiting for its view; and the size its terminal starts at
+    /// (`HerdrCoreLink.newSpace`), that area's grid and display, so its program never starts at core's own size to be
+    /// resized as the screen attaches, which a shell drawing its first prompt then shows as a prompt left at the old
+    /// width. A core screen on screen measured there has both; otherwise the runtime the renderer was warmed with
+    /// measures the area. Without one for the current settings, core's own size: no runtime is made and no file read
+    /// before the start goes.
     private func herdrCoreStartSize() -> (size: HerdrCoreScreenModel.NewSpaceSize?, viewport: (size: CGSize, scale: CGFloat))? {
-        guard let area = shownRuntime?.terminalArea ?? lastTerminalArea else { return nil }
-        return (HerdrCoreScreenModel.NewSpaceSize(area: area, settings: terminalSettings), area)
-    }
-
-    /// The runtime of the session on screen; nil outside a terminal.
-    private var shownRuntime: TerminalRuntime? {
-        guard case .terminal(let id) = state, let session = RemuxActiveSessionCollection.session(id, in: activeSessions)
-        else { return nil }
-        return terminalRuntimes[TerminalRuntimeAttemptKey(session: session)]
-    }
-
-    private func keepShownTerminalArea() {
-        if let area = shownRuntime?.terminalArea { lastTerminalArea = area }
+        guard let area = terminalArea else { return nil }
+        if case .terminal(let id) = state, let session = RemuxActiveSessionCollection.session(id, in: activeSessions),
+           case .herdrCore(let screen)? = terminalRuntimes[TerminalRuntimeAttemptKey(session: session)],
+           let size = screen.newSpaceSize(at: area) {
+            return (size, area)
+        }
+        let measured = GhosttyKitRuntime.measureWarmed(size: area.size, scale: area.scale, terminalSettings: terminalSettings)
+        return (measured.map { HerdrCoreScreenModel.NewSpaceSize($0.measurement, colors: $0.colors) }, area)
     }
 
     func beginEditServer(serverID: SavedServer.ID) async {
@@ -3352,7 +3343,6 @@ final class RemuxRootModel: ObservableObject {
         reason: TerminalRuntimeStopReason = .sessionEnded,
         where shouldStop: (TerminalRuntimeAttemptKey, TerminalRuntime) -> Bool
     ) {
-        keepShownTerminalArea()
         let removed = terminalRuntimes.filter(shouldStop)
         for (key, runtime) in removed {
             terminalRuntimes[key] = nil

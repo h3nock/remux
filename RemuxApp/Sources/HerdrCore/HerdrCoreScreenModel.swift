@@ -794,17 +794,19 @@ final class HerdrCoreScreenModel {
         let grid: (columns: UInt16, rows: UInt16)
         let display: HerdrCoreDisplay
 
-        /// For a screen whose terminal area is `area`: what a Herdr core screen measured there asks for (`paneGeometry`,
-        /// `display`) while its program is on the main screen, as a new shell is, measured with the terminal settings
-        /// `settings` by a runtime of its own, as the screen doesn't exist yet; nil if Ghostty can't measure it.
-        @MainActor
-        init?(area: (size: CGSize, scale: CGFloat), settings: TerminalSettings) {
-            guard let runtime = try? GhosttyKitRuntime(terminalSettings: settings),
-                  let measured = try? runtime.measureTmuxViewportLayout(size: area.size, scale: area.scale)
-            else { return nil }
-            grid = (measured.controlViewport.columns, measured.controlViewport.rows)
-            display = HerdrCoreDisplay(colors: try? runtime.terminalColors(), cell: measured.cellMetrics)
+        /// What a Herdr core screen measured as `measurement`, with the colours `colors`, asks for (`paneGeometry`,
+        /// `display`) while its program is on the main screen, as a new shell is.
+        init(_ measurement: GhosttyTerminalViewportMeasurement, colors: GhosttyTerminalColors?) {
+            grid = (measurement.controlViewport.columns, measurement.controlViewport.rows)
+            display = HerdrCoreDisplay(colors: colors, cell: measurement.cellMetrics)
         }
+    }
+
+    /// The size a space made while this session is on screen, at terminal area `area`, starts at; nil unless the
+    /// screen is measured at that area.
+    func newSpaceSize(at area: (size: CGSize, scale: CGFloat)) -> NewSpaceSize? {
+        guard let measurement, let lastViewport, lastViewport == area else { return nil }
+        return NewSpaceSize(measurement, colors: terminalColors)
     }
 
     /// A terminal for tab `tab` of the space, as the desktop starts one (`spawn`) from `terminal`'s pane, at the phone's
