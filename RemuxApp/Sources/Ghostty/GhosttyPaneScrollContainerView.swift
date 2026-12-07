@@ -325,9 +325,11 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
 
     /// Takes the pane to its live rows: with the scroll view's own animation, which a touch takes over as it does any
     /// scroll, or at once. The animation's end is where the live rows are then (`scrollViewDidEndScrollingAnimation`);
-    /// a scroll view already at its bottom has no animation to end, so it goes at once.
+    /// a scroll view already at its bottom has no animation to end, so it goes at once. A scroll still in motion stops
+    /// first, as input stops it (`stopScrolling`), or a fling coasting on would carry the pane back into history.
     private func scrollToLiveRows(animated: Bool) {
         guard let surface else { return }
+        stopScrolling()
         surface.refreshInteractionState()
         let bottom = max(0, scrollView.contentSize.height - max(bounds.height, 1))
         guard animated, surface.scrollRoute == .viewport, surface.scrollState.isScrolledBack,

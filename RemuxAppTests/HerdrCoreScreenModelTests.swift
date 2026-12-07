@@ -661,6 +661,23 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(offers.last, false)
         drag(scrollView.contentSize.height)
         XCTAssertEqual(offers.last, false, "offered at the live rows")
+
+        // Taken while a fling still coasts toward the live rows, it stops the fling, as input does, so the coasting
+        // doesn't carry the pane back into history.
+        drag(-600)
+        container.scrollViewWillBeginDragging(scrollView)
+        scrollView.contentOffset.y += 200
+        container.scrollViewDidEndDragging(scrollView, willDecelerate: true)
+        // The display link takes the scroll to the terminal.
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(offers.last, true)
+        scrollView.contentOffset.y += 40
+        adapter.scrollFocusedPaneToLiveRows(animated: true)
+        try await Self.waitUntil("the animation didn't reach the live rows") { !surface.scrollState.isScrolledBack }
+        container.scrollViewDidEndDecelerating(scrollView)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(surface.scrollState.isScrolledBack, "the fling carried the pane back into history")
+        XCTAssertEqual(offers.last, false)
     }
 
     // MARK: - A program's copy
