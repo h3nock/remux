@@ -45,14 +45,16 @@ struct HerdrCoreDisplay: Encodable, Equatable, Sendable {
 }
 
 /// One attach to a core terminal as an ordinary typing viewer, as Herdr's desktop attaches a pane (app `hc.rs`
-/// `attach`, `terminal.rs` `ingest`), without history. It owns the phone's terminal for it, the stream, and the
-/// stream's input route, and ends them together.
+/// `attach`, `terminal.rs` `ingest`), with the desktop's 2,000 rows of history. It owns the phone's terminal for it,
+/// the stream, and the stream's input route, and ends them together.
 ///
-/// Core sends the terminal's screen first, then its program's raw output (core `schema/README.md`, Attach streams).
-/// Each chunk is fed into the terminal here, off the main thread and in the order it came, and core is credited for it
-/// once it is in, so a phone that falls behind holds back this stream alone. The renderer registered over the terminal
-/// is woken after each chunk. The terminal is handed to its owner once core's first chunk is in it, so the renderer
-/// made for it starts from core's picture.
+/// Core sends the terminal's picture first, its history rows and then its screen, and then its program's raw output
+/// (core `schema/README.md`, Attach streams; `viewers.rs` `first_paint`). The phone's terminal keeps the history and
+/// what scrolls off after it, up to `scrollbackBytes`, and scrolls through it on the phone. Each chunk is fed into the
+/// terminal here, off the main thread and in the order it came, and core is credited for it once it is in, so a phone
+/// that falls behind holds back this stream alone. The renderer registered over the terminal is woken after each
+/// chunk. The terminal is handed to its owner once core's whole picture is in it (`HerdrCorePaintEnd`), so the renderer
+/// made for it starts from the screen and never shows history rows where the screen will be.
 ///
 /// The terminal has one size on core, the grid of the typing viewer that typed, resized or focused last (`viewers.rs`
 /// `apply_size`), and its program draws for that grid. The phone's terminal is always at core's grid: the attach's,
@@ -73,9 +75,11 @@ struct HerdrCoreDisplay: Encodable, Equatable, Sendable {
 /// (app `terminal.rs` `ingest`). A program never reads the phone's clipboard.
 actor HerdrCorePane: HerdrRendererHost {
     enum Event: Sendable {
-        /// The terminal, once core's first chunk is in it, at the grid core drew that for.
+        /// Core answered the attach: the stream is open, and its picture is on the way.
+        case opened
+        /// The terminal, once core's picture is in it, at the grid it has then.
         case terminal(HerdrRetainedTerminal, columns: UInt16, rows: UInt16)
-        /// The terminal took another grid core gave it, after its first chunk.
+        /// The terminal took another grid core gave it, after its picture.
         case resized(columns: UInt16, rows: UInt16)
         /// A chunk is in the terminal, so what its program shows may have changed, as a full-screen program's start.
         case changed
@@ -125,6 +129,21 @@ actor HerdrCorePane: HerdrRendererHost {
     /// The trace flow each pane's milestones go to.
     static let flow = "herdrCore.pane"
 
+    /// The rows of history each attach asks core for, as the desktop asks (app `hc.rs` `attach`).
+    static let historyRows = 2_000
+
+    /// The most history the phone's terminal keeps, in bytes of its own pages, the desktop's limit (app `vt.rs`
+    /// `SCROLLBACK_MAX_BYTES`): the rows an attach brings and what scrolls off after them, oldest dropped first. That is
+    /// 15,000 to 21,000 rows at a phone's 53 columns, and still 2,400 at the 400 a desktop's window can give core, so an
+    /// attach's 2,000 rows always fit, where 4 MB keeps fewer than 2,000 from 250 columns on. Pages are taken as rows
+    /// come, so a terminal holds that much only once that much output has scrolled off.
+    static let scrollbackBytes = 10_000_000
+
+    /// How long the stream may say nothing before the terminal is shown with what of core's picture came: core sends
+    /// nothing for a picture its queue can't hold (`wire.rs` `Outbox::data`, 4 MiB), and a picture that ends otherwise
+    /// than `HerdrCorePaintEnd` knows would never be shown. Longer than a slow link's pauses mid-picture.
+    static let pictureQuiet = Duration.seconds(2)
+
     nonisolated let address: String
     nonisolated let updates: AsyncStream<Event>
     private let continuation: AsyncStream<Event>.Continuation
@@ -153,7 +172,12 @@ actor HerdrCorePane: HerdrRendererHost {
     private var display: HerdrCoreDisplay
     /// Whether core heard the pane has the keys; a stream opens without them.
     private var focused = false
+    /// The terminal was handed to the owner.
     private var announced = false
+    private var paintEnd = HerdrCorePaintEnd()
+    /// When the stream last said something, its answer or a chunk, while the terminal waits for its picture.
+    private var lastHeard: ContinuousClock.Instant?
+    private let pictureQuiet: Duration
     /// Bytes fed so far, for the trace.
     private var fed = 0
     private var ending: Ending?
@@ -167,8 +191,12 @@ actor HerdrCorePane: HerdrRendererHost {
         geometry: Geometry,
         display: HerdrCoreDisplay,
         copies: Bool,
+        pictureQuiet: Duration = HerdrCorePane.pictureQuiet,
         makeProducer: @escaping ProducerFactory = {
-            try HerdrPaneProducer(columns: $0, rows: $1, images: false, answers: true, copies: true)
+            try HerdrPaneProducer(
+                columns: $0, rows: $1, scrollbackBytes: HerdrCorePane.scrollbackBytes, images: false, answers: true,
+                copies: true
+            )
         }
     ) {
         self.connection = connection
@@ -177,6 +205,7 @@ actor HerdrCorePane: HerdrRendererHost {
         wanted = Mutex(Wanted(geometry: geometry, display: display))
         self.copies = Atomic(copies)
         self.display = display
+        self.pictureQuiet = pictureQuiet
         self.makeProducer = makeProducer
         (updates, continuation) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
     }
@@ -208,6 +237,10 @@ actor HerdrCorePane: HerdrRendererHost {
         route.withLock { $0 = reply.channel }
         // What changed while the attach was on its way goes now, the grid before any of the paint is read.
         apply()
+        continuation.yield(.opened)
+        lastHeard = .now
+        let waiting = Task { await self.showOnceQuiet() }
+        defer { waiting.cancel() }
         do {
             for try await event in attachment.events {
                 switch event {
@@ -245,7 +278,7 @@ actor HerdrCorePane: HerdrRendererHost {
                     terminal: address,
                     cols: asked.geometry.columns,
                     rows: asked.geometry.rows,
-                    history: 0,
+                    history: Self.historyRows,
                     display: asked.display
                 ),
                 returning: HerdrCoreAttached.self
@@ -404,7 +437,7 @@ actor HerdrCorePane: HerdrRendererHost {
     // MARK: - Feeding
 
     private func take(_ bytes: [UInt8]) {
-        guard let producer, let terminal, let channel, let grid else { return }
+        guard let producer, let channel else { return }
         producer.allowCopies(copies.load(ordering: .relaxed))
         guard producer.feed(bytes) == GHOSTTY_TERMINAL_PRODUCER_RESULT_OK else { return end(.undrawable) }
         // Credit once the bytes are in the terminal, not as they arrive.
@@ -414,17 +447,41 @@ actor HerdrCorePane: HerdrRendererHost {
             GhosttyRuntimeTrace.flowEvent(Self.flow, event: "copied", fields: ["terminal": address, "bytes": "\(copy.utf8.count)"])
             continuation.yield(.copied(copy))
         }
+        if fed == 0 {
+            GhosttyRuntimeTrace.flowEvent(Self.flow, event: "firstBytes", fields: ["terminal": address, "bytes": "\(bytes.count)"])
+        }
         fed += bytes.count
         if GhosttyRuntimeTrace.latencyEnabled {
             GhosttyRuntimeTrace.observeInboundData(Data(bytes), source: "herdrCore")
         }
-        if !announced {
-            announced = true
-            GhosttyRuntimeTrace.flowEvent(Self.flow, event: "firstBytes", fields: ["terminal": address, "bytes": "\(bytes.count)"])
-            continuation.yield(.terminal(terminal, columns: grid.columns, rows: grid.rows))
-        }
         wake()
+        guard announced || paintEnd.ends(in: bytes) else {
+            lastHeard = .now
+            return
+        }
+        announce(by: "picture")
         continuation.yield(.changed)
+    }
+
+    /// Hands the terminal to the owner, once: with core's whole picture in it, or with what came of it once the stream
+    /// stayed quiet.
+    private func announce(by cause: String) {
+        guard !announced, ending == nil, let terminal, let grid else { return }
+        announced = true
+        lastHeard = nil
+        GhosttyRuntimeTrace.flowEvent(Self.flow, event: "pictured", fields: [
+            "terminal": address, "bytes": "\(fed)", "by": cause,
+        ])
+        continuation.yield(.terminal(terminal, columns: grid.columns, rows: grid.rows))
+    }
+
+    /// Shows the terminal as it is once the stream has been quiet for `pictureQuiet` before its picture was complete.
+    private func showOnceQuiet() async {
+        while !announced, ending == nil, let heard = lastHeard {
+            let due = heard.advanced(by: pictureQuiet)
+            guard ContinuousClock.now < due else { return announce(by: "quiet") }
+            do { try await Task.sleep(until: due, clock: .continuous) } catch { return }
+        }
     }
 
     /// What the terminal wrote back goes to its program, behind everything queued before it: as AUTOMATIC_INPUT where
@@ -466,6 +523,32 @@ actor HerdrCorePane: HerdrRendererHost {
         let rows: UInt16
         let history: Int
         let display: HerdrCoreDisplay
+    }
+}
+
+/// Finds where core's first picture ends on an attach's stream. Core gives no length for it, but writes the program's
+/// win32-input mode (`ESC[?9001h` or `l`) right after the screen and its title, ahead of anything else that changes
+/// the picture (`viewers.rs` `paint_state`, in every core since 0.1.11); the history and screen before it can't hold
+/// it, since core's formatter never writes the mode and a row's text has no escapes. What follows it, the status
+/// reports and the rest of a sequence the program had begun, draws nothing.
+struct HerdrCorePaintEnd {
+    private static let mode = Array("\u{1b}[?9001".utf8)
+    private var matched = 0
+
+    /// Whether `bytes`, the stream's next ones, end the picture; a mode cut between two chunks is found in the second.
+    mutating func ends(in bytes: [UInt8]) -> Bool {
+        for byte in bytes {
+            if matched == Self.mode.count {
+                if byte == UInt8(ascii: "h") || byte == UInt8(ascii: "l") { return true }
+                matched = 0
+            }
+            if byte == Self.mode[matched] {
+                matched += 1
+            } else {
+                matched = byte == Self.mode[0] ? 1 : 0
+            }
+        }
+        return false
     }
 }
 

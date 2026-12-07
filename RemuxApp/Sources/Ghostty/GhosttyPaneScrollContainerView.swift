@@ -103,6 +103,8 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     /// Called when the user scrolls the pane back, toward older content: the pane's history, or a program's own
     /// scrolling that takes the swipe as a mouse wheel or arrow keys.
     var onScrollBack: (() -> Void)?
+    /// Called when the user scrolls the pane's own history toward its live rows.
+    var onScrollTowardLiveRows: (() -> Void)?
     private let scrollView = UIScrollView()
     private let contentView = UIView()
     private let rendererRecoveryImageView = UIImageView()
@@ -116,6 +118,8 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     private var isApplyingProgrammaticUpdate = false
     private var lastAppliedScrollRoute: GhosttySurfaceScrollRoute?
     private var isUserViewportScrolling = false
+    /// The scroll view animates to the live rows (`scrollToLiveRows`).
+    private var isReturningToLiveRows = false
     private var lastSentViewportScrollPosition: GhosttyPaneScrollPosition?
     private var submitRouteForwardedMouseScroll: ((UUID, GhosttySurfaceMouseScrollEvent) -> GhosttyMouseInputSubmissionOutcome)?
     private var submitRouteForwardedMousePosition: ((UUID, CGPoint, GhosttySurfaceKeyEvent.Mods) -> GhosttyMouseInputSubmissionOutcome)?
@@ -205,6 +209,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
             haltPhysicsScroll()
             self.surface?.onScrollStateChange = nil
             self.surface?.onStopScrolling = nil
+            self.surface?.onScrollToLiveRows = nil
             self.surface?.onRendererRecoveryChange = nil
             resetViewportScrollInteractionState()
             self.surface = surface
@@ -222,6 +227,10 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
             surface.onStopScrolling = { [weak self, weak surface] in
                 guard let self, self.surface === surface else { return }
                 self.stopScrolling()
+            }
+            surface.onScrollToLiveRows = { [weak self, weak surface] animated in
+                guard let self, self.surface === surface else { return }
+                self.scrollToLiveRows(animated: animated)
             }
             surface.onRendererRecoveryChange = { [weak self, weak surface] in
                 guard let self, self.surface === surface else { return }
@@ -260,6 +269,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         haltPhysicsScroll()
         surface.onScrollStateChange = nil
         surface.onStopScrolling = nil
+        surface.onScrollToLiveRows = nil
         surface.onRendererRecoveryChange = nil
         self.surface = nil
         submitRouteForwardedMouseScroll = nil
@@ -299,7 +309,32 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         }
 
         guard surface?.scrollRoute == .viewport else { return }
+        // A touch takes over a return to the live rows, as it stops any scroll in motion.
+        isReturningToLiveRows = false
         isUserViewportScrolling = true
+    }
+
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        guard scrollView === self.scrollView, isReturningToLiveRows else { return }
+        isReturningToLiveRows = false
+        flushPendingViewportScrollOffset()
+        // Output that came during the animation moved the live rows past where it ended.
+        surface?.scrollViewportToBottom()
+        synchronizeFromSurface()
+    }
+
+    /// Takes the pane to its live rows: with the scroll view's own animation, which a touch takes over as it does any
+    /// scroll, or at once. The animation's end is where the live rows are then (`scrollViewDidEndScrollingAnimation`);
+    /// a scroll view already at its bottom has no animation to end, so it goes at once.
+    private func scrollToLiveRows(animated: Bool) {
+        guard let surface else { return }
+        surface.refreshInteractionState()
+        let bottom = max(0, scrollView.contentSize.height - max(bounds.height, 1))
+        guard animated, surface.scrollRoute == .viewport, surface.scrollState.isScrolledBack,
+              !isActiveViewportScrollInteraction, abs(scrollView.contentOffset.y - bottom) >= 1
+        else { return surface.scrollViewportToBottom() }
+        isReturningToLiveRows = true
+        scrollView.setContentOffset(CGPoint(x: 0, y: bottom), animated: true)
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
@@ -536,6 +571,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
 
     private func resetViewportScrollInteractionState() {
         isUserViewportScrolling = false
+        isReturningToLiveRows = false
         lastSentViewportScrollPosition = nil
         lastForwardedScrollAt = nil
         lastRemoteLinesFromBottom = nil
@@ -546,6 +582,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     private var isActiveViewportScrollInteraction: Bool {
         guard surface?.scrollRoute == .viewport else { return false }
         return isUserViewportScrolling ||
+            isReturningToLiveRows ||
             scrollView.isTracking ||
             scrollView.isDragging ||
             scrollView.isDecelerating
@@ -568,6 +605,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
             scrollView.setContentOffset(scrollView.contentOffset, animated: false)
         }
         isUserViewportScrolling = false
+        isReturningToLiveRows = false
         synchronizeFromSurface()
     }
 
@@ -611,7 +649,11 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
             row: position.row,
             cellOffset: position.cellOffset
         )
-        if isTowardHistory { onScrollBack?() }
+        if isTowardHistory {
+            onScrollBack?()
+        } else {
+            onScrollTowardLiveRows?()
+        }
         return true
     }
 

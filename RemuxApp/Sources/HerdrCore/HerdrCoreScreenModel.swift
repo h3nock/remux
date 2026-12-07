@@ -90,7 +90,9 @@ final class HerdrCoreScreenModel {
         /// Made for a kept terminal's next program, after an attach that waited for it.
         let resumes: Bool
         let pane: HerdrCorePane
-        /// The terminal it shows, once core's first chunk is in it.
+        /// Core answered it.
+        var isOpen = false
+        /// The terminal it shows, once core's picture is in it.
         var terminal: HerdrRetainedTerminal?
         /// That terminal's grid, core's: the grid asked, until the pane says another.
         var grid: (columns: UInt16, rows: UInt16)
@@ -283,7 +285,7 @@ final class HerdrCoreScreenModel {
     private var isReattaching: Bool {
         guard let surface, let attempt, attempt.address == surface.address, attempt.generation == surface.generation
         else { return false }
-        return attempt.ending == nil && attempt.terminal == nil
+        return attempt.ending == nil && !attempt.isOpen
     }
 
     // MARK: - The link
@@ -436,6 +438,8 @@ final class HerdrCoreScreenModel {
     private func handle(_ event: HerdrCorePane.Event, of attempt: Attempt) {
         guard !stopped, self.attempt === attempt else { return }
         switch event {
+        case .opened:
+            attempt.isOpen = true
         case .terminal(let terminal, let columns, let rows):
             attempt.terminal = terminal
             attempt.grid = (columns, rows)
@@ -446,12 +450,16 @@ final class HerdrCoreScreenModel {
         case .resized(let columns, let rows):
             attempt.grid = (columns, rows)
             attachedSurface?.grid = (columns, rows)
+            attachedSurface?.renderer.refreshInteractionState()
             updatePane()
             reconcileProgramKeyboardRows()
             didChange()
             return
         case .changed:
-            // A program entering or leaving the alternate screen changes nothing else the screen shows.
+            // The terminal's history and where a scroll goes follow its output, as a tmux pane's do with each change
+            // (`TmuxTerminalSession.handleActivePaneChanged`); a program entering or leaving the alternate screen
+            // changes nothing else the screen shows.
+            attachedSurface?.renderer.refreshInteractionState()
             reconcileProgramKeyboardRows()
             return
         case .copied(let text):

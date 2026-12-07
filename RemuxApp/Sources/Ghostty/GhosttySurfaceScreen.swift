@@ -66,6 +66,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var model: Model
     private let composer: GhosttyComposerModel
     private let presentation: GhosttySurfaceScreenPresentation
@@ -104,6 +105,8 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
     @State private var attachmentPhotoSelections: [PhotosPickerItem] = []
     @State private var attachmentPreviewRequest: AttachmentPreviewRequest?
     @State private var attachmentNotice: GhosttyAttachmentNotice?
+    /// The reader scrolls the focused pane's history toward its live rows (`onLiveRowsOffer`).
+    @State private var isLiveRowsOffered = false
     @State private var composerRevision: UInt64 = 0
 #if DEBUG
     @State private var uiTestKeyboardWillHideCount = 0
@@ -295,6 +298,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                             projection: screenProjection.viewport,
                             canvasSize: terminalViewportSize,
                             onScrollBack: handleScrollBack,
+                            onLiveRowsOffer: model.offersLatestOutput ? { isLiveRowsOffered = $0 } : nil,
                             terminalTheme: presentation.terminalTheme,
                             trackpadDriver: trackpadDriver,
                             onSurfaceTap: handleSurfaceTap,
@@ -493,7 +497,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                 shortcutPaletteLayer()
             }
             .overlay(alignment: .bottom) {
-                attachmentNoticeLayer()
+                bottomFloatingLayer()
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 Color.clear
@@ -1474,6 +1478,31 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
             // button touched.
             .transition(.scale(scale: 0.6, anchor: .bottomLeading).combined(with: .opacity))
         }
+    }
+
+    /// What floats above the toolbar over the terminal: an attachment's notice, else "Latest Output".
+    private func bottomFloatingLayer() -> some View {
+        ZStack(alignment: .bottom) {
+            latestOutputLayer()
+            attachmentNoticeLayer()
+        }
+    }
+
+    /// "Latest Output", while the reader scrolls a pane's own history back down toward its live rows, as the
+    /// session's model offers it; tapping it scrolls there. It fades as it comes and goes, at once under Reduce Motion.
+    private func latestOutputLayer() -> some View {
+        let isShown = isLiveRowsOffered && attachmentNotice == nil
+        return ZStack {
+            if isShown {
+                GhosttyLatestOutputButton {
+                    model.scrollFocusedPaneToLiveRows(animated: !reduceMotion)
+                }
+                // 12 pt from the toolbar to the capsule.
+                .padding(.bottom, 12 - GhosttyLatestOutputButton.touchMargin)
+                .transition(.opacity)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isShown)
     }
 
     @ViewBuilder

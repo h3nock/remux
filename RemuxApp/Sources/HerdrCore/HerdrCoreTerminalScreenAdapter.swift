@@ -302,6 +302,13 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
         managedSurface?.scrollViewportToBottom()
     }
 
+    /// The terminal keeps its history on the phone (`HerdrCorePane.scrollbackBytes`), so reading it offers the way back.
+    var offersLatestOutput: Bool { true }
+
+    func scrollFocusedPaneToLiveRows(animated: Bool) {
+        managedSurface?.scrollToLiveRows(animated: animated)
+    }
+
     func sendPasteToFocusedSurface(_ text: String) -> FocusedTerminalInputSubmissionResult {
         guard let surface = inputSurface else { return .transportUnavailable }
         return paste(text, into: surface)

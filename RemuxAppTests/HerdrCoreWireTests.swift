@@ -434,6 +434,16 @@ enum CoreTest {
         frame(channel, Array(text.utf8))
     }
 
+    /// An attach's first picture as core ends it: the screen, then the program's win32-input mode (`viewers.rs`
+    /// `paint_state`).
+    static func painted(_ screen: String) -> String {
+        screen + "\u{1b}[?9001l"
+    }
+
+    static func paint(_ channel: UInt32, _ screen: String) -> [UInt8] {
+        frame(channel, painted(screen))
+    }
+
     static func frame(_ channel: UInt32, _ payload: [UInt8]) -> [UInt8] {
         HerdrCoreFrame.data(channel, payload).bytes
     }

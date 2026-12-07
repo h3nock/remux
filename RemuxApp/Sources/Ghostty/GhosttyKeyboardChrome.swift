@@ -921,7 +921,66 @@ private struct GhosttyChromeDockButtonStyle: ButtonStyle {
     }
 }
 
+/// "Latest Output": over a terminal whose history a person reads toward its live rows, the way back to them, centred
+/// above the toolbar. The toolbar's button height and press, in a 44 pt touch area, on the denser glass of a control
+/// that floats over text.
+struct GhosttyLatestOutputButton: View {
+    /// What the 38 pt capsule leaves of the 44 pt touch area above and below it.
+    static let touchMargin = (44 - GhosttyKeyboardChromeSizing.dockButtonHeight) / 2
+
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                Image(systemName: "arrow.down")
+                    .imageScale(.small)
+                Text("Latest Output")
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(GhosttyPhoneChromePalette.chromeForeground)
+            .lineLimit(1)
+            .padding(.horizontal, 16)
+            .frame(minHeight: GhosttyKeyboardChromeSizing.dockButtonHeight)
+            .ghosttyFloatingGlass(in: Capsule())
+            .padding(.vertical, Self.touchMargin)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityIdentifier("terminal.latestOutput")
+    }
+
+    /// The toolbar's buttons' press: a light haptic as the finger lands, and the face pressed in.
+    private struct PressStyle: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            GhosttyChromePressBody(
+                isPressed: configuration.isPressed,
+                isEnabled: true,
+                onPressDown: { Haptic.chromeControlPress() }
+            ) {
+                configuration.label
+            }
+        }
+    }
+}
+
 extension View {
+    /// The toolbar's glass made denser, for a control floating over a terminal's text: tinted with the system
+    /// background at 55 %, so its label holds over rows passing under it, with the toolbar's hairline; a material
+    /// before iOS 26.
+    @ViewBuilder
+    func ghosttyFloatingGlass<S: InsettableShape>(in shape: S) -> some View {
+        if #available(iOS 26.0, *) {
+            self
+                .glassEffect(.regular.tint(Color(uiColor: .systemBackground).opacity(0.55)), in: shape)
+                .overlay { shape.strokeBorder(GhosttyPhoneChromePalette.toolbarGlassStroke, lineWidth: 0.75) }
+        } else {
+            self
+                .background(.regularMaterial, in: shape)
+                .overlay { shape.strokeBorder(GhosttyPhoneChromePalette.toolbarStroke, lineWidth: 1) }
+        }
+    }
+
     /// The toolbar's glass: tinted Liquid Glass with its hairline and shadow, or a solid fill before iOS 26.
     /// `isInteractive` lets the glass answer touches, as the toolbar's buttons do.
     @ViewBuilder
