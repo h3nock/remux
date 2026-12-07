@@ -318,6 +318,14 @@ struct SessionDiscoveryState: Equatable {
     }
 }
 
+/// What New Session says of a Herdr core session before Start (`RemuxRootModel.herdrCoreNewSessionStart(on:)`).
+struct HerdrCoreNewSessionStart: Equatable {
+    /// The folder its terminal starts in, as a shell prompt writes it; nil for the home folder.
+    let folder: String?
+    /// What it is called until it is named, as the list will call it (`HerdrCoreListing.folderName`).
+    let name: String
+}
+
 /// Discovery on one server: one state per backend. All run over the server's SSH connection, so a host
 /// key to review stops all of them. A refresh lists tmux's and the Herdr TUI's sessions once; Herdr core's follow
 /// its link, which lists them again whenever they change while something uses it.
@@ -518,6 +526,13 @@ final class RemuxRootModel: ObservableObject {
         var draft: TmuxConnectionDraft
         var validation: TmuxConnectionDraftValidation
         var submissionIssue: SubmissionIssue?
+        /// Why New Session's last Start of a Herdr core session left none, in words for the person, until the next Start
+        /// or a change to the form.
+        var startFailure: String?
+        /// The folder of the terminal on screen when New Session began over a Herdr core session on its computer, where a
+        /// Herdr core session started from it starts (`RemuxRootModel.herdrCoreFolderInFront(on:)`); nil, the home
+        /// folder, for any other.
+        var startFolder: String?
         let mode: SetupMode
         /// The draft as the setup began.
         let initialDraft: TmuxConnectionDraft
@@ -626,6 +641,10 @@ final class RemuxRootModel: ObservableObject {
     )
     /// The terminal each Herdr core session showed last, which it shows again when it next opens.
     private var herdrCoreShownTerminals: [HerdrCoreSessionID: String] = [:]
+    /// The terminal area a session New Session made opens with (`herdrCoreStartSize()`), until its screen is made.
+    private var herdrCoreStartViewports: [HerdrCoreSessionID: (size: CGSize, scale: CGFloat)] = [:]
+    /// The area a terminal has on screen now, whether one is shown or not (`updateTerminalArea`).
+    private var terminalArea: (size: CGSize, scale: CGFloat)?
     // Keep the user's order across library reloads, including reads started before a move.
     private var preferredServerOrder: [SavedServer.ID]?
     private var pendingServerOrder: [SavedServer.ID]?
@@ -786,19 +805,72 @@ final class RemuxRootModel: ObservableObject {
             backend: backend,
             sessionName: backend.defaultSessionName
         )
-        connectionSetup = ConnectionSetupState(
+        var setup = ConnectionSetupState(
             draft: TmuxConnectionDraft(server: server, workspace: workspace),
             mode: .newWorkspace(serverID)
         )
+        setup.startFolder = herdrCoreFolderInFront(on: serverID)
+        connectionSetup = setup
         return true
     }
 
-    /// A new session starts on the kind New Session makes that was most recently opened on its server, else tmux.
+    /// The folder of the terminal a Herdr core session of the server shows, where New Session starts a Herdr core
+    /// session made from it, as the desktop's `space.new` starts in the focused pane's folder (app `window.rs`
+    /// `new_space`); nil, the home folder, from anything else, as another kind of session has no Herdr core terminal.
+    private func herdrCoreFolderInFront(on serverID: SavedServer.ID) -> String? {
+        guard case .terminal(let id) = state, let model = herdrCoreModel(of: id), model.target.server.id == serverID
+        else { return nil }
+        return model.shownFolder
+    }
+
+    /// A new session starts on the kind New Session makes there that was most recently opened on its server, else tmux.
     private func lastUsedBackend(on serverID: SavedServer.ID) -> SessionBackend {
-        library.workspaces
-            .filter { $0.serverID == serverID && SessionBackend.madeInRemux.contains($0.backend) }
+        let kinds = newSessionKinds(on: serverID)
+        return library.workspaces
+            .filter { $0.serverID == serverID && kinds.contains($0.backend) }
             .max { $0.lastOpenedAt < $1.lastOpenedAt }?
             .backend ?? .tmux
+    }
+
+    /// The kinds New Session makes on the server: tmux and the Herdr TUI, and Herdr core once its core has listed its
+    /// sessions, which it goes on offering while the link drops and comes back.
+    func newSessionKinds(on serverID: SavedServer.ID) -> [SessionBackend] {
+        let runsCore = sessionDiscovery(for: serverID).herdrCore.lastSuccessfulSessions != nil
+        return SessionBackend.namedInRemux + (runsCore ? [.herdrCore] : [])
+    }
+
+    /// What New Session says of a Herdr core session it would start on the server now.
+    func herdrCoreNewSessionStart(on serverID: SavedServer.ID) -> HerdrCoreNewSessionStart {
+        guard let setup = connectionSetup, setup.mode == .newWorkspace(serverID), let folder = setup.startFolder else {
+            return HerdrCoreNewSessionStart(folder: nil, name: "~")
+        }
+        let home = herdrCoreLinks.link(serverID)?.home
+        let name = HerdrCoreListing.folderName(folder, home: home)
+        return HerdrCoreNewSessionStart(folder: name == "~" ? nil : HerdrCoreListing.shownFolder(folder, home: home), name: name)
+    }
+
+    /// The area a terminal has on screen now, whether one is shown or not: the window's, less its safe areas and the
+    /// toolbar (`RootView`).
+    func updateTerminalArea(size: CGSize, scale: CGFloat) {
+        terminalArea = (size, scale)
+    }
+
+    /// What a new Herdr core session starts from: the area a terminal has on screen now, which its screen opens with,
+    /// measured already, so it attaches without waiting for its view; and the size its terminal starts at
+    /// (`HerdrCoreLink.newSpace`), that area's grid and display, so its program never starts at core's own size to be
+    /// resized as the screen attaches, which a shell drawing its first prompt then shows as a prompt left at the old
+    /// width. A core screen on screen measured there has both; otherwise the runtime the renderer was warmed with
+    /// measures the area. Without one for the current settings, core's own size: no runtime is made and no file read
+    /// before the start goes.
+    private func herdrCoreStartSize() -> (size: HerdrCoreScreenModel.NewSpaceSize?, viewport: (size: CGSize, scale: CGFloat))? {
+        guard let area = terminalArea else { return nil }
+        if case .terminal(let id) = state, let session = RemuxActiveSessionCollection.session(id, in: activeSessions),
+           case .herdrCore(let screen)? = terminalRuntimes[TerminalRuntimeAttemptKey(session: session)],
+           let size = screen.newSpaceSize(at: area) {
+            return (size, area)
+        }
+        let measured = GhosttyKitRuntime.measureWarmed(size: area.size, scale: area.scale, terminalSettings: terminalSettings)
+        return (measured.map { HerdrCoreScreenModel.NewSpaceSize($0.measurement, colors: $0.colors) }, area)
     }
 
     func beginEditServer(serverID: SavedServer.ID) async {
@@ -873,7 +945,7 @@ final class RemuxRootModel: ObservableObject {
         guard
             let server = library.server(id: serverID),
             let workspace = library.workspace(id: workspaceID),
-            SessionBackend.madeInRemux.contains(workspace.backend)
+            SessionBackend.namedInRemux.contains(workspace.backend)
         else {
             return
         }
@@ -892,6 +964,7 @@ final class RemuxRootModel: ObservableObject {
         guard var setup = connectionSetup else { return }
         mutation(&setup.draft)
         setup.submissionIssue = nil
+        setup.startFailure = nil
         connectionSetup = setup
     }
 
@@ -1052,8 +1125,27 @@ final class RemuxRootModel: ObservableObject {
 
     @discardableResult
     func saveAndConnect() async -> SavedServer.ID? {
-        guard let setup = connectionSetup else { return nil }
-        guard let action = beginSetupAction() else { return nil }
+        await submitSetup().value
+    }
+
+    /// Start in a setup sheet: saves what the setup says and opens what it made, as the task returned does, with what
+    /// `saveAndConnect()` returns. The action is taken before this returns, so a second tap starts nothing, and a Herdr
+    /// core New Session's start goes to core then too (`HerdrCoreLink.newSpace`), without waiting for the rest of the
+    /// tap, such as the keyboard going down.
+    func submitSetup() -> Task<SavedServer.ID?, Never> {
+        guard let setup = connectionSetup, let action = beginSetupAction() else { return Task { nil } }
+        if case .newWorkspace(let serverID) = setup.mode, setup.draft.backend == .herdrCore {
+            let starting = startHerdrCoreSession(setup, serverID: serverID, action: action)
+            return Task {
+                await starting.value
+                finishSetupAction(action)
+                return nil
+            }
+        }
+        return Task { await save(setup, action: action) }
+    }
+
+    private func save(_ setup: ConnectionSetupState, action: SetupAction) async -> SavedServer.ID? {
         defer { finishSetupAction(action) }
 
         switch setup.mode {
@@ -1469,6 +1561,56 @@ final class RemuxRootModel: ObservableObject {
         }
     }
 
+    /// New Session's Start for a Herdr core session: a space made on the server's core (`HerdrCoreLink.newSpace`), named
+    /// as typed, else by the folder it started in, starting in the setup's `startFolder`, else the home folder, at
+    /// `herdrCoreStartSize()`. The start goes now, and the server's sign-in is read while core answers. Once core
+    /// lists its terminal running, the sheet closes and the session opens, as a new tmux session does, its screen
+    /// measured already, so it attaches at once while the layout takes the space; and once the session is saved, its
+    /// screen hears the terminal it was made with, which may still fail to start: the screen says so, and the session
+    /// goes from the library as a closed space goes (`HerdrCoreScreenModel.made(with:forget:)`). Otherwise the sheet
+    /// stays, with what was typed, and says why: nothing was asked, core refused the start, or its terminal ended as it
+    /// started; or core didn't answer, or may start it yet, and the start isn't asked again.
+    private func startHerdrCoreSession(_ setup: ConnectionSetupState, serverID: SavedServer.ID, action: SetupAction) -> Task<Void, Never> {
+        guard let server = library.server(id: serverID) else { return Task {} }
+        var asking = setup
+        asking.startFailure = nil
+        connectionSetup = asking
+        let start = herdrCoreStartSize()
+        let named = setup.draft.herdrCoreSessionName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let making = herdrCoreLinks.link(serverID)?.newSpace(
+            named: named, in: setup.startFolder, grid: start?.size?.grid, display: start?.size?.display
+        )
+        let signing = Task { try await resolveSSHAuth(for: server) }
+        return Task {
+            let made = await making?.value ?? .failed(HerdrCoreNewSpace.disconnected)
+            GhosttyRuntimeTrace.flowEvent(HerdrCoreLinks.flow(serverID), event: "newSession", fields: ["outcome": "\(made)"])
+            guard isCurrentSetupAction(action) else { return }
+            let failure: String
+            switch made {
+            case .made(let session, let terminal, let folder):
+                finishSetupSession(action.setupID)
+                let name = named.isEmpty ? HerdrCoreListing.folderName(folder, home: herdrCoreLinks.link(serverID)?.home) : named
+                let workspace = SavedWorkspace(serverID: serverID, backend: .herdrCore, sessionName: name, core: session)
+                guard let sshAuth = await signIn(server, for: workspace.id, by: { try await signing.value }) else { return }
+                herdrCoreStartViewports[session] = start?.viewport
+                await open(server: server, workspace: workspace, sshAuth: sshAuth)
+                herdrCoreStartViewports[session] = nil
+                // Once the session is saved, so that it is forgotten after, not saved again.
+                herdrCoreModel(of: workspace.id)?.made(with: terminal) { [weak self] in
+                    self?.forgetClosedSpace(workspace.id)
+                }
+                return
+            case .unanswered:
+                failure = "Herdr core didn't answer. If the session started, it’s listed with the others."
+            case .failed(let reason):
+                failure = reason
+            }
+            guard var current = connectionSetup else { return }
+            current.startFailure = failure
+            connectionSetup = current
+        }
+    }
+
     private func saveWorkspace(
         _ setup: ConnectionSetupState,
         serverID: SavedServer.ID,
@@ -1577,17 +1719,31 @@ final class RemuxRootModel: ObservableObject {
             break
         }
 
-        let sshAuth: ResolvedSSHAuth
+        guard let sshAuth = await signIn(server, for: workspaceID, by: { try await self.resolveSSHAuth(for: server) }) else { return }
+        var openedWorkspace = workspace
+        // A Herdr core space's name can change, and its rows show it as last listed.
+        if let listed = sessionDiscovery(for: server.id).session(workspace.locator) {
+            openedWorkspace.sessionName = listed.name
+        }
+        await open(server: server, workspace: openedWorkspace, sshAuth: sshAuth)
+    }
+
+    /// The sign-in a session opens with, as `resolving` reads it; nil once a failure has been taken care of: without
+    /// its saved key the server needs another one, which Edit Server takes, and anything else fails as an open does.
+    private func signIn(
+        _ server: SavedServer,
+        for workspaceID: SavedWorkspace.ID,
+        by resolving: () async throws -> ResolvedSSHAuth
+    ) async -> ResolvedSSHAuth? {
         do {
-            sshAuth = try await resolveSSHAuth(for: server)
+            return try await resolving()
         } catch SSHAuthResolverError.missingCredential {
-            // Without its saved key the server needs another one, which Edit Server takes.
             let savedWorkspaceID = library.workspace(id: workspaceID) == nil ? nil : workspaceID
             await beginEditServer(serverID: server.id, reconnectWorkspaceID: savedWorkspaceID)
-            return
+            return nil
         } catch {
             GhosttyRuntimeTrace.flowEnd(
-                flow,
+                sessionOpenFlowID(workspaceID),
                 event: "model.connect.authResolutionFailed",
                 fields: [
                     "workspaceID": workspaceID.uuidString,
@@ -1596,20 +1752,17 @@ final class RemuxRootModel: ObservableObject {
                 ]
             )
             transitionToFailed(error)
-            return
+            return nil
         }
+    }
 
+    /// Activates the session, then saves it as opened now. Activated before the bookkeeping so the screen builds while
+    /// lastOpenedAt is saved and the library reloads. The awaits stay sequential in this call so a later delete or edit
+    /// cannot interleave with a dangling save and resurrect a removed profile.
+    private func open(server: SavedServer, workspace: SavedWorkspace, sshAuth: ResolvedSSHAuth) async {
+        let flow = sessionOpenFlowID(workspace.id)
         var openedWorkspace = workspace
         openedWorkspace.lastOpenedAt = Date()
-        // A Herdr core space's name can change, and its rows show it as last listed.
-        if let listed = sessionDiscovery(for: server.id).session(workspace.locator) {
-            openedWorkspace.sessionName = listed.name
-        }
-
-        // Activate before the bookkeeping so the screen builds while
-        // lastOpenedAt is saved and the library reloads. The awaits stay
-        // sequential in this call so a later delete or edit cannot interleave
-        // with a dangling save and resurrect a removed profile.
         do {
             try activate(server: server, workspace: openedWorkspace, sshAuth: sshAuth)
         } catch {
@@ -1975,20 +2128,6 @@ final class RemuxRootModel: ObservableObject {
         herdrCoreModelOnScreen(workspaceID)?.close(question)
     }
 
-    /// Makes a space on the server's Herdr core (`HerdrCoreLink.newSpace`), named `name`, empty for one called by its
-    /// folder: where the terminal on screen is, at its grid, when a session of that core shows one, as the desktop's
-    /// `space.new` starts in the focused pane's folder on the same machine (app `window.rs` `new_space`); else in the
-    /// home folder. The space opens as any space the server lists does; where a person asks for one is still to be
-    /// chosen (N12b).
-    func makeHerdrCoreSpace(on serverID: SavedServer.ID, named name: String) async -> HerdrCoreNewSpace {
-        guard let link = herdrCoreLinks.link(serverID) else { return .failed(HerdrCoreNewSpace.disconnected) }
-        var here: HerdrCoreScreenModel.Start?
-        if case .terminal(let id) = state, let model = herdrCoreModel(of: id), model.target.server.id == serverID {
-            here = model.newSpaceStart
-        }
-        return await link.newSpace(named: name, in: here?.folder, grid: here?.grid, display: here?.display)
-    }
-
     /// The current Herdr core session's notice publisher, observed by the sheet that issues its commands.
     func herdrCoreScreen(of workspaceID: SavedWorkspace.ID) -> HerdrCoreTerminalScreenAdapter? {
         herdrCoreModelOnScreen(workspaceID)?.terminalScreenAdapter
@@ -2266,6 +2405,11 @@ final class RemuxRootModel: ObservableObject {
     /// in no space keeps its entry: its close lands as its kill is asked, and a kill core refuses leaves it running.
     func leaveClosedSession(_ id: SavedWorkspace.ID) {
         disconnectActiveSession(id)
+        forgetClosedSpace(id)
+    }
+
+    /// The saved entry of a Herdr core session whose space is gone from core's layout.
+    private func forgetClosedSpace(_ id: SavedWorkspace.ID) {
         guard let workspace = library.workspace(id: id), case .space? = workspace.core?.place else { return }
         Task {
             do {
@@ -2946,9 +3090,11 @@ final class RemuxRootModel: ObservableObject {
     /// changes as programs run.
     private func followHerdrCoreNames(on serverID: SavedServer.ID) {
         let discovery = sessionDiscovery(for: serverID)
+        // A space this phone made keeps the name it was given while the layout write that names it is on its way.
+        let naming = herdrCoreLinks.link(serverID)?.namesBeingWritten ?? [:]
         func listedName(_ workspace: SavedWorkspace) -> String? {
-            guard case .space? = workspace.core?.place, let listed = discovery.session(workspace.locator),
-                  listed.name != workspace.sessionName
+            guard case .space(let space)? = workspace.core?.place, naming[space] == nil,
+                  let listed = discovery.session(workspace.locator), listed.name != workspace.sessionName
             else { return nil }
             return listed.name
         }
@@ -3125,8 +3271,10 @@ final class RemuxRootModel: ObservableObject {
                 onClosed: { [weak self, id = session.id] in self?.leaveClosedSession(id) },
                 onRuntimeStateChange: onRuntimeStateChange
             )
-            // As a Herdr replacement does: its screen reports a size only when the size changes.
-            if let viewport = previousModel?.lastViewport {
+            // As a Herdr replacement does: its screen reports a size only when the size changes. A session New Session
+            // made starts at the area it was started for, so it attaches before its view measures.
+            let started = herdrCoreStartViewports.removeValue(forKey: core)
+            if let viewport = previousModel?.lastViewport ?? started {
                 model.prepareViewport(size: viewport.size, scale: viewport.scale)
             }
             runtime = .herdrCore(model)

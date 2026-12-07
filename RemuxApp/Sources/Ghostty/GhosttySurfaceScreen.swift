@@ -260,12 +260,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                 GeometryReader { proxy in
                     // The area shown, above the toolbar, the composer and the keyboard.
                     let terminalAreaSize = GhosttyTerminalViewportCoordinator.normalized(proxy.size)
-                    let liveTerminalViewportSize = GhosttyTerminalViewportCoordinator.normalized(
-                        CGSize(
-                            width: containerSize.width,
-                            height: containerSize.height - chrome.restingBottomChromeHeight
-                        )
-                    )
+                    let liveTerminalViewportSize = chrome.terminalSize
                     let terminalViewportSize = terminalViewportCoordinator.effectiveSize(
                         liveSize: liveTerminalViewportSize
                     )
@@ -2852,6 +2847,13 @@ struct GhosttyPhoneChromeLayout: Equatable {
     /// leaves for it. The composer and the keyboard cover more of the terminal instead.
     var restingBottomChromeHeight: CGFloat {
         GhosttyKeyboardChromeSizing.baselineHeight + Self.topPadding + bottomPadding
+    }
+
+    /// The terminal's area in a screen of this size, as if no keyboard were up: all of it above the toolbar.
+    var terminalSize: CGSize {
+        GhosttyTerminalViewportCoordinator.normalized(
+            CGSize(width: screenSize.width, height: screenSize.height - restingBottomChromeHeight)
+        )
     }
 }
 

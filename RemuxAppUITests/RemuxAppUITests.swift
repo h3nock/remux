@@ -2936,6 +2936,12 @@ final class RemuxAppUITests: XCTestCase {
                 XCTAssertTrue(button.waitForExistence(timeout: step.seconds ?? 10), "No button \(step.text ?? "")")
                 mark("tap")
                 button.tap()
+            case "field":
+                // The text field `text`, tapped so the keyboard comes up for it.
+                let field = app.textFields[step.text ?? ""].firstMatch
+                XCTAssertTrue(field.waitForExistence(timeout: 10), "No field \(step.text ?? "")")
+                field.tap()
+                XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
             case "home":
                 goHome()
             case "setting":

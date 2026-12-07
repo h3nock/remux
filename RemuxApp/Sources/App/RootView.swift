@@ -109,6 +109,7 @@ private final class SetupDiscardQuestion {
 
 private struct RemuxWorkspaceShell: View {
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.displayScale) private var displayScale
     @ObservedObject var model: RemuxRootModel
     let composer: GhosttyComposerModel
     let shortcutStore: ShortcutStore
@@ -543,6 +544,14 @@ private struct RemuxWorkspaceShell: View {
             Set([SessionBackend.tmux, .herdr].filter { setup.draft.checksSameExecutable(as: server, for: $0) })
         } ?? []
         let discovery = model.sessionDiscovery(for: serverID)
+        // New Session on a computer that runs Herdr core uses its link while it shows, as the computer's page does, so
+        // it is connected for Start from wherever the sheet opened.
+        var coreServerID: SavedServer.ID?
+        var kinds = SessionBackend.namedInRemux
+        if case .newWorkspace(let id) = setup.mode {
+            kinds = model.newSessionKinds(on: id)
+            if kinds.contains(.herdrCore) { coreServerID = id }
+        }
         return ConnectionSetupView(
             draft: setup.draft,
             validation: setup.validation,
@@ -591,21 +600,30 @@ private struct RemuxWorkspaceShell: View {
                     challenge,
                     setupSessionID: setupSessionID
                 )
-            }
+            },
+            newSessionKinds: kinds,
+            herdrCoreStart: coreServerID.map(model.herdrCoreNewSessionStart(on:)),
+            herdrCoreStartFailure: setup.startFailure
         )
+        .task(id: coreServerID) {
+            guard let coreServerID else { return }
+            await model.holdHerdrCore(on: coreServerID)
+        }
     }
 
     private func saveConnectionSetupSheet() {
+        let saving = model.submitSetup()
         Task {
-            if let serverID = await model.saveAndConnect() {
+            if let serverID = await saving.value {
                 presentedServerID = serverID
             }
         }
     }
 
     private func saveSessionFromTerminal() {
+        let saving = model.submitSetup()
         Task {
-            _ = await model.saveAndConnect()
+            _ = await saving.value
             if model.connectionSetup == nil {
                 isSessionSwitcherPresented = false
             }
@@ -704,6 +722,20 @@ private struct RemuxWorkspaceShell: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // A terminal's area, read from the container a terminal's screen reads its own from, whatever is on screen.
+        .background {
+            GeometryReader { container in
+                let area = GhosttyPhoneChromeLayout(screenSize: container.size).terminalSize
+                Color.clear
+                    .onChange(of: area, initial: true) { _, area in
+                        model.updateTerminalArea(size: area, scale: displayScale)
+                    }
+                    .onChange(of: displayScale) { _, scale in
+                        model.updateTerminalArea(size: area, scale: scale)
+                    }
+            }
+            .ignoresSafeArea(.keyboard, edges: .bottom)
+        }
     }
 
     @ViewBuilder
@@ -1334,8 +1366,8 @@ private struct ConnectionLibraryView: View {
                         .buttonStyle(.plain)
                         .disabled(unavailableReason != nil)
                         // A full swipe takes the first action: Edit where there is one, never Delete.
-                        .swipeActions(edge: .trailing, allowsFullSwipe: SessionBackend.madeInRemux.contains(workspace.backend)) {
-                            if SessionBackend.madeInRemux.contains(workspace.backend) {
+                        .swipeActions(edge: .trailing, allowsFullSwipe: SessionBackend.namedInRemux.contains(workspace.backend)) {
+                            if SessionBackend.namedInRemux.contains(workspace.backend) {
                                 Button("Edit") {
                                     onEditWorkspace(server.id, workspace.id)
                                 }
@@ -1679,8 +1711,8 @@ private struct ServerDetailView: View {
                     .buttonStyle(.plain)
                     .disabled(unavailableReason != nil)
                     // A full swipe takes the first action: Edit where there is one, never Delete.
-                    .swipeActions(edge: .trailing, allowsFullSwipe: SessionBackend.madeInRemux.contains(workspace.backend)) {
-                        if SessionBackend.madeInRemux.contains(workspace.backend) {
+                    .swipeActions(edge: .trailing, allowsFullSwipe: SessionBackend.namedInRemux.contains(workspace.backend)) {
+                        if SessionBackend.namedInRemux.contains(workspace.backend) {
                             Button("Edit") {
                                 onEditWorkspace(server.id, workspace.id)
                             }
@@ -2647,6 +2679,12 @@ struct ConnectionSetupView: View {
     let appendPublicKey: @MainActor (TmuxConnectionDraft, String) async throws -> Void
     let verifyPublicKeyInstallation: @MainActor (TmuxConnectionDraft) async throws -> Void
     let trustSetupHostKey: @MainActor (SSHHostKeyTrustChallenge) throws -> Void
+    /// The kinds New Session makes on its computer (`RemuxRootModel.newSessionKinds(on:)`).
+    var newSessionKinds = SessionBackend.namedInRemux
+    /// Where Herdr core is one of them: what the sheet says of its session before Start.
+    var herdrCoreStart: HerdrCoreNewSessionStart?
+    /// Why the last Start of a Herdr core session left none.
+    var herdrCoreStartFailure: String?
 
     enum Field: Hashable {
         case displayName
@@ -2770,18 +2808,29 @@ struct ConnectionSetupView: View {
                 Section {
                     if case .newWorkspace = mode {
                         Picker("Kind", selection: backendBinding) {
-                            ForEach(SessionBackend.madeInRemux, id: \.self) { backend in
-                                Text(backend.displayName).tag(backend)
+                            ForEach(newSessionKinds, id: \.self) { backend in
+                                Text(kindTitle(backend)).tag(backend)
                             }
                         }
                         .pickerStyle(.segmented)
                         .accessibilityIdentifier("connection.session.kind")
                     }
-                    sessionNameInputRow(title: "Name")
+                    if draft.backend == .herdrCore {
+                        herdrCoreSessionNameInputRow()
+                    } else {
+                        sessionNameInputRow(title: "Name")
+                    }
                 } header: {
                     Text("Session")
                 } footer: {
-                    Text(sessionSectionFooter)
+                    VStack(alignment: .leading, spacing: 8) {
+                        if draft.backend == .herdrCore, let herdrCoreStartFailure {
+                            Label(herdrCoreStartFailure, systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.red)
+                                .accessibilityIdentifier("connection.session.failure")
+                        }
+                        Text(sessionSectionFooter)
+                    }
                 }
                 .connectionSetupListRowSurface(usesLibraryChrome: showsEditableServerFields)
             }
@@ -2966,14 +3015,38 @@ struct ConnectionSetupView: View {
         )
     }
 
+    /// Beside Herdr core, the Herdr TUI is named as such; with two kinds, as before.
+    private func kindTitle(_ backend: SessionBackend) -> String {
+        guard newSessionKinds.contains(.herdrCore) else { return backend.displayName }
+        return switch backend {
+        case .tmux: "tmux"
+        case .herdr: "Herdr TUI"
+        case .herdrCore: "Herdr core"
+        }
+    }
+
+    /// A Herdr core session's name: empty, it is called by its folder, which the field shows.
+    private func herdrCoreSessionNameInputRow() -> some View {
+        textInputRow(
+            title: "Name",
+            placeholder: herdrCoreStart?.name ?? "~",
+            keyPath: \.herdrCoreSessionName,
+            field: .sessionName,
+            validationMessage: nil,
+            submitLabel: .go,
+            accessibilityIdentifier: "connection.session"
+        )
+    }
+
+    /// What Start sends goes before the keyboard does, which holds the main thread for a while.
     private func submitIfPossible() {
         guard canSubmit else {
             Haptic.error()
             return
         }
         Haptic.tap()
-        dismissKeyboard()
         onConnect()
+        dismissKeyboard()
     }
 
     private var canSubmit: Bool {
@@ -2986,6 +3059,10 @@ struct ConnectionSetupView: View {
                 return true
             }
             return false
+
+        case .newWorkspace where draft.backend == .herdrCore:
+            // Nothing is required: an unnamed one is called by its folder.
+            return true
 
         case .newWorkspace(let serverID):
             if case .valid = TmuxConnectionDraftValidator.validateWorkspace(
@@ -3113,7 +3190,11 @@ struct ConnectionSetupView: View {
             case .herdr:
                 "Letters, numbers, dots, underscores and hyphens, up to 64 characters. Opens the Herdr session with this name, and starts it if it isn't running."
             case .herdrCore:
-                ""
+                if let folder = herdrCoreStart?.folder {
+                    "Starts a terminal in \(folder), the folder you’re in."
+                } else {
+                    "Starts a terminal in your home folder."
+                }
             }
             guard let problem = backendProblems[draft.backend] else { return naming }
             let note = [problem.message(for: draft.backend), problem.detail].compactMap { $0 }

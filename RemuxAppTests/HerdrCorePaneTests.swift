@@ -136,10 +136,12 @@ final class HerdrCorePaneTests: XCTestCase {
         XCTAssertEqual(written.filter { $0.kind == .focus }, [])
     }
 
-    /// The phone's grid moved while core answered: the stream painted for the old grid is closed unread and the attach
-    /// asked again at the new grid, as the desktop does (app `terminal.rs` `attached`).
-    func testAGridThatMovesWhileAttachingDropsThatStreamAndAttachesAgain() async throws {
+    /// The phone's grid moved while core answered: the stream stays, its paint is shown at the grid asked, and core hears
+    /// the new grid as a RESIZE on it before anything else, once; the terminal takes the new grid when core gives it,
+    /// between the bytes around it. One attach, where the desktop drops the stream and attaches again.
+    func testAGridThatMovesWhileAttachingKeepsTheStreamAndResizesOnIt() async throws {
         let (transport, connection) = try await opened()
+        let subscription = try await Self.subscribed(transport, connection)
         let producers = CorePaneProducers()
         let pane = HerdrCorePane(
             connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display, copies: true,
@@ -147,23 +149,28 @@ final class HerdrCorePaneTests: XCTestCase {
         )
         let running = Task { await pane.run() }
         defer { running.cancel() }
-        let first = try await Self.waitForTheAttach(transport)
+        let attach = try await Self.waitForTheAttach(transport)
         let landscape = HerdrCorePane.Geometry(columns: 93, rows: 18, cell: Self.cell)
         pane.update(geometry: landscape, display: Self.display, focused: false)
-        await transport.serve(CoreTest.reply(first, Self.attached(channel: 4, columns: 50, rows: 41)) + CoreTest.frame(4, "old paint"))
+        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 4, columns: 50, rows: 41)) + CoreTest.frame(4, "old paint"))
 
-        let second = try await Self.waitForTheAttach(transport, count: 2)
-        let calls = try await Self.attachCalls(transport)
-        XCTAssertEqual(calls.map { [$0["cols"] as? Int, $0["rows"] as? Int] }, [[50, 41], [93, 18]])
-        await transport.serve(CoreTest.reply(second, Self.attached(channel: 5, columns: 93, rows: 18)) + CoreTest.frame(5, "new paint"))
         let shown = await Self.next(pane.updates)
-        guard case .terminal(_, 93, 18) = shown else { return XCTFail("got \(String(describing: shown))") }
+        guard case .terminal(_, 50, 41) = shown else { return XCTFail("got \(String(describing: shown))") }
+        _ = try await CoreTest.waitForWritten(transport) { $0.contains(.resize(4, columns: 93, rows: 18)) }
+        await transport.serve(CoreTest.frame(3, Self.sized(6, columns: 93, rows: 18)) + CoreTest.frame(4, "new paint"))
+        let resized = await Self.next(pane.updates)
+        guard case .resized(93, 18) = resized else { return XCTFail("got \(String(describing: resized))") }
+        try await Self.waitUntil { producers.fed.count == 2 }
         try await Task.sleep(for: .milliseconds(100))
 
-        XCTAssertEqual(producers.fed, [Array("new paint".utf8)])
-        XCTAssertEqual(producers.sizes, [[93, 18]])
-        let sent = try await CoreTest.writtenFrames(transport).filter { $0.channel != 0 && $0.kind != .credit }
-        XCTAssertEqual(sent, [.close(4)], "core heard the new grid other than by the attach")
+        withExtendedLifetime(subscription) {}
+        XCTAssertEqual(producers.log, [
+            .size(50, 41), .feed(Array("old paint".utf8)), .size(93, 18), .feed(Array("new paint".utf8)),
+        ])
+        let attaches = try await Self.attachCalls(transport).count
+        XCTAssertEqual(attaches, 1)
+        let sent = try await CoreTest.writtenFrames(transport).filter { $0.channel == 4 && $0.kind != .credit }
+        XCTAssertEqual(sent, [.resize(4, columns: 93, rows: 18)])
     }
 
     /// Each chunk, once in the terminal, is told as a change, so the screen reads what the program shows now, as a
