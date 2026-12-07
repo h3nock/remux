@@ -66,7 +66,8 @@ struct HerdrCoreDisplay: Encodable, Equatable, Sendable {
 /// A pane its owner takes off screen stays attached (`hide()`), as the desktop keeps a hidden tab's pane: core keeps
 /// the phone's grid for it until another viewer takes the size, so its program doesn't redraw. It loses the keys, as
 /// the desktop blurs a hidden pane (app `terminal.rs` `blur`), and sends core nothing that would make its grid core's
-/// again. What its program prints meanwhile is fed as it comes but not credited, so core sends it no more than its
+/// again, except on a core without AUTOMATIC_INPUT (0.1.11): there its answers to its program's questions go as DATA,
+/// which core counts as typing, so a question can give the phone's grid back to it off screen. What its program prints meanwhile is fed as it comes but not credited, so core sends it no more than its
 /// window (`server.rs` `write_frames`) and holds the rest; shown again (`show()`), the pane credits what it took, and
 /// core sends what it held. Once what came off screen nears the window, core may be holding output back
 /// (`Event.behind`): the terminal is behind by however much that is, up to core's 4 MiB and its repaint after.

@@ -132,7 +132,9 @@ final class HerdrCoreScreenModel {
         }
     }
 
-    /// How many attaches the screen keeps for terminals it left, the least recently left let go first.
+    /// How many attaches the screen keeps for terminals it left, the least recently left let go first. Each one whose
+    /// program keeps printing makes core hold up to 4 MiB for the phone (`wire.rs` `MAX_PENDING`, per stream) until it
+    /// is shown or let go, and keeps its terminal on the phone: eight bound that at 32 MiB on core.
     static let keptLimit = 8
 
     /// What picked a terminal, for the trace.
