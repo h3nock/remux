@@ -947,6 +947,8 @@ struct GhosttyLatestOutputButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PressStyle())
+        // The capsule has the toolbar's fixed height; larger text than this would outgrow it and the toolbar beside it.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .accessibilityIdentifier("terminal.latestOutput")
     }
 
