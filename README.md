@@ -29,6 +29,7 @@ Remux connects to your servers over SSH and attaches to the tmux and herdr sessi
 - **Previews**: Long-press a file path to open it, whether it's code, an image, a PDF or an HTML page. A localhost address opens the dev server on that machine.
 - **Shortcuts**: Hold the first toolbar key to run a saved command. Sets for the shell, Claude Code and Codex are included, and you can add your own.
 - **Keyboard**: Pick which keys the toolbar shows, and long-press the terminal for arrow keys, like a joystick. Drag further to go faster.
+- **Links**: `remux://open?host=<host>&session=<name>` opens that session on a saved server, from a notification, a shortcut or another app. Add `user`, `port` or `backend=herdr` when the host alone is ambiguous. A link never adds a server or carries credentials.
 - **Sign-in**: Use a password, a private key, a Secure Enclave key that never leaves your iPhone, or Tailscale SSH. Passwords and private keys stay in the iOS Keychain.
 
 ## Requirements

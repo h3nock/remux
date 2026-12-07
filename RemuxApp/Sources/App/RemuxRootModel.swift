@@ -562,6 +562,8 @@ final class RemuxRootModel: ObservableObject {
     private var sessionRefreshes: [SavedServer.ID: SessionRefresh] = [:]
     // Keep the user's order across library reloads, including reads started before a move.
     private var preferredServerOrder: [SavedServer.ID]?
+    /// A link opened before the library loaded, opened once it has.
+    private var pendingDeepLink: RemuxDeepLink?
     private var pendingServerOrder: [SavedServer.ID]?
     private var isSavingServerOrder = false
 
@@ -621,6 +623,10 @@ final class RemuxRootModel: ObservableObject {
             updateLibrary(library)
             state = .library
             scheduleLibrarySSHPrewarm(snapshot: library)
+            if let link = pendingDeepLink {
+                pendingDeepLink = nil
+                await open(link)
+            }
             // Each launch check is registered before load returns, so a later
             // request for the same server joins it instead of repeating it.
             refreshSessions()
@@ -1464,6 +1470,24 @@ final class RemuxRootModel: ObservableObject {
         }
 
         await connect(server: server, workspace: workspace)
+    }
+
+    /// Opens the session a `remux://` link names: shows it when it is already open, connects to it
+    /// otherwise. A link that names no saved server, or more than one, opens nothing, and neither does one
+    /// that arrives while a connection is being set up, so it can't throw away what was typed there.
+    func open(_ link: RemuxDeepLink) async {
+        if state == .loading {
+            pendingDeepLink = link
+            return
+        }
+        guard connectionSetup == nil, let server = link.server(in: library.servers) else { return }
+        if let open = activeSessions.first(where: {
+            $0.target.server.id == server.id && $0.target.locator == link.locator
+        }) {
+            showActiveSession(open.id)
+            return
+        }
+        await connectToDiscoveredSession(link.locator, on: server.id)
     }
 
     /// Opens a session that discovery found on a server, through its saved session if there is one.

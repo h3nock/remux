@@ -65,6 +65,10 @@ private struct RemuxRootContentView: View {
                 FailureView(message: message)
             }
         }
+        .onOpenURL { url in
+            guard let link = RemuxDeepLink(url: url) else { return }
+            Task { await model.open(link) }
+        }
         .task {
             for await event in tailscaleSSHCheckEvents {
                 handleTailscaleSSHCheckEvent(event)
