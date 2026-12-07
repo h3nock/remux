@@ -1497,8 +1497,8 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                 GhosttyLatestOutputButton {
                     model.scrollFocusedPaneToLiveRows(animated: !reduceMotion)
                 }
-                // 12 pt from the toolbar to the capsule.
-                .padding(.bottom, 12 - GhosttyLatestOutputButton.touchMargin)
+                // 12 pt above the toolbar's area.
+                .padding(.bottom, 12)
                 .transition(.opacity)
             }
         }
