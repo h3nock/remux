@@ -259,6 +259,23 @@ final class HerdrCorePaneTests: XCTestCase {
                 let first = finder.ends(in: Array(picture[..<cut]))
                 XCTAssertEqual(first, cut >= end, "cut at \(cut) of \(picture.count)")
                 if !first { XCTAssertTrue(finder.ends(in: Array(picture[cut...])), "cut at \(cut) of \(picture.count)") }
+                XCTAssertFalse(finder.isCut, "cut at \(cut) of \(picture.count)")
+            }
+        }
+    }
+
+    /// A CAN after the stream's first byte and before the picture's end is core painting the terminal again without
+    /// history, over a picture it cut short, wherever a chunk cuts the stream; the end then found is the second
+    /// picture's. A CAN after the end is the stream's own, as a picture for a viewer core recovers.
+    func testACANBeforeThePicturesEndSaysCoreCutThePictureShort() {
+        let again = "\u{18}" + CoreTest.painted("$ ")
+        for (stream, isCut) in [("\u{18}\u{1b}[!pearlier rows\r\n" + again, true), (again + again, false)] {
+            let bytes = Array(stream.utf8)
+            for cut in 0...bytes.count {
+                var finder = HerdrCorePaintEnd()
+                let ends = finder.ends(in: Array(bytes[..<cut])) || finder.ends(in: Array(bytes[cut...]))
+                XCTAssertTrue(ends, "cut at \(cut) of \(bytes.count)")
+                XCTAssertEqual(finder.isCut, isCut, "cut at \(cut) of \(bytes.count)")
             }
         }
     }
@@ -969,6 +986,31 @@ final class HerdrCorePaneTests: XCTestCase {
             } else {
                 XCTAssertNil(event, "handed over without core's picture")
             }
+        }
+    }
+
+    /// Core cuts a load's picture short when the program's output takes its queue for the stream past 4 MiB, and paints
+    /// the terminal again without history: the load ends at once, before that picture goes into its terminal, whether
+    /// it comes in a chunk of its own or in the one the first picture began in.
+    func testALoadWhosePictureCoreCutShortEndsBeforeThePictureWithoutHistory() async throws {
+        for together in [false, true] {
+            let (transport, connection) = try await opened()
+            let shown = try await Self.shownPane(transport, connection)
+            let producers = CorePaneProducers()
+            let load = HerdrCorePane(
+                connection: connection, offersAutomaticInput: true, address: "t1", loadingFrom: shown, history: 5_000, copies: true,
+                makeProducer: producers.factory
+            )
+            let loading = Task { await load.run() }
+            defer { loading.cancel() }
+            let attach = try await Self.waitForTheAttach(transport, count: 2)
+            let begun = "\u{18}earlier\r\n", again = "\u{18}" + CoreTest.painted("$ ")
+            await transport.serve(CoreTest.reply(attach, Self.attached(channel: 6, columns: 50, rows: 41))
+                + (together ? CoreTest.frame(6, begun + again) : CoreTest.frame(6, begun) + CoreTest.frame(6, again)))
+
+            let event = await Self.next(load.updates)
+            XCTAssertEqual(event.flatMap(Self.ending), .undrawable, together ? "one chunk" : "two chunks")
+            XCTAssertEqual(producers.log, [.size(50, 41)] + (together ? [] : [.feed(Array(begun.utf8))]))
         }
     }
 

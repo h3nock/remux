@@ -603,12 +603,16 @@ actor HerdrCorePane: HerdrRendererHost {
         answer(report)
     }
 
-    /// The picture a load waits for never comes: core sent something else first. Core's picture is the first thing on
-    /// an attach's stream, and starts with CAN where the core marks its pictures, as the pane on screen's picture tells
-    /// (`Heard.marksPictures`); core sends nothing for one its queue can't hold (`wire.rs` `Outbox::data`, 4 MiB), so
-    /// what comes first then is the program's output. Elsewhere the load waits for the picture until it gives up.
-    private func lacksPicture(_ bytes: [UInt8]) -> Bool {
-        loading?.marksPictures == true && fed == 0 && bytes.first.map { $0 != 0x18 } == true
+    /// Why the picture a load waits for won't come whole, if it won't, where core marks its pictures, as the pane on
+    /// screen's picture tells (`Heard.marksPictures`): core's picture is the first thing on an attach's stream, and
+    /// starts with CAN. Core sends nothing of one its queue can't hold (`wire.rs` `Outbox::data`, 4 MiB), so what comes
+    /// first then is the program's output; and it cuts one short that the program's output overtakes there, for a
+    /// picture without history (`HerdrCorePaintEnd.isCut`), which says nothing of what core holds. Elsewhere the load
+    /// waits for the picture until it gives up. `bytes` are the stream's next ones, read by `paintEnd` already.
+    private func missingPicture(_ bytes: [UInt8]) -> String? {
+        guard loading?.marksPictures == true, !pictured else { return nil }
+        if fed == 0, bytes.first.map({ $0 != 0x18 }) == true { return "noPicture" }
+        return paintEnd.isCut ? "pictureCut" : nil
     }
 
     private func resize(_ producer: any HerdrPaneProducing, to geometry: Geometry) -> Bool {
@@ -656,8 +660,11 @@ actor HerdrCorePane: HerdrRendererHost {
 
     private func take(_ bytes: [UInt8]) {
         guard let producer, let channel else { return }
-        if lacksPicture(bytes) {
-            GhosttyRuntimeTrace.flowEvent(Self.flow, event: "noPicture", fields: ["terminal": address, "bytes": "\(bytes.count)"])
+        let ends = !pictured && paintEnd.ends(in: bytes)
+        if let missing = missingPicture(bytes) {
+            GhosttyRuntimeTrace.flowEvent(Self.flow, event: missing, fields: [
+                "terminal": address, "fed": "\(fed)", "bytes": "\(bytes.count)",
+            ])
             return end(.undrawable)
         }
         producer.allowCopies(copies.load(ordering: .relaxed))
@@ -678,7 +685,7 @@ actor HerdrCorePane: HerdrRendererHost {
             GhosttyRuntimeTrace.observeInboundData(Data(bytes), source: "herdrCore")
         }
         wake()
-        if !pictured, paintEnd.ends(in: bytes) {
+        if ends {
             pictured = true
             if let held = heldGrid {
                 heldGrid = nil
@@ -752,9 +759,18 @@ actor HerdrCorePane: HerdrRendererHost {
 /// the picture (`viewers.rs` `paint_state`, in every core since 0.1.11); the history and screen before it can't hold
 /// it, since core's formatter never writes the mode and a row's text has no escapes. What follows it, the status
 /// reports and the rest of a sequence the program had begun, draws nothing.
+///
+/// A CAN after the stream's first byte and before that end starts another picture, without history: core dropped the
+/// rest of the first from its queue for this stream, which the program's output took past 4 MiB (`wire.rs`
+/// `Outbox::data`), and painted the terminal again for a viewer that fell behind (`viewers.rs`, output: `first_paint`
+/// with no history). Nothing else before the end holds a CAN: a terminal takes one as the end of a sequence, never as a
+/// row's text or a title.
 struct HerdrCorePaintEnd {
     private static let mode = Array("\u{1b}[?9001".utf8)
     private var matched = 0
+    private var isFirst = true
+    /// Core cut its first picture short: a CAN came after the stream's first byte, before the picture's end.
+    private(set) var isCut = false
 
     /// Whether `bytes`, the stream's next ones, end the picture; a mode cut between two chunks is found in the second.
     mutating func ends(in bytes: [UInt8]) -> Bool {
@@ -763,6 +779,8 @@ struct HerdrCorePaintEnd {
                 if byte == UInt8(ascii: "h") || byte == UInt8(ascii: "l") { return true }
                 matched = 0
             }
+            if byte == 0x18, !isFirst { isCut = true }
+            isFirst = false
             if byte == Self.mode[matched] {
                 matched += 1
             } else {

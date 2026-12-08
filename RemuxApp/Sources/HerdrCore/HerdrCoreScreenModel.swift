@@ -181,7 +181,7 @@ final class HerdrCoreScreenModel {
         case notConnected
         case connectionLost
         case refused(String)
-        /// Core's whole picture didn't come: it dropped it, or took too long.
+        /// Core's whole picture didn't come: it dropped it, cut it short, or took too long.
         case noPicture
         /// The rows the reader sees weren't found in the load's terminal.
         case placeNotFound

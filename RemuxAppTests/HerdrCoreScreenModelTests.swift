@@ -1128,6 +1128,33 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(written.filter { [9, 11].contains($0.channel) && $0.kind != .credit && $0.kind != .close }, [])
     }
 
+    /// A load whose picture core cut short, its queue for the stream taken past 4 MiB by the program's output, and
+    /// painted again without history, fails as one whose picture didn't come: the strip offers it again, and doesn't go
+    /// as if core held nothing older; nothing is said, and the terminal on screen stays where it was.
+    func testALoadWhosePictureCoreCutShortFailsAndDoesntSayCoreHoldsNoMore() async throws {
+        let harness = try await makeHarness()
+        let renderer = try await shownTerminal(harness, "t1", channel: 4, picture: "\u{18}" + Self.rows(3_001...6_000))
+        let refresh = try await hostViewport(harness)
+        let managed = try XCTUnwrap(renderer.managedSurface)
+        try await Self.waitUntil("No load was offered") { managed.earlierOutput == .offered }
+        managed.scrollToPosition(row: 100, cellOffset: 0)
+        refresh()
+        let reading = try XCTUnwrap(renderer.viewportRows())
+
+        managed.loadEarlierOutput()
+        let load = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        let columns = load.params["cols"] as? Int ?? 0, rows = load.params["rows"] as? Int ?? 0
+        let attached = #"{"automatic_input":true,"channel":9,"resize_notifications":false,"terminal":{"address":"t1","cols":\#(columns),"rows":\#(rows)}}"#
+        let begun = "\u{18}" + (1_001...1_500).map { "row \($0)" }.joined(separator: "\r\n")
+        await harness.transport.serve(CoreTest.reply(load.id, attached) + CoreTest.frame(9, begun)
+            + CoreTest.paint(9, "\u{18}\u{1b}[H\u{1b}[2Jrow 6000\r\n$ "))
+        try await Self.waitUntil("the load whose picture was cut short didn't fail") { managed.earlierOutput == .failed }
+        try await CoreTest.waitForWritten(harness.transport) { $0.contains(.close(9)) }
+        XCTAssertNil(Self.failureNotice(harness), "a load nobody asked for was said to fail")
+        XCTAssertTrue(harness.model.surface?.renderer === renderer, "the terminal on screen went")
+        XCTAssertEqual(renderer.viewportRows(), reading, "the rows on screen moved")
+    }
+
     /// A terminal opened while its program shows the alternate screen, as vim does, holds the history core painted on
     /// the screen under it: once the program leaves the alternate screen and that history shows, a load is
     /// offered.
