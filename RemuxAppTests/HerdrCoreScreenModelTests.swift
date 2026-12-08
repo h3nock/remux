@@ -966,6 +966,25 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(written.filter { [9, 11].contains($0.channel) && $0.kind != .credit && $0.kind != .close }, [])
     }
 
+    /// A terminal opened while its program shows the alternate screen, as vim does, holds the history core painted on
+    /// the screen under it: once the program leaves the alternate screen and that history shows, Load Earlier Output is
+    /// offered.
+    func testATerminalOpenedOnItsAlternateScreenOffersEarlierOutputOnceItsHistoryShows() async throws {
+        let harness = try await makeHarness()
+        let renderer = try await shownTerminal(
+            harness, "t1", channel: 4, picture: Self.rows(3_001...6_000) + "\u{1b}[?1049h\u{1b}[Hvim"
+        )
+        try await hostViewport(harness)
+        let managed = try XCTUnwrap(renderer.managedSurface)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertNil(managed.earlierOutput, "offered over the alternate screen")
+
+        await harness.transport.serve(CoreTest.frame(4, "\u{1b}[?1049l"))
+        try await Self.waitUntil("Load Earlier Output wasn't offered once the history showed") {
+            managed.earlierOutput == .offered
+        }
+    }
+
     /// A load is let go when the screen goes to another tab before it took the screen. A terminal left after a load
     /// is kept with its loaded rows, and back on it, the next load asks for the next step.
     func testATabLeftDuringALoadLetsItGoAndOneLeftAfterKeepsItsLoadedRows() async throws {

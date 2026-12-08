@@ -617,6 +617,7 @@ final class HerdrCoreScreenModel {
             // changes nothing else the screen shows.
             attachedSurface?.renderer.refreshInteractionState()
             reconcileProgramKeyboardRows()
+            countPictureHistory(of: attempt)
             reconcileEarlierOutput()
             // A load waiting to read the screen's rows, which the program was drawing, reads them again.
             advanceLoad()
@@ -1681,9 +1682,13 @@ final class HerdrCoreScreenModel {
         from shown: HerdrCorePaneSurface,
         at place: GhosttyPaneScreenPlace
     ) {
-        guard let loaded = made.renderer.interactionState?.scrollState,
+        guard let loadedScreen = made.renderer.interactionState, let readingScreen = shown.renderer.interactionState,
               let reading = shown.renderer.managedSurface?.scrollState
         else { return }
+        // A program on its alternate screen shows no history, so neither count says what either terminal holds: the load
+        // waits for the screen under it, as long as `advanceLoad` waits.
+        guard !loadedScreen.alternateScreen, !readingScreen.alternateScreen else { return }
+        let loaded = loadedScreen.scrollState
         guard loaded.total - loaded.len > reading.total - reading.len else {
             GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "loadedNothingOlder", fields: [
                 "terminal": load.base.address, "loaded": "\(loaded.total - loaded.len)", "held": "\(reading.total - reading.len)",
@@ -1826,12 +1831,14 @@ final class HerdrCoreScreenModel {
     }
 
     /// The rows of history an attach's terminal held once core's whole picture was in, counted once by a renderer
-    /// over it: now, or when its first renderer is made.
+    /// over it: now, or when its first renderer is made. A picture that ended on the program's alternate screen, which
+    /// has no history, holds its history on the screen under it, as core painted it there (`ghostty-vt` `lib.rs`): it is
+    /// counted once that screen shows again (`.changed`).
     private func countPictureHistory(of attempt: Attempt) {
         guard attempt.isPictured, attempt.pictureHistory == nil, let terminal = attempt.terminal else { return }
         let renderer = [surface, incoming, load?.surface].lazy.compactMap { $0 }.first { $0.terminal === terminal }?.renderer
-        guard let state = renderer?.interactionState?.scrollState else { return }
-        attempt.pictureHistory = state.total - state.len
+        guard let state = renderer?.interactionState, !state.alternateScreen else { return }
+        attempt.pictureHistory = state.scrollState.total - state.scrollState.len
     }
 
     /// A renderer over a load's terminal, drawn off screen: the reader's place is found in it before its first frame.
