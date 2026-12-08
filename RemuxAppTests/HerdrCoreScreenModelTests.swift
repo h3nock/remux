@@ -879,8 +879,8 @@ final class HerdrCoreScreenModelTests: XCTestCase {
 
     /// "Load Earlier Output" asks core for the terminal on screen again, on the same connection, with 5,000 rows of
     /// history and then 10,000, at the grid core heard from the phone; each load takes the screen with the rows the
-    /// reader was reading at the same place. It says the phone's grid once before the attach on screen is left, so the
-    /// size stays the phone's, and nothing else. Once core held all it had, the control goes, without a word.
+    /// reader was reading at the same place. Core holds the phone's grid for it from its attach, so it says nothing as it
+    /// takes over, and the attach on screen is left. Once core held all it had, the control goes, without a word.
     func testEachLoadBringsOlderRowsWithTheSameRowsAtTheSamePlace() async throws {
         let harness = try await makeHarness()
         var shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
@@ -912,12 +912,9 @@ final class HerdrCoreScreenModelTests: XCTestCase {
             refresh()
             XCTAssertEqual(loaded.viewportRows(), reading, "load \(index) moved the rows on screen")
             XCTAssertEqual(loaded.managedSurface?.scrollState.offset, UInt64(100 + gained))
-            let written = try await CoreTest.writtenFrames(harness.transport)
-            let resize = HerdrCoreFrame.resize(next, columns: UInt16(columns), rows: UInt16(rows))
-            XCTAssertEqual(written.filter { $0.channel == next && $0.kind != .credit }, [resize])
-            let resized = try XCTUnwrap(written.firstIndex(of: resize))
-            let left = try XCTUnwrap(written.firstIndex(of: .close(channel)), "the attach before wasn't left")
-            XCTAssertLessThan(resized, left, "core went without the phone's size")
+            let left = HerdrCoreFrame.close(channel)
+            let written = try await CoreTest.waitForWritten(harness.transport) { $0.contains(left) }
+            XCTAssertEqual(written.filter { $0.channel == next && $0.kind != .credit }, [], "load \(index) spoke taking over")
             shown = loaded
             channel = next
             managed = try XCTUnwrap(loaded.managedSurface)

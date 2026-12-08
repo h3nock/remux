@@ -664,9 +664,9 @@ final class HerdrCorePaneTests: XCTestCase {
     /// A load attaches the terminal again on the same connection with more history, at the grid core last heard from
     /// the pane on screen, not `resumed` where that grid is core's. Its terminal is handed over with core's whole
     /// picture, and until it takes over it says nothing on its stream: no size, no focus, no answer, no copy. Taking
-    /// over, it says the phone's grid once, so the size stays the phone's once the other leaves, and answers from then
-    /// on.
-    func testALoadSaysNothingUntilItTakesOverAndThenKeepsThePhonesSize() async throws {
+    /// over with the phone's grid unchanged since it attached, it says no size either: core already holds that grid for
+    /// it, from its attach, which came after the pane on screen last spoke. It answers from then on.
+    func testALoadSaysNothingUntilItTakesOverAndNoSizeWhereItAttachedAtThePhonesGrid() async throws {
         let (transport, connection) = try await opened()
         let shown = try await Self.shownPane(transport, connection)
         let producers = CorePaneProducers()
@@ -704,10 +704,82 @@ final class HerdrCorePaneTests: XCTestCase {
         await transport.serve(CoreTest.frame(6, "\u{1b}[?6n"))
         let written = try await CoreTest.waitForWritten(transport) { $0.contains { $0.channel == 6 && $0.kind == .automaticInput } }
         XCTAssertEqual(written.filter { $0.channel == 6 && $0.kind != .credit }, [
-            .resize(6, columns: 50, rows: 41),
             .automaticInput(6, Array("\u{1b}[?2;3;1R".utf8)),
         ])
         XCTAssertEqual(producers.sizes, [[50, 41]])
+    }
+
+    /// The phone turned during a load, so the pane on screen told core the new grid, after the load had attached at the
+    /// one before: once the pane on screen leaves, core would take the load's grid from its attach, so the load says the
+    /// phone's grid as it takes over.
+    func testALoadTakingOverAfterThePhoneTurnedSaysThePhonesNewGrid() async throws {
+        let (transport, connection) = try await opened()
+        let subscription = try await Self.subscribed(transport, connection)
+        let shown = try await Self.shownPane(transport, connection)
+        let load = HerdrCorePane(
+            connection: connection, offersAutomaticInput: true, address: "t1", loadingFrom: shown, history: 5_000, copies: true
+        )
+        let loading = Task { await load.run() }
+        defer { loading.cancel() }
+        let attach = try await Self.waitForTheAttach(transport, count: 2)
+        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 6, columns: 50, rows: 41))
+            + CoreTest.paint(6, "\u{18}earlier\r\n$ "))
+        let handed = await Self.next(load.updates)
+        guard case .terminal(_, 50, 41) = handed else { return XCTFail("got \(String(describing: handed))") }
+
+        let landscape = HerdrCorePane.Geometry(columns: 81, rows: 23, cell: Self.phone.cell)
+        shown.update(geometry: landscape, display: Self.display, focused: true)
+        _ = try await CoreTest.waitForWritten(transport) { $0.contains(.resize(4, columns: 81, rows: 23)) }
+        await transport.serve(CoreTest.frame(3, Self.sized(6, columns: 81, rows: 23)))
+        let resized = await Self.next(shown.updates)
+        guard case .resized(81, 23) = resized else { return XCTFail("got \(String(describing: resized))") }
+
+        let shownHeard = await shown.heard()
+        let heard = try XCTUnwrap(shownHeard)
+        XCTAssertTrue(heard.leads)
+        await load.takeOver(from: heard)
+        try await Task.sleep(for: .milliseconds(100))
+        withExtendedLifetime(subscription) {}
+        let written = try await CoreTest.writtenFrames(transport)
+        XCTAssertEqual(written.filter { $0.channel == 6 && $0.kind != .credit }, [.resize(6, columns: 81, rows: 23)])
+    }
+
+    /// A load attached `resumed`, the size another viewer's, and then a touch on the phone took the size: core holds no
+    /// activity for the load, so once the pane on screen leaves it would give the size back to the other viewer; the
+    /// load says the phone's grid as it takes over.
+    func testAResumedLoadTakingOverAfterThePhoneTookTheSizeSaysThePhonesGrid() async throws {
+        let (transport, connection) = try await opened()
+        let subscription = try await Self.subscribed(transport, connection)
+        let shown = try await Self.shownPane(transport, connection)
+        await transport.serve(CoreTest.frame(3, Self.sized(6, columns: 132, rows: 40)))
+        let wide = await Self.next(shown.updates)
+        guard case .resized(132, 40) = wide else { return XCTFail("got \(String(describing: wide))") }
+        let load = HerdrCorePane(
+            connection: connection, offersAutomaticInput: true, address: "t1", loadingFrom: shown, history: 5_000, copies: true
+        )
+        let loading = Task { await load.run() }
+        defer { loading.cancel() }
+        let attach = try await Self.waitForTheAttach(transport, count: 2)
+        let params = try await Self.attachCalls(transport)[1]
+        XCTAssertEqual(params["resumed"] as? Bool, true)
+        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 6, columns: 132, rows: 40))
+            + CoreTest.paint(6, "\u{18}earlier\r\n$ "))
+        _ = await Self.next(load.updates)
+
+        shown.touched()
+        _ = try await CoreTest.waitForWritten(transport) { $0.contains(.resize(4, columns: 50, rows: 41)) }
+        await transport.serve(CoreTest.frame(3, Self.sized(7, columns: 50, rows: 41)))
+        let taken = await Self.next(shown.updates)
+        guard case .resized(50, 41) = taken else { return XCTFail("got \(String(describing: taken))") }
+
+        let shownHeard = await shown.heard()
+        let heard = try XCTUnwrap(shownHeard)
+        XCTAssertTrue(heard.leads)
+        await load.takeOver(from: heard)
+        try await Task.sleep(for: .milliseconds(100))
+        withExtendedLifetime(subscription) {}
+        let written = try await CoreTest.writtenFrames(transport)
+        XCTAssertEqual(written.filter { $0.channel == 6 && $0.kind != .credit }, [.resize(6, columns: 50, rows: 41)])
     }
 
     /// Where core's size is another viewer's, a load attaches `resumed`, so core takes no size from it, and its picture,

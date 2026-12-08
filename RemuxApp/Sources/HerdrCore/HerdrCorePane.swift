@@ -438,13 +438,19 @@ actor HerdrCorePane: HerdrRendererHost {
     }
 
     /// A load takes over from the pane that showed its terminal, which had told core `heard` and leaves next: from now
-    /// on it says what any pane says, starting from what that one had told core. Where the size was the phone's, the
-    /// load says the phone's grid once, before the other leaves, so the size stays the phone's however core counted
-    /// the two meanwhile: a RESIZE at core's own grid, which changes nothing on core but which viewer it takes the size
-    /// from (`viewers.rs` `apply_size`).
+    /// on it says what any pane says, starting from what that one had told core.
+    ///
+    /// Core takes the size from its most recently active typing viewer (`viewers.rs` `apply_size`); once the other
+    /// leaves, that is this attach as core recorded it attaching: unresumed, active at its attach with the grid it asked;
+    /// resumed, never active, so another viewer's size comes back. Where the size is the phone's and that record
+    /// wouldn't keep it, because the load attached `resumed` or the phone's grid changed since, the load says the
+    /// phone's grid once, before the other leaves. Otherwise it says nothing: a RESIZE counts as activity, and would take
+    /// the size from a desktop used meanwhile.
     func takeOver(from heard: Heard) {
         guard isQuiet, ending == nil, let channel else { return }
         isQuiet = false
+        let keeps = loading?.leads == true && told?.hasGrid(of: heard.told) == true
+        let resizes = heard.leads && !keeps
         toldTouches = wanted.withLock {
             $0.geometry = heard.told
             $0.display = heard.display
@@ -454,11 +460,11 @@ actor HerdrCorePane: HerdrRendererHost {
         told = heard.told
         display = heard.display
         focused = heard.focused
-        if heard.leads {
+        if resizes {
             connection.send(.resize(channel, columns: heard.told.columns, rows: heard.told.rows))
         }
         GhosttyRuntimeTrace.flowEvent(Self.flow, event: "tookOver", fields: [
-            "terminal": address, "told": Self.label(heard.told), "core": Self.label(heard.grid), "resize": "\(heard.leads)",
+            "terminal": address, "told": Self.label(heard.told), "core": Self.label(heard.grid), "resize": "\(resizes)",
         ])
     }
 
