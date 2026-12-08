@@ -1015,6 +1015,27 @@ final class HerdrCorePaneTests: XCTestCase {
         }
     }
 
+    /// A load whose attach core doesn't answer in time ends as one core sent no picture for, alone: the connection and
+    /// the pane on screen stay, its output still coming.
+    func testALoadWhoseAttachCoreDoesntAnswerInTimeEndsAlone() async throws {
+        let (transport, connection) = try await opened(reply: .seconds(2))
+        let shown = try await Self.shownPane(transport, connection)
+        let load = HerdrCorePane(
+            connection: connection, offersAutomaticInput: true, address: "t1", loadingFrom: shown, history: 5_000, copies: true
+        )
+        let loading = Task { await load.run() }
+        defer { loading.cancel() }
+        try await Self.waitForTheAttach(transport, count: 2)
+
+        let event = await Self.next(load.updates, within: .seconds(4))
+        XCTAssertEqual(event.flatMap(Self.ending), .undrawable)
+        await transport.serve(CoreTest.frame(4, "output\r\n"))
+        let output = await Self.next(shown.updates, changes: true)
+        guard case .changed = output else { return XCTFail("the pane on screen got \(String(describing: output))") }
+        let closes = await transport.closes
+        XCTAssertEqual(closes, [])
+    }
+
     /// Core cuts a load's picture short when the program's output takes its queue for the stream past 4 MiB, and paints
     /// the terminal again without history: the load ends at once, before that picture goes into its terminal, whether
     /// it comes in a chunk of its own or in the one the first picture began in.
@@ -1076,9 +1097,9 @@ final class HerdrCorePaneTests: XCTestCase {
         return pane
     }
 
-    private func opened() async throws -> (FakeBridgeTransport, HerdrCoreConnection) {
+    private func opened(reply: Duration = .seconds(10)) async throws -> (FakeBridgeTransport, HerdrCoreConnection) {
         let transport = FakeBridgeTransport()
-        let timing = HerdrCoreConnection.Timing(reply: .seconds(10), subscription: .seconds(45))
+        let timing = HerdrCoreConnection.Timing(reply: reply, subscription: .seconds(45))
         let connection = HerdrCoreConnection(transport: transport, timing: timing, clock: ContinuousClock(), onEnd: { _ in })
         await transport.serve(try CoreTest.hello())
         _ = try await connection.open()

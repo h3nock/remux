@@ -119,7 +119,8 @@ actor HerdrCorePane: HerdrRendererHost {
         case refused(HerdrCoreCallError)
         /// The connection ended, as it does when core doesn't answer the attach in time.
         case lost
-        /// The terminal couldn't be made or fed; for a load, core sent no picture to feed it.
+        /// The terminal couldn't be made or fed; for a load, core sent no picture to feed it, or didn't answer its
+        /// attach in time.
         case undrawable
     }
 
@@ -414,11 +415,17 @@ actor HerdrCorePane: HerdrRendererHost {
                     display: asked.display,
                     resumed: resumed ? true : nil
                 ),
-                returning: HerdrCoreAttached.self
+                returning: HerdrCoreAttached.self,
+                // A load that can't be done changes nothing: the subscription's silence still ends a connection
+                // whose path has gone.
+                failsAlone: loading != nil
             )
             attachment = try await call.value
         } catch let refusal as HerdrCoreCallError {
             end(.refused(refusal))
+            return nil
+        } catch is HerdrCoreNoReply {
+            end(.undrawable)
             return nil
         } catch {
             end(.lost)
