@@ -400,11 +400,13 @@ final class HerdrCoreScreenModel {
             return
         }
         guard isAttachable else { return }
-        if let attempt, attempt.address != wanted { keep(attempt) }
         // The screen's size comes with its first layout, which attaches then.
         guard let measurement else { return }
-        if attempt == nil, let index = kept.firstIndex(where: { $0.address == wanted }) {
-            let back = kept.remove(at: index)
+        // The terminal the screen goes back to leaves the kept ones before the one it leaves joins them, so keeping that
+        // one never lets it go at the limit.
+        let back = kept.firstIndex { $0.address == wanted }.map { kept.remove(at: $0) }
+        if let attempt, attempt.address != wanted { keep(attempt) }
+        if let back {
             guard back.isBehind else { return restore(back) }
             GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "replace", fields: ["terminal": wanted])
             return start(

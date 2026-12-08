@@ -458,6 +458,42 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertNil(harness.model.failure)
     }
 
+    /// With as many terminals kept as the screen keeps, going back to the one kept longest shows it kept: the terminal
+    /// left takes the place of another, never of the one the screen goes to.
+    func testGoingBackToTheTerminalKeptLongestAtTheLimitShowsItKept() async throws {
+        let others = Array(3...(HerdrCoreScreenModel.keptLimit + 1))
+        let tabs = (1...(HerdrCoreScreenModel.keptLimit + 1)).map { index in
+            #"{"id":"a\#(index)","name":"","root":{"id":"a\#(index)","type":"row","children":[{"id":"p\#(index)","type":"block","content":{"terminal":"t\#(index)"}}]}}"#
+        }
+        let harness = try await makeHarness(
+            extra: others.map { HerdrCoreTerminalsTests.record("t\($0)", pid: UInt32(10 + $0)) },
+            layout: #"{"spaces":[{"id":"s","name":"work","tabs":[\#(tabs.joined(separator: ","))]}]}"#,
+            tabs: tabs.count
+        )
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        let first = try XCTUnwrap(harness.model.surface?.terminal)
+        for index in [2] + others {
+            harness.model.show("t\(index)", by: .sheet)
+            let attach = try await Self.call(harness.transport, "terminal.attach", index: index - 1)
+            await Self.answer(attach, on: harness.transport, channel: UInt32(10 + index), "$ \(index)", address: "t\(index)")
+            try await Self.waitUntil("t\(index) didn't come on screen") { harness.model.surface?.address == "t\(index)" }
+        }
+
+        harness.model.show("t1", by: .sheet)
+        try await Self.waitUntil("t1 neither came back nor was attached again") {
+            let attaches = (try? await Self.calls(harness.transport, "terminal.attach").count) ?? 0
+            return harness.model.surface?.address == "t1" || attaches > tabs.count
+        }
+        let attaches = try await Self.calls(harness.transport, "terminal.attach")
+        XCTAssertEqual(attaches.count, tabs.count, "going back attached t1 again")
+        let written = try await CoreTest.writtenFrames(harness.transport)
+        XCTAssertFalse(written.contains(.close(4)), "t1 was let go")
+        XCTAssertFalse(written.contains(.close(12)), "a terminal was let go with t1 back off the kept ones")
+        try await Self.waitUntil("t1 didn't come back") {
+            harness.model.surface?.terminal === first && harness.model.isInputAvailable && harness.model.presentation == .ready
+        }
+    }
+
     /// Going Home, or the app going away, lets every kept terminal go with the one on screen, as the size goes back
     /// when the phone leaves; coming back attaches the one on screen again.
     func testLeavingTheScreenOrTheAppLetsEveryKeptTerminalGo() async throws {
