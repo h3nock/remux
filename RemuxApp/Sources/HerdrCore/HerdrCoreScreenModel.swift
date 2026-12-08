@@ -1913,11 +1913,12 @@ final class HerdrCoreScreenModel {
                 )
                 self.terminalScreenAdapter.makeScreenSurface(for: made)
                 renderer.onPresentationChange = { [weak self] in self?.rendererChanged() }
+                // The load owns the renderer from here, so a failure closes it (`abandon`).
+                load.surface = made
                 if !renderer.applyTerminalConfiguration(theme: self.settings.theme) {
                     return self.failLoad(load, .renderer)
                 }
                 renderer.setSceneActive(self.appPhase == .active)
-                load.surface = made
                 self.countPictureHistory(of: loading)
                 // Core gave the terminal another grid while the renderer was made at the one before.
                 guard loading.grid == grid else { return self.redoLoad(load) }
