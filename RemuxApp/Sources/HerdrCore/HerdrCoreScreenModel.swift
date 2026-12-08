@@ -1794,6 +1794,8 @@ final class HerdrCoreScreenModel {
         retired.append(shown)
         surface = made
         attempt = loaded
+        // A picture that came on the program's alternate screen is counted now, with its history showing (`findPlace`).
+        countPictureHistory(of: loaded)
         leave(base)
         GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "loaded", fields: [
             "terminal": loaded.address, "history": "\(loaded.history)",
@@ -1871,7 +1873,7 @@ final class HerdrCoreScreenModel {
     /// The rows of history an attach's terminal held once core's whole picture was in, counted once by a renderer
     /// over it: now, or when its first renderer is made. A picture that ended on the program's alternate screen, which
     /// has no history, holds its history on the screen under it, as core painted it there (`ghostty-vt` `lib.rs`): it is
-    /// counted once that screen shows again (`.changed`).
+    /// counted once that screen shows again (`.changed`), or as a load whose picture it was takes the screen.
     private func countPictureHistory(of attempt: Attempt) {
         guard attempt.isPictured, attempt.pictureHistory == nil, let terminal = attempt.terminal else { return }
         let renderer = [surface, incoming, load?.surface].lazy.compactMap { $0 }.first { $0.terminal === terminal }?.renderer

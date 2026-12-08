@@ -1077,6 +1077,31 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(loaded.managedSurface?.scrollState.isScrolledBack, false)
     }
 
+    /// A load whose terminal opens on the program's alternate screen, as when vim starts as the load is asked, counts
+    /// the history core painted under it once it takes over, after the program left: the next step is offered without
+    /// more output.
+    func testALoadOpenedOnTheAlternateScreenOffersTheNextStepOnceItTookTheScreen() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
+        let refresh = try await hostViewport(harness)
+        let managed = try XCTUnwrap(shown.managedSurface)
+        try await Self.waitUntil("Load Earlier Output wasn't offered") { managed.earlierOutput == .offered }
+
+        managed.loadEarlierOutput()
+        let load = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        let vim = "\u{1b}[?1049h\u{1b}[Hvim"
+        await harness.transport.serve(CoreTest.frame(4, vim))
+        await Self.answer(load, on: harness.transport, channel: 9, Self.rows(1_001...6_000) + vim)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(harness.model.surface?.renderer === shown, "the load took the screen over the alternate screen")
+        await harness.transport.serve(CoreTest.frame(4, "\u{1b}[?1049l") + CoreTest.frame(9, "\u{1b}[?1049l"))
+        try await Self.waitUntil("the load didn't take the screen") { harness.model.surface?.renderer !== shown }
+
+        let loaded = try XCTUnwrap(harness.model.surface?.renderer.managedSurface)
+        refresh()
+        try await Self.waitUntil("the next step wasn't offered") { loaded.earlierOutput == .offered }
+    }
+
     /// A load is let go when the screen goes to another tab before it took the screen. A terminal left after a load
     /// is kept with its loaded rows, and back on it, the next load asks for the next step.
     func testATabLeftDuringALoadLetsItGoAndOneLeftAfterKeepsItsLoadedRows() async throws {
