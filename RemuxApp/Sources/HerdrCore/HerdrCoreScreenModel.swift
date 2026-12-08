@@ -1577,7 +1577,7 @@ final class HerdrCoreScreenModel {
         // output changes too, as a program leaves its alternate screen.
         if managed.earlierOutput != offer { terminalScreenAdapter.objectWillChange.send() }
         managed.earlierOutput = offer
-        managed.onLoadEarlierOutput = { [weak self] in self?.loadEarlierOutput() }
+        managed.onLoadEarlierOutput = { [weak self] in self?.loadEarlierOutput(asked: $0) }
         managed.onScrollRest = load == nil ? nil : { [weak self] in self?.advanceLoad(rested: true) }
     }
 

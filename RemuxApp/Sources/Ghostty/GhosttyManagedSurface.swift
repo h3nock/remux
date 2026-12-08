@@ -134,8 +134,8 @@ final class GhosttyManagedSurface {
             onEarlierOutputChange?()
         }
     }
-    /// Set by the surface's owner: a load of older output starts.
-    var onLoadEarlierOutput: (() -> Void)?
+    /// Set by the surface's owner: a load of older output starts, `asked` for where a person asked for it.
+    var onLoadEarlierOutput: ((_ asked: Bool) -> Void)?
     /// Set by the scroll container showing the surface, which draws `earlierOutput`.
     var onEarlierOutputChange: (() -> Void)?
 
@@ -235,9 +235,10 @@ final class GhosttyManagedSurface {
         onScrollRest?()
     }
 
-    /// A person's scroll reached the top of the history (`GhosttyPaneScrollContainerView`).
-    func loadEarlierOutput() {
-        onLoadEarlierOutput?()
+    /// A person's scroll reached the top of the history (`GhosttyPaneScrollContainerView`), or, `asked`, a person asked
+    /// for older output.
+    func loadEarlierOutput(asked: Bool = false) {
+        onLoadEarlierOutput?(asked)
     }
 
     func prepareForPermanentRemoval() {

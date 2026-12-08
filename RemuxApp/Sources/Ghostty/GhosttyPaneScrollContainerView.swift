@@ -440,6 +440,10 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     private func configure() {
         clipsToBounds = true
         backgroundColor = .clear
+        // The strip's control grows with the text size: measured again at a change while the terminal shows.
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: Self, _: UITraitCollection) in
+            if view.earlierOutputStrip != nil { view.setNeedsLayout() }
+        }
 
         scrollView.delegate = self
         scrollView.backgroundColor = .clear
@@ -726,7 +730,9 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
             }
             return
         }
-        let view = GhosttyEarlierOutputStrip(state: state, isShown: !hidesEarlierOutput)
+        let view = GhosttyEarlierOutputStrip(state: state, isShown: !hidesEarlierOutput) { [weak surface] in
+            surface?.loadEarlierOutput(asked: true)
+        }
         if let strip = earlierOutputStrip {
             strip.rootView = view
         } else {
@@ -755,6 +761,11 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         if scrollView.contentInset.top != inset {
             scrollView.contentInset.top = inset
         }
+    }
+
+    /// Whether `view` is part of the strip's control, whose taps are its own, not the terminal's.
+    func ownsEarlierOutputControl(_ view: UIView) -> Bool {
+        earlierOutputStrip.map { view.isDescendant(of: $0.view) } ?? false
     }
 
     /// A person's scroll starts a load of earlier output as it brings the strip above the oldest row into view, or as it
