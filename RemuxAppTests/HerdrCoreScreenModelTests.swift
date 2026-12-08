@@ -985,6 +985,35 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         }
     }
 
+    /// A load whose picture is in waits for rows on screen it can read, as while the program draws inside a
+    /// synchronized update, which this terminal never ends by itself; but only for a while: then the screen says the
+    /// earlier output wasn't loaded, the terminal on screen stays, and the control is offered again.
+    func testALoadThatCantReadTheRowsOnScreenGivesUpAfterAWhile() async throws {
+        let harness = try await makeHarness()
+        let renderer = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
+        let refresh = try await hostViewport(harness)
+        let managed = try XCTUnwrap(renderer.managedSurface)
+        try await Self.waitUntil("Load Earlier Output wasn't offered") { managed.earlierOutput == .offered }
+        managed.scrollToPosition(row: 100, cellOffset: 0)
+        refresh()
+        await harness.transport.serve(CoreTest.frame(4, "\u{1b}[?2026h"))
+        try await Self.waitUntil("the synchronized update didn't start") { renderer.viewportRows() == nil }
+
+        managed.loadEarlierOutput()
+        let load = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        await Self.answer(load, on: harness.transport, channel: 9, Self.rows(1_001...6_000))
+        // Past Ghostty's own wait on a synchronized update (`termio/Thread.zig` `sync_reset_ms`, 1 s), which a terminal
+        // fed by a producer doesn't run.
+        try await Task.sleep(for: .milliseconds(1_500))
+        XCTAssertNil(renderer.viewportRows(), "the synchronized update ended by itself")
+        try await Self.waitUntil("the load waited without end") {
+            Self.failureNotice(harness) == "Earlier output wasn't loaded: the rows on screen couldn't be read."
+        }
+        try await CoreTest.waitForWritten(harness.transport) { $0.contains(.close(9)) }
+        XCTAssertEqual(managed.earlierOutput, .offered)
+        XCTAssertTrue(harness.model.surface?.renderer === renderer, "the terminal on screen went")
+    }
+
     /// A load is let go when the screen goes to another tab before it took the screen. A terminal left after a load
     /// is kept with its loaded rows, and back on it, the next load asks for the next step.
     func testATabLeftDuringALoadLetsItGoAndOneLeftAfterKeepsItsLoadedRows() async throws {

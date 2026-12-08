@@ -150,7 +150,8 @@ final class HerdrCoreScreenModel {
         /// The rows the terminal on screen held at the tap, its history and screen.
         let heldAtTap: UInt64
         /// Gives the load up if core's whole picture hasn't come `HerdrCoreEarlierOutput.pictureLimit` after core
-        /// answered.
+        /// answered, and once it has, if the load hasn't taken over `HerdrCoreEarlierOutput.screenLimit` after the
+        /// screen came to rest (`advanceLoad`).
         var deadline: Task<Void, Never>?
         /// Its terminal's renderer, off screen.
         var surface: HerdrCorePaneSurface?
@@ -178,6 +179,9 @@ final class HerdrCoreScreenModel {
         case noPicture
         /// The rows the reader sees weren't found in the load's terminal.
         case placeNotFound
+        /// The rows on screen couldn't be read for the reader's place for `HerdrCoreEarlierOutput.screenLimit`: the
+        /// program kept drawing them, or showed its alternate screen.
+        case unreadable
         case renderer
     }
 
@@ -1628,8 +1632,8 @@ final class HerdrCoreScreenModel {
                 self.failLoad(load, .noPicture)
             }
         case .terminal(let terminal, let columns, let rows):
-            load.deadline?.cancel()
             loading.terminal = terminal
+            limitScreenWait(of: load)
             loading.grid = (columns, rows)
             createLoadRenderer(for: load)
         case .pictured:
@@ -1661,9 +1665,17 @@ final class HerdrCoreScreenModel {
     /// there, off screen; once that is drawn, with the screen still at that place, the load takes over (`takeOver`).
     /// Called again by whatever it waits on: the program's output, a scroll that stops, the renderer's frame.
     private func advanceLoad() {
-        guard let load, !load.isTakingOver, let shown = surface, shown.terminal === load.base.terminal,
-              let made = load.surface, let place = shown.renderer.managedSurface?.screenPlace, !place.isMoving
+        guard let load, !load.isTakingOver, load.attempt.terminal != nil, let shown = surface,
+              shown.terminal === load.base.terminal, let place = shown.renderer.managedSurface?.screenPlace
         else { return }
+        // A person's scroll is waited for as long as it takes; at rest, the terminals and the renderer only for a while.
+        guard !place.isMoving else {
+            load.deadline?.cancel()
+            load.deadline = nil
+            return
+        }
+        if load.deadline == nil { limitScreenWait(of: load) }
+        guard let made = load.surface else { return }
         guard let found = load.foundFor else { return findPlace(for: load, in: made, from: shown, at: place) }
         switch made.renderer.presentation {
         case .pending, .awaitingFrame: return
@@ -1755,6 +1767,8 @@ final class HerdrCoreScreenModel {
     /// keys, and the one on screen is left. Core never goes without the phone's viewer, and the size stays where it was.
     private func takeOver(for load: Load) {
         load.isTakingOver = true
+        load.deadline?.cancel()
+        load.deadline = nil
         Task { [weak self] in
             guard let heard = await load.base.pane.heard() else { return }
             await load.attempt.pane.takeOver(from: heard)
@@ -1787,6 +1801,22 @@ final class HerdrCoreScreenModel {
         updatePane()
         reconcileKeyboardRows()
         reconcile()
+    }
+
+    /// A load whose picture is in gives up `HerdrCoreEarlierOutput.screenLimit` from now, unless it takes over first or
+    /// a scroll begins (`advanceLoad`): whatever it still waits on, the rows on screen or a renderer, won't come.
+    private func limitScreenWait(of load: Load) {
+        load.deadline?.cancel()
+        load.deadline = Task { [weak self] in
+            try? await Task.sleep(for: HerdrCoreEarlierOutput.screenLimit)
+            guard !Task.isCancelled, let self, self.load === load, !load.isTakingOver else { return }
+            // With its renderer made and no place found yet, it waited on the rows on screen; otherwise on a renderer.
+            let failure: LoadFailure = load.surface != nil && load.foundFor == nil ? .unreadable : .renderer
+            GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "loadTimedOut", fields: [
+                "terminal": load.base.address, "failure": "\(failure)",
+            ])
+            self.failLoad(load, failure)
+        }
     }
 
     /// The load didn't take the screen: nothing on screen changes, the control comes back, and the screen says the
@@ -1826,6 +1856,7 @@ final class HerdrCoreScreenModel {
         case .refused(let message): "Earlier output wasn't loaded: \(message)"
         case .noPicture: "Earlier output wasn't loaded: Herdr core didn't send it."
         case .placeNotFound: "Earlier output wasn't loaded: the rows on screen weren't found in it."
+        case .unreadable: "Earlier output wasn't loaded: the rows on screen couldn't be read."
         case .renderer: "Earlier output wasn't loaded."
         }
     }

@@ -18,6 +18,14 @@ enum HerdrCoreEarlierOutput {
     /// round trip (a 3.7 MB picture took 12.0 to 12.3 s there).
     static let pictureLimit = Duration.seconds(20)
 
+    /// How long a load whose picture is in waits, with the screen at rest, on what it needs from the phone's terminals:
+    /// rows on screen it can read, which a program inside a synchronized update or on its alternate screen keeps from
+    /// it, and its renderer's first frame. Each takes milliseconds; a synchronized update only ends with the program's
+    /// own end of it, since a terminal fed by a producer runs none of Ghostty's own wait on one (`termio/Thread.zig`
+    /// `sync_reset_ms`); the first frame has its own 2 s limit (`TerminalPaneRenderer.framePublicationTimeout`), which
+    /// this outlasts, so a renderer that fails says so first.
+    static let screenLimit = Duration.seconds(3)
+
     /// The rows a load asks for, for a terminal holding `history` rows of history above `screenRows`: the first step
     /// more than a screen past what it holds, so a load always brings more than one screen; nil when no step is.
     static func step(holding history: UInt64, screenRows: UInt64) -> Int? {
