@@ -1047,6 +1047,36 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertGreaterThan(ContinuousClock.now - rest, .milliseconds(2_500), "the limit didn't start again at the stop")
     }
 
+    /// A load tapped in the history whose reader went to the live rows before its picture came takes the screen at its
+    /// own live rows, which then follow the program's output.
+    func testALoadTakenAtTheLiveRowsShowsItsLiveRowsAndFollowsOutput() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
+        let refresh = try await hostViewport(harness)
+        let managed = try XCTUnwrap(shown.managedSurface)
+        try await Self.waitUntil("Load Earlier Output wasn't offered") { managed.earlierOutput == .offered }
+        managed.scrollToPosition(row: 100, cellOffset: 0)
+        refresh()
+
+        managed.loadEarlierOutput()
+        let load = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        harness.model.terminalScreenAdapter.scrollFocusedPaneToLiveRows(animated: false)
+        refresh()
+        XCTAssertFalse(managed.scrollState.isScrolledBack)
+        await Self.answer(load, on: harness.transport, channel: 9, Self.rows(1_001...6_000))
+        try await Self.waitUntil("the load didn't take the screen") { harness.model.surface?.renderer !== shown }
+
+        let loaded = try XCTUnwrap(harness.model.surface?.renderer)
+        refresh()
+        XCTAssertEqual(loaded.managedSurface?.scrollState.isScrolledBack, false, "the load took the screen in its history")
+        await harness.transport.serve(CoreTest.frame(9, "new 1\r\nnew 2\r\n$ "))
+        try await Self.waitUntil("the live rows didn't follow the output") {
+            refresh()
+            return loaded.viewportRows()?.contains("new 2") == true
+        }
+        XCTAssertEqual(loaded.managedSurface?.scrollState.isScrolledBack, false)
+    }
+
     /// A load is let go when the screen goes to another tab before it took the screen. A terminal left after a load
     /// is kept with its loaded rows, and back on it, the next load asks for the next step.
     func testATabLeftDuringALoadLetsItGoAndOneLeftAfterKeepsItsLoadedRows() async throws {
