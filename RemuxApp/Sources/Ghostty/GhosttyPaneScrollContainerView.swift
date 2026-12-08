@@ -193,6 +193,13 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     private var earlierOutputStrip: UIHostingController<GhosttyEarlierOutputStrip>?
     /// The strip's height, which the scroll view's top inset makes room for.
     private var earlierOutputStripHeight: CGFloat = 0
+    /// While set, the strip's control gives way to what the screen shows over it, the strip keeping its room.
+    var hidesEarlierOutput = false {
+        didSet {
+            guard hidesEarlierOutput != oldValue else { return }
+            synchronizeEarlierOutput()
+        }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -716,7 +723,9 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
             }
             return
         }
-        let view = GhosttyEarlierOutputStrip(state: state) { [weak surface] in surface?.loadEarlierOutput() }
+        let view = GhosttyEarlierOutputStrip(state: state, isShown: !hidesEarlierOutput) { [weak surface] in
+            surface?.loadEarlierOutput()
+        }
         if let strip = earlierOutputStrip {
             strip.rootView = view
         } else {

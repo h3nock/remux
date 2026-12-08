@@ -299,6 +299,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                             canvasSize: terminalViewportSize,
                             onScrollBack: handleScrollBack,
                             onLiveRowsOffer: model.offersLatestOutput ? { isLiveRowsOffered = $0 } : nil,
+                            hidesEarlierOutput: Self.showsTopNotice(screenProjection.statusOverlay),
                             terminalTheme: presentation.terminalTheme,
                             trackpadDriver: trackpadDriver,
                             onSurfaceTap: handleSurfaceTap,
@@ -1503,6 +1504,15 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isShown)
+    }
+
+    /// Whether the status overlay shows its notice at the screen's top, where "Load Earlier Output" sits at the top of
+    /// a pane's history: the control gives way to it, as "Latest Output" gives way to an attachment's notice.
+    private static func showsTopNotice(_ overlay: GhosttyTerminalStatusOverlayProjection) -> Bool {
+        switch overlay {
+        case .commandFailure, .notice: true
+        default: false
+        }
     }
 
     @ViewBuilder

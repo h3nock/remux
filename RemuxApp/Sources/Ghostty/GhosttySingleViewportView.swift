@@ -24,6 +24,8 @@ struct GhosttyCompositeViewportView: View {
     var onScrollBack: (() -> Void)? = nil
     /// Called when the way to the input surface's live rows is offered or withdrawn.
     var onLiveRowsOffer: ((Bool) -> Void)? = nil
+    /// While set, "Load Earlier Output" at the top of a pane's history gives way to what the screen shows over it.
+    var hidesEarlierOutput = false
     let terminalTheme: TerminalTheme
     let trackpadDriver: GhosttyKeyboardCursorTrackpadDriver
     let onSurfaceTap: ((UUID, Bool) -> Void)?
@@ -43,6 +45,7 @@ struct GhosttyCompositeViewportView: View {
             canvasSize: canvasSize,
             onScrollBack: onScrollBack,
             onLiveRowsOffer: onLiveRowsOffer,
+            hidesEarlierOutput: hidesEarlierOutput,
             terminalTheme: terminalTheme,
             trackpadDriver: trackpadDriver,
             onSurfaceTap: onSurfaceTap,
@@ -65,6 +68,7 @@ private struct GhosttyCompositeViewportRepresentable: UIViewRepresentable {
     let canvasSize: CGSize?
     let onScrollBack: (() -> Void)?
     let onLiveRowsOffer: ((Bool) -> Void)?
+    let hidesEarlierOutput: Bool
     let terminalTheme: TerminalTheme
     let trackpadDriver: GhosttyKeyboardCursorTrackpadDriver
     let onSurfaceTap: ((UUID, Bool) -> Void)?
@@ -91,6 +95,7 @@ private struct GhosttyCompositeViewportRepresentable: UIViewRepresentable {
         let view = host.viewport
         view.onScrollBack = onScrollBack
         view.onLiveRowsOffer = onLiveRowsOffer
+        view.hidesEarlierOutput = hidesEarlierOutput
         view.backgroundColor = terminalTheme.terminalBackgroundUIColor
         view.updateSeparatorColor(terminalTheme.terminalCompositeSeparatorUIColor)
         view.update(
@@ -316,6 +321,15 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     var onLiveRowsOffer: ((Bool) -> Void)?
     private var offersLiveRows = false
     private weak var liveRowsOfferSurface: GhosttyManagedSurface?
+    /// While set, every pane's "Load Earlier Output" gives way to what the screen shows over it.
+    var hidesEarlierOutput = false {
+        didSet {
+            guard hidesEarlierOutput != oldValue else { return }
+            for container in containersBySurfaceID.values {
+                container.hidesEarlierOutput = hidesEarlierOutput
+            }
+        }
+    }
 
     private var activePanAxis: GhosttySurfacePanGesture.Axis?
     private var didNavigateForActivePan = false
@@ -596,6 +610,7 @@ private final class GhosttyCompositeViewportContainerView: UIView,
 
     private func makePaneContainer() -> GhosttyPaneScrollContainerView {
         let container = GhosttyPaneScrollContainerView()
+        container.hidesEarlierOutput = hidesEarlierOutput
         container.onSurfaceScrollStateChange = { [weak self] in self?.noteInputScrollStateChange() }
         container.onScrollBack = { [weak self] in
             self?.offerLiveRows(false)
