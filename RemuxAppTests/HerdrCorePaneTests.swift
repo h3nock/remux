@@ -782,6 +782,48 @@ final class HerdrCorePaneTests: XCTestCase {
         XCTAssertEqual(written.filter { $0.channel == 6 && $0.kind != .credit }, [.resize(6, columns: 50, rows: 41)])
     }
 
+    /// A load attached at the phone's grid; then another viewer took the size, and a touch on the phone took it back.
+    /// Core holds that viewer's activity after the load's attach, so once the pane on screen leaves it would give the
+    /// size back to that viewer: the load says the phone's grid as it takes over.
+    func testALoadTakingOverAfterThePhoneTookTheSizeBackSaysThePhonesGrid() async throws {
+        let (transport, connection) = try await opened()
+        let subscription = try await Self.subscribed(transport, connection)
+        let shown = try await Self.shownPane(transport, connection)
+        let load = HerdrCorePane(
+            connection: connection, offersAutomaticInput: true, address: "t1", loadingFrom: shown, history: 5_000, copies: true
+        )
+        let loading = Task { await load.run() }
+        defer { loading.cancel() }
+        let attach = try await Self.waitForTheAttach(transport, count: 2)
+        let params = try await Self.attachCalls(transport)[1]
+        XCTAssertNil(params["resumed"], "core's size is the phone's")
+        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 6, columns: 50, rows: 41))
+            + CoreTest.paint(6, "\u{18}earlier\r\n$ "))
+        let handed = await Self.next(load.updates)
+        guard case .terminal(_, 50, 41) = handed else { return XCTFail("got \(String(describing: handed))") }
+
+        await transport.serve(CoreTest.frame(3, Self.sized(6, columns: 81, rows: 52)))
+        let mac = await Self.next(load.updates)
+        guard case .resized(81, 52) = mac else { return XCTFail("got \(String(describing: mac))") }
+        shown.touched()
+        _ = try await CoreTest.waitForWritten(transport) { $0.contains(.resize(4, columns: 50, rows: 41)) }
+        await transport.serve(CoreTest.frame(3, Self.sized(7, columns: 50, rows: 41)))
+        let back = await Self.next(load.updates)
+        guard case .resized(50, 41) = back else { return XCTFail("got \(String(describing: back))") }
+        _ = await Self.next(shown.updates)
+        let phone = await Self.next(shown.updates)
+        guard case .resized(50, 41) = phone else { return XCTFail("got \(String(describing: phone))") }
+
+        let shownHeard = await shown.heard()
+        let heard = try XCTUnwrap(shownHeard)
+        XCTAssertTrue(heard.leads)
+        await load.takeOver(from: heard)
+        try await Task.sleep(for: .milliseconds(100))
+        withExtendedLifetime(subscription) {}
+        let written = try await CoreTest.writtenFrames(transport)
+        XCTAssertEqual(written.filter { $0.channel == 6 && $0.kind != .credit }, [.resize(6, columns: 50, rows: 41)])
+    }
+
     /// A load holds the pane it loads for only until it has what that pane told core: the pane, and its terminal, go
     /// once nothing else holds them.
     func testALoadLetsThePaneItLoadsForGoOnceItHasWhatThatPaneToldCore() async throws {

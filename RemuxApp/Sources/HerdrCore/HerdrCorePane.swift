@@ -235,6 +235,8 @@ actor HerdrCorePane: HerdrRendererHost {
     private var pictured = false
     /// For a load, the grid core gave while its picture was still coming in (`follow`).
     private var heldGrid: (columns: UInt16, rows: UInt16)?
+    /// For a load, core gave its terminal another grid than the one it attached at: a viewer acted after the attach.
+    private var regridded = false
     private var paintEnd = HerdrCorePaintEnd()
     private let pictureLimit: Duration
     /// The rows of history the attach asks for.
@@ -448,13 +450,14 @@ actor HerdrCorePane: HerdrRendererHost {
     /// Core takes the size from its most recently active typing viewer (`viewers.rs` `apply_size`); once the other
     /// leaves, that is this attach as core recorded it attaching: unresumed, active at its attach with the grid it asked;
     /// resumed, never active, so another viewer's size comes back. Where the size is the phone's and that record
-    /// wouldn't keep it, because the load attached `resumed` or the phone's grid changed since, the load says the
-    /// phone's grid once, before the other leaves. Otherwise it says nothing: a RESIZE counts as activity, and would take
-    /// the size from a desktop used meanwhile.
+    /// wouldn't keep it, because the load attached `resumed`, the phone's grid changed since, or core gave the terminal
+    /// another grid after the attach, so another viewer acted after it and the phone took the size back since, the load
+    /// says the phone's grid once, before the other leaves. Otherwise it says nothing: a RESIZE counts as activity, and
+    /// would take the size from a desktop used meanwhile.
     func takeOver(from heard: Heard) {
         guard isQuiet, ending == nil, let channel else { return }
         isQuiet = false
-        let keeps = loading?.leads == true && told?.hasGrid(of: heard.told) == true
+        let keeps = loading?.leads == true && told?.hasGrid(of: heard.told) == true && !regridded
         let resizes = heard.leads && !keeps
         toldTouches = wanted.withLock {
             $0.geometry = heard.told
@@ -567,6 +570,7 @@ actor HerdrCorePane: HerdrRendererHost {
     /// picture drawn at another grid isn't the terminal on screen's, which took its own at that grid and then the new
     /// grid, so the reader's rows wouldn't be where they are on screen.
     private func follow(columns: UInt16, rows: UInt16) {
+        if isLoad, let told, columns != told.columns || rows != told.rows { regridded = true }
         if isLoad, !pictured {
             heldGrid = (columns, rows)
             return
