@@ -1811,6 +1811,12 @@ final class HerdrCoreScreenModel {
         load.deadline = Task { [weak self] in
             try? await Task.sleep(for: HerdrCoreEarlierOutput.screenLimit)
             guard !Task.isCancelled, let self, self.load === load, !load.isTakingOver else { return }
+            // A scroll that began meanwhile, with nothing else for the load to hear, is waited for: its stop starts
+            // the limit again.
+            guard self.surface?.renderer.managedSurface?.screenPlace?.isMoving != true else {
+                load.deadline = nil
+                return
+            }
             // With its renderer made and no place found yet, it waited on the rows on screen; otherwise on a renderer.
             let failure: LoadFailure = load.surface != nil && load.foundFor == nil ? .unreadable : .renderer
             GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "loadTimedOut", fields: [
