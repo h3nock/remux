@@ -82,6 +82,42 @@ final class HerdrCoreEarlierOutputTests: XCTestCase {
         XCTAssertEqual(Self.place(["", "  ", ""], screenRows: 3, slack: 50, in: ["", "one", ""]), .none)
     }
 
+    /// The rows on screen a load reads, a screen at a time from the row asked: whole, the last screen read from the
+    /// terminal's last screen top, rows at a screen's end with nothing written read blank.
+    func testTheRowsOnScreenAreReadAScreenAtATimeToTheLast() {
+        let terminal = (0..<100).map { "row \($0)" }
+        var top: UInt64 = 0
+        var scrolls: [UInt64] = []
+        let rows = TerminalPaneRenderer.rows(from: 5, total: 100, screenRows: 41, scroll: { row in
+            scrolls.append(row)
+            top = min(row, 59)
+            return top
+        }, read: {
+            Array(terminal[Int(top)..<Int(top) + 41].prefix { $0 != "row 99" })
+        })
+        XCTAssertEqual(scrolls, [5, 46, 87])
+        XCTAssertEqual(rows, Array(terminal[5..<99]) + [""])
+    }
+
+    /// A program that shows its alternate screen while the rows on screen are read shrinks the terminal's rows under
+    /// the read: no scroll reaches past the rows read, and the read ends with nothing, as one in a synchronized update
+    /// does, for the load to read again after the next output.
+    func testAReadOfTheRowsOnScreenEndsWhenTheTerminalsRowsShrinkUnderIt() {
+        var total: UInt64 = 5_041
+        var scrolls = 0
+        let rows = TerminalPaneRenderer.rows(from: 0, total: 5_041, screenRows: 41, scroll: { row in
+            scrolls += 1
+            // Past the scrolls 5,041 rows take, the terminal grows back, so a read that doesn't end fails here.
+            if scrolls > 200 { total = 5_041 }
+            return min(row, total - 41)
+        }, read: {
+            defer { total = 41 }
+            return Array(repeating: "text", count: 41)
+        })
+        XCTAssertNil(rows)
+        XCTAssertEqual(scrolls, 2)
+    }
+
     // MARK: - Support
 
     /// The line in rows of `width` characters, as a terminal of that width shows it.

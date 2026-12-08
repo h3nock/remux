@@ -497,15 +497,36 @@ final class TerminalPaneRenderer {
             _ = control.scrollToPosition(row: back, cellOffset: shown.cellOffset)
             if draws { _ = control.setVisible(true) }
         }
+        return Self.rows(
+            from: row,
+            total: shown.total,
+            screenRows: shown.len,
+            scroll: { control.scrollToPosition(row: $0, cellOffset: 0).offset },
+            read: { control.readViewportRows() }
+        )
+    }
+
+    /// `rows(from:)`'s read of a terminal of `total` rows, `screenRows` at a time: `scroll` takes the screen to a row and
+    /// says the row its top reached, `read` gives the screen's rows. The terminal's output, fed off the main thread, can
+    /// shrink its rows meanwhile, as its program shows its alternate screen: a scroll that no longer reaches past the
+    /// rows read ends the read with nil, as a read that gives nothing does.
+    nonisolated static func rows(
+        from row: UInt64,
+        total: UInt64,
+        screenRows: UInt64,
+        scroll: (UInt64) -> UInt64,
+        read: () -> [String]?
+    ) -> [String]? {
         var rows: [String] = []
         var next = row
-        while next < shown.total {
-            let top = control.scrollToPosition(row: next, cellOffset: 0).offset
+        while next < total {
+            let top = scroll(next)
+            guard top + screenRows > next else { return nil }
             // The rows at a screen's end with nothing written are left out of a read.
-            guard let read = control.readViewportRows() else { return nil }
-            let screen = read + Array(repeating: "", count: max(0, Int(shown.len) - read.count))
+            guard let read = read() else { return nil }
+            let screen = read + Array(repeating: "", count: max(0, Int(screenRows) - read.count))
             rows += screen.dropFirst(Int(next - top))
-            next = top + shown.len
+            next = top + screenRows
         }
         return rows
     }
