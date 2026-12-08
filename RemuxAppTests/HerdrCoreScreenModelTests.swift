@@ -1289,6 +1289,30 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         try await Self.waitUntil("the next step wasn't offered") { loaded.earlierOutput == .offered }
     }
 
+    /// A load whose program stays on its alternate screen, which shows no history to find the reader's place in, waits
+    /// only `HerdrCoreEarlierOutput.screenLimit` from its picture at rest, then fails without a word; the strip, hidden
+    /// while the program has the screen, shows no spinner meanwhile.
+    func testALoadOverTheAlternateScreenGivesUpAfterTheScreenLimit() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
+        try await hostViewport(harness)
+        let managed = try XCTUnwrap(shown.managedSurface)
+        try await Self.waitUntil("No load was offered") { managed.earlierOutput == .offered }
+
+        managed.loadEarlierOutput()
+        let load = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        let vim = "\u{1b}[?1049h\u{1b}[Hvim"
+        await harness.transport.serve(CoreTest.frame(4, vim))
+        await Self.answer(load, on: harness.transport, channel: 9, Self.rows(1_001...6_000) + vim)
+        let pictured = ContinuousClock.now
+        try await Self.waitUntil("the strip stayed with the program on its alternate screen") { managed.scrollRoute != .viewport }
+        try await Self.waitUntil("the load waited without end") { managed.earlierOutput == .failed }
+        XCTAssertGreaterThan(ContinuousClock.now - pictured, .milliseconds(2_500))
+        XCTAssertNil(Self.failureNotice(harness))
+        try await CoreTest.waitForWritten(harness.transport) { $0.contains(.close(9)) }
+        XCTAssertTrue(harness.model.surface?.renderer === shown, "the terminal on screen went")
+    }
+
     /// A short scroll that begins and ends while a load waits on rows it can't read starts the wait again at its stop.
     func testALoadThatCantReadTheRowsOnScreenWaitsAgainAfterAShortScroll() async throws {
         let harness = try await makeHarness()
