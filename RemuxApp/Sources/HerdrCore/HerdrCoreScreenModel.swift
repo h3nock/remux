@@ -1567,7 +1567,7 @@ final class HerdrCoreScreenModel {
         guard let managed = surface?.renderer.managedSurface else { return }
         managed.earlierOutput = earlierOutput
         managed.onLoadEarlierOutput = { [weak self] in self?.loadEarlierOutput() }
-        managed.onScrollRest = load == nil ? nil : { [weak self] in self?.advanceLoad() }
+        managed.onScrollRest = load == nil ? nil : { [weak self] in self?.advanceLoad(rested: true) }
     }
 
     /// "Load Earlier Output": a second attach of the terminal on screen asks core for the next step's rows of history
@@ -1663,18 +1663,19 @@ final class HerdrCoreScreenModel {
     /// Takes the load a step further when it can: once its terminal's renderer is made, it decides whether the load
     /// brought anything older; then, with the screen at rest, finds the reader's place in it and draws its first frame
     /// there, off screen; once that is drawn, with the screen still at that place, the load takes over (`takeOver`).
-    /// Called again by whatever it waits on: the program's output, a scroll that stops, the renderer's frame.
-    private func advanceLoad() {
+    /// Called again by whatever it waits on: the program's output, a scroll that stops (`rested`), the renderer's frame.
+    private func advanceLoad(rested: Bool = false) {
         guard let load, !load.isTakingOver, load.attempt.terminal != nil, let shown = surface,
               shown.terminal === load.base.terminal, let place = shown.renderer.managedSurface?.screenPlace
         else { return }
-        // A person's scroll is waited for as long as it takes; at rest, the terminals and the renderer only for a while.
+        // A person's scroll is waited for as long as it takes; at rest, the terminals and the renderer only for a while,
+        // from the scroll's stop.
         guard !place.isMoving else {
             load.deadline?.cancel()
             load.deadline = nil
             return
         }
-        if load.deadline == nil { limitScreenWait(of: load) }
+        if rested || load.deadline == nil { limitScreenWait(of: load) }
         guard let made = load.surface else { return }
         guard let found = load.foundFor else { return findPlace(for: load, in: made, from: shown, at: place) }
         switch made.renderer.presentation {
@@ -1808,7 +1809,8 @@ final class HerdrCoreScreenModel {
     }
 
     /// A load whose picture is in gives up `HerdrCoreEarlierOutput.screenLimit` from now, unless it takes over first or
-    /// a scroll begins (`advanceLoad`): whatever it still waits on, the rows on screen or a renderer, won't come.
+    /// a scroll begins, whose stop starts the limit again (`advanceLoad`): whatever it still waits on, the rows on screen
+    /// or a renderer, won't come.
     private func limitScreenWait(of load: Load) {
         load.deadline?.cancel()
         load.deadline = Task { [weak self] in
