@@ -932,6 +932,32 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(attaches.count, 3, "a load started by itself after one failed")
     }
 
+    /// After a load that started by itself failed, one a person asks for still starts, and its failure is said, as the
+    /// first's wasn't.
+    func testALoadAskedForAfterAFailureSaysWhyItFailed() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
+        try await hostViewport(harness)
+        let managed = try XCTUnwrap(shown.managedSurface)
+        try await Self.waitUntil("No load was offered") { managed.earlierOutput == .offered }
+        let refusal = #"{"code":-32000,"data":{"hint":"try again","kind":"unavailable"},"message":"t1 is busy"}"#
+        managed.loadEarlierOutput()
+        let load = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        await harness.transport.serve(CoreTest.frame(0, #"{"error":\#(refusal),"id":\#(load.id),"jsonrpc":"2.0"}"#))
+        try await Self.waitUntil("the refused load didn't fail") { managed.earlierOutput == .failed }
+        XCTAssertNil(Self.failureNotice(harness))
+
+        harness.model.loadEarlierOutput(asked: true)
+        XCTAssertEqual(managed.earlierOutput, .loading)
+        let asked = try await Self.call(harness.transport, "terminal.attach", index: 2)
+        XCTAssertEqual(asked.params["history"] as? Int, 5_000)
+        await harness.transport.serve(CoreTest.frame(0, #"{"error":\#(refusal),"id":\#(asked.id),"jsonrpc":"2.0"}"#))
+        try await Self.waitUntil("the asked load's failure wasn't said") {
+            Self.failureNotice(harness) == "Earlier output wasn't loaded: t1 is busy"
+        }
+        XCTAssertEqual(managed.earlierOutput, .failed)
+    }
+
     /// After a load failed, the terminal attached again, as on the app's return, offers loads again.
     func testAFailedLoadOffersNoneUntilTheTerminalIsAttachedAgain() async throws {
         let harness = try await makeHarness()
