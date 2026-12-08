@@ -1678,6 +1678,14 @@ final class RemuxRootModel: ObservableObject {
         )
     }
 
+    /// Shows a session its reconnect restarted. A reconnect the app started by itself, on its return to the
+    /// foreground or after a lost connection, leaves another session on screen where it is: the one a link or a
+    /// tap just opened stays in front.
+    private func showReconnected(_ id: SavedWorkspace.ID, source: TerminalReconnectSource) {
+        if source.isAutomatic, case .terminal(let shownID) = state, shownID != id { return }
+        state = .terminal(id)
+    }
+
     func reconnectActiveSession(
         _ id: SavedWorkspace.ID,
         source: TerminalReconnectSource
@@ -1709,7 +1717,7 @@ final class RemuxRootModel: ObservableObject {
             var session = currentSession
             session.reconnectRuntime(source: source)
             RemuxActiveSessionCollection.replaceRuntime(with: session, in: &activeSessions)
-            state = .terminal(id)
+            showReconnected(id, source: source)
             GhosttyRuntimeTrace.flowEvent(
                 sessionReconnectFlowID(id),
                 event: "model.reconnect.restarted",
@@ -1732,7 +1740,7 @@ final class RemuxRootModel: ObservableObject {
         prepareTmuxTransport(for: session.target, reason: .reconnect)
         replaceTerminalRuntime(for: session)
         RemuxActiveSessionCollection.replaceRuntime(with: session, in: &activeSessions)
-        state = .terminal(id)
+        showReconnected(id, source: source)
         applyCurrentAppLifecyclePhase(to: session)
         GhosttyRuntimeTrace.flowEvent(
             sessionReconnectFlowID(id),

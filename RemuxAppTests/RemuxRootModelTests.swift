@@ -205,6 +205,24 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertEqual(harness.model.state, .terminal(opened.id))
     }
 
+    func testAutomaticReconnectLeavesAnotherShownSessionInFront() async throws {
+        let pair = makePasswordBackedServer()
+        let base = SavedWorkspace(serverID: pair.server.id, sessionName: "base")
+        let harness = makeHarness(servers: [pair.server], workspaces: [base], identities: [pair.identity])
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        await harness.model.load()
+        await harness.model.connect(to: base.id)
+
+        await harness.model.open(RemuxDeepLink(host: pair.server.host, locator: SessionLocator(backend: .tmux, name: "ops")))
+        let ops = try XCTUnwrap(harness.model.activeSessions.first { $0.target.workspace.sessionName == "ops" })
+        harness.model.reconnectActiveSession(base.id, source: .foreground)
+        harness.model.reconnectActiveSession(base.id, source: .transportLoss)
+        XCTAssertEqual(harness.model.state, .terminal(ops.id))
+
+        harness.model.reconnectActiveSession(base.id, source: .manualButton)
+        XCTAssertEqual(harness.model.state, .terminal(base.id))
+    }
+
     func testDeepLinkToAnUnsavedServerOpensNothing() async throws {
         let pair = makePasswordBackedServer()
         let harness = makeHarness(servers: [pair.server], identities: [pair.identity])
