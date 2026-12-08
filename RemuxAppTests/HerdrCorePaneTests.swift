@@ -744,6 +744,38 @@ final class HerdrCorePaneTests: XCTestCase {
         XCTAssertEqual(written.filter { $0.channel == 6 && $0.kind != .credit }, [.resize(6, columns: 81, rows: 23)])
     }
 
+    /// The phone turned as a load took over, before core answered the pane on screen with the new grid, as when the
+    /// turn brings the scroll to rest and the load's picture is in: the phone's grid is still its own, and the load says
+    /// it, or core would give the terminal the load's grid from its attach once the pane on screen leaves.
+    func testALoadTakingOverAsThePhoneTurnsSaysThePhonesNewGridBeforeCoreAnswers() async throws {
+        let (transport, connection) = try await opened()
+        let subscription = try await Self.subscribed(transport, connection)
+        let shown = try await Self.shownPane(transport, connection)
+        let load = HerdrCorePane(
+            connection: connection, offersAutomaticInput: true, address: "t1", loadingFrom: shown, history: 5_000, copies: true
+        )
+        let loading = Task { await load.run() }
+        defer { loading.cancel() }
+        let attach = try await Self.waitForTheAttach(transport, count: 2)
+        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 6, columns: 50, rows: 41))
+            + CoreTest.paint(6, "\u{18}earlier\r\n$ "))
+        let handed = await Self.next(load.updates)
+        guard case .terminal(_, 50, 41) = handed else { return XCTFail("got \(String(describing: handed))") }
+
+        let landscape = HerdrCorePane.Geometry(columns: 81, rows: 23, cell: Self.phone.cell)
+        shown.update(geometry: landscape, display: Self.display, focused: true)
+        _ = try await CoreTest.waitForWritten(transport) { $0.contains(.resize(4, columns: 81, rows: 23)) }
+
+        let shownHeard = await shown.heard()
+        let heard = try XCTUnwrap(shownHeard)
+        XCTAssertTrue(heard.leads)
+        await load.takeOver(from: heard)
+        try await Task.sleep(for: .milliseconds(100))
+        withExtendedLifetime(subscription) {}
+        let written = try await CoreTest.writtenFrames(transport)
+        XCTAssertEqual(written.filter { $0.channel == 6 && $0.kind != .credit }, [.resize(6, columns: 81, rows: 23)])
+    }
+
     /// A load attached `resumed`, the size another viewer's, and then a touch on the phone took the size: core holds no
     /// activity for the load, so once the pane on screen leaves it would give the size back to the other viewer; the
     /// load says the phone's grid as it takes over.

@@ -134,9 +134,12 @@ actor HerdrCorePane: HerdrRendererHost {
         /// The stream's picture began with CAN, as core's pictures do since 0.1.22 (`viewers.rs` `paint_state`), so
         /// another of this core's pictures does too.
         let marksPictures: Bool
+        /// The phone told core a grid since core last gave one: core hasn't answered it yet.
+        let awaitsGrid: Bool
 
-        /// Core's grid is the phone's: as far as the phone can tell, the size is its own.
-        var leads: Bool { grid.hasGrid(of: told) }
+        /// Core's grid is the phone's, or the phone's newest grid is on its way to core, as just after the phone turned:
+        /// as far as the phone can tell, the size is its own.
+        var leads: Bool { awaitsGrid || grid.hasGrid(of: told) }
     }
 
     typealias ProducerFactory = @Sendable (_ columns: UInt16, _ rows: UInt16) throws -> any HerdrPaneProducing
@@ -237,6 +240,8 @@ actor HerdrCorePane: HerdrRendererHost {
     private var heldGrid: (columns: UInt16, rows: UInt16)?
     /// For a load, core gave its terminal another grid than the one it attached at: a viewer acted after the attach.
     private var regridded = false
+    /// The stream told core a grid, and core hasn't given one since (`Heard.awaitsGrid`).
+    private var awaitsGrid = false
     private var paintEnd = HerdrCorePaintEnd()
     private let pictureLimit: Duration
     /// The rows of history the attach asks for.
@@ -440,7 +445,7 @@ actor HerdrCorePane: HerdrRendererHost {
         // The grid core heard at the phone's cell now, which a new cell alone doesn't tell core.
         return Heard(
             told: Geometry(columns: told.columns, rows: told.rows, cell: grid.cell), grid: grid, display: display,
-            focused: focused, marksPictures: firstByte == 0x18
+            focused: focused, marksPictures: firstByte == 0x18, awaitsGrid: awaitsGrid
         )
     }
 
@@ -471,6 +476,7 @@ actor HerdrCorePane: HerdrRendererHost {
         if resizes {
             connection.send(.resize(channel, columns: heard.told.columns, rows: heard.told.rows))
         }
+        awaitsGrid = resizes
         GhosttyRuntimeTrace.flowEvent(Self.flow, event: "tookOver", fields: [
             "terminal": address, "told": Self.label(heard.told), "core": Self.label(heard.grid), "resize": "\(resizes)",
         ])
@@ -550,6 +556,7 @@ actor HerdrCorePane: HerdrRendererHost {
             self.told = wanted.geometry
             toldTouches = wanted.touches
             connection.send(.resize(channel, columns: wanted.geometry.columns, rows: wanted.geometry.rows))
+            awaitsGrid = true
             GhosttyRuntimeTrace.flowEvent(Self.flow, event: "resize", fields: [
                 "terminal": address, "grid": Self.label(wanted.geometry), "by": touched ? "touch" : "grid",
             ])
@@ -570,6 +577,7 @@ actor HerdrCorePane: HerdrRendererHost {
     /// picture drawn at another grid isn't the terminal on screen's, which took its own at that grid and then the new
     /// grid, so the reader's rows wouldn't be where they are on screen.
     private func follow(columns: UInt16, rows: UInt16) {
+        awaitsGrid = false
         if isLoad, let told, columns != told.columns || rows != told.rows { regridded = true }
         if isLoad, !pictured {
             heldGrid = (columns, rows)
