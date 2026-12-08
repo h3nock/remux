@@ -749,6 +749,33 @@ final class HerdrCorePaneTests: XCTestCase {
         XCTAssertEqual(producers.sizes, [[132, 40]])
     }
 
+    /// Core's grid changes while a load's picture is still coming in, as when the phone turns: the picture, made for
+    /// the grid of core's answer, goes into the terminal at that grid, as the pane on screen took its own, and the
+    /// terminal takes the new grid once the picture is in, before it is handed over.
+    func testALoadTakesAGridCoreGaveDuringItsPictureOnceThePictureIsIn() async throws {
+        let (transport, connection) = try await opened()
+        let subscription = try await Self.subscribed(transport, connection)
+        let shown = try await Self.shownPane(transport, connection)
+        let producers = CorePaneProducers()
+        let load = HerdrCorePane(
+            connection: connection, offersAutomaticInput: true, address: "t1", loadingFrom: shown, history: 5_000, copies: true,
+            makeProducer: producers.factory
+        )
+        let loading = Task { await load.run() }
+        defer { loading.cancel() }
+        let attach = try await Self.waitForTheAttach(transport, count: 2)
+        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 6, columns: 50, rows: 41))
+            + CoreTest.frame(6, "\u{18}earlier\r\n") + CoreTest.frame(3, Self.sized(6, columns: 93, rows: 18))
+            + CoreTest.paint(6, "$ "))
+
+        let handed = await Self.next(load.updates)
+        guard case .terminal(_, 93, 18) = handed else { return XCTFail("got \(String(describing: handed))") }
+        withExtendedLifetime(subscription) {}
+        XCTAssertEqual(producers.log, [
+            .size(50, 41), .feed(Array("\u{18}earlier\r\n".utf8)), .feed(Array(CoreTest.painted("$ ").utf8)), .size(93, 18),
+        ])
+    }
+
     /// A load whose picture core dropped, too big for its queue, gets the program's output first: where core marks its
     /// pictures, as the pane on screen's picture shows, the load ends at once; where it doesn't, as 0.1.11 doesn't, it
     /// waits for the picture. Either way its terminal is never handed over without it, past any limit.

@@ -2944,6 +2944,16 @@ final class RemuxAppUITests: XCTestCase {
                 XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
             case "home":
                 goHome()
+            case "theme":
+                // The terminal theme `text` ("Default", "Mocha" or "Latte") picked in Settings, from Home; back on
+                // Home after.
+                goHome()
+                app.buttons["library.settings"].tap()
+                let theme = app.buttons[step.text ?? ""].firstMatch
+                XCTAssertTrue(theme.waitForExistence(timeout: 5), "No theme \(step.text ?? "")")
+                theme.tap()
+                XCTAssertTrue(theme.isSelected, "Theme \(step.text ?? "") wasn't picked")
+                app.navigationBars["Settings"].buttons.firstMatch.tap()
             case "setting":
                 // The switch `id` in Settings, from Home, turned to `text` (on or off); back on Home after.
                 goHome()

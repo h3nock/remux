@@ -302,6 +302,12 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         }
     }
 
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        // The strip spans the part of the pane on screen, which the window decides.
+        if earlierOutputStrip != nil { setNeedsLayout() }
+    }
+
     func detachSurfaceIfNeeded(_ surface: GhosttyManagedSurface) {
         guard self.surface === surface else { return }
         haltPhysicsScroll()
@@ -724,13 +730,16 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     }
 
     /// The strip sits just above the oldest row, reaching higher by its overdraw, and the top inset makes room for it
-    /// while the history scrolls on the phone.
+    /// while the history scrolls on the phone. It spans the part of the pane on screen: a grid another viewer gave
+    /// can be wider than the screen, and the pane then runs past its edge.
     private func layoutEarlierOutputStrip() {
         guard let strip = earlierOutputStrip else { return }
-        let width = max(bounds.width, 1)
+        let shownPart = window.map { bounds.intersection(convert($0.bounds, from: $0)) } ?? bounds
+        let across = shownPart.isEmpty ? bounds : shownPart
+        let width = max(across.width, 1)
         let drawn = ceil(strip.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height)
         earlierOutputStripHeight = max(0, drawn - GhosttyEarlierOutputStrip.overdraw)
-        strip.view.frame = CGRect(x: 0, y: -drawn, width: width, height: drawn)
+        strip.view.frame = CGRect(x: across.minX, y: -drawn, width: width, height: drawn)
         let shown = surface?.scrollRoute == .viewport
         strip.view.isHidden = !shown
         let inset = shown ? earlierOutputStripHeight : 0

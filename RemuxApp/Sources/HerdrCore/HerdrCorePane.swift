@@ -233,6 +233,8 @@ actor HerdrCorePane: HerdrRendererHost {
     private var announced = false
     /// Core's whole picture is in the terminal.
     private var pictured = false
+    /// For a load, the grid core gave while its picture was still coming in (`follow`).
+    private var heldGrid: (columns: UInt16, rows: UInt16)?
     private var paintEnd = HerdrCorePaintEnd()
     private let pictureLimit: Duration
     /// The rows of history the attach asks for.
@@ -548,7 +550,16 @@ actor HerdrCorePane: HerdrRendererHost {
 
     /// Core gave the terminal another grid: the phone's terminal takes it before the bytes core sent after it, whoever
     /// gave it, the phone included.
+    ///
+    /// A load's terminal takes it once core's whole picture is in: core made the picture for the grid of its answer
+    /// and sends it on, while the grid reaches the phone by the subscription, ahead of a picture still on its way. A
+    /// picture drawn at another grid isn't the terminal on screen's, which took its own at that grid and then the new
+    /// grid, so the reader's rows wouldn't be where they are on screen.
     private func follow(columns: UInt16, rows: UInt16) {
+        if source != nil, !pictured {
+            heldGrid = (columns, rows)
+            return
+        }
         guard let producer, let grid, columns > 0, rows > 0, columns != grid.columns || rows != grid.rows else { return }
         let sized = Geometry(columns: columns, rows: rows, cell: grid.cell)
         guard resize(producer, to: sized) else { return end(.undrawable) }
@@ -646,6 +657,10 @@ actor HerdrCorePane: HerdrRendererHost {
         wake()
         if !pictured, paintEnd.ends(in: bytes) {
             pictured = true
+            if let held = heldGrid {
+                heldGrid = nil
+                follow(columns: held.columns, rows: held.rows)
+            }
             announce(by: "picture")
             continuation.yield(.pictured)
         }

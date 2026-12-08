@@ -1698,18 +1698,19 @@ final class HerdrCoreScreenModel {
             // Rows the program is drawing are read again after its next output.
             guard let rows = shown.renderer.viewportRows() else { return }
             let top = Int64(place.position.row)
-            let found = HerdrCoreEarlierOutput.place(
-                of: rows,
-                guess: Int64(loaded.total) - (Int64(reading.total) - top),
-                window: Int64(reading.total) - Int64(load.heldAtTap) + Int64(reading.len),
-                last: loaded.maxRow
-            ) { made.renderer.viewportRows(at: $0) }
+            let guess = Int64(loaded.total) - (Int64(reading.total) - top)
+            let window = Int64(reading.total) - Int64(load.heldAtTap) + Int64(reading.len)
+            let found = HerdrCoreEarlierOutput.place(of: rows, guess: guess, window: window, last: loaded.maxRow) {
+                made.renderer.viewportRows(at: $0)
+            }
             switch found {
             case .unreadable:
                 return
             case .none:
                 GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "loadPlaceNotFound", fields: [
-                    "terminal": load.base.address, "top": "\(top)", "rows": "\(rows.count)",
+                    "terminal": load.base.address, "top": "\(top)", "rows": "\(rows.count)", "guess": "\(guess)",
+                    "window": "\(window)", "last": "\(loaded.maxRow)", "loaded": "\(loaded.total)",
+                    "reading": "\(reading.total)", "held": "\(load.heldAtTap)",
                 ])
                 return failLoad(load, .placeNotFound)
             case .found(let row):
