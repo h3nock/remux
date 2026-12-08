@@ -1077,6 +1077,33 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(loaded.managedSurface?.scrollState.isScrolledBack, false)
     }
 
+    /// A load whose place was looked for in the history, where the rows of its terminal couldn't be read, takes the
+    /// screen at its own live rows once the reader went there: the search left its terminal scrolled back.
+    func testALoadSearchedInItsHistoryTakesTheScreenAtItsLiveRowsOnceTheReaderWentThere() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
+        let refresh = try await hostViewport(harness)
+        let managed = try XCTUnwrap(shown.managedSurface)
+        try await Self.waitUntil("Load Earlier Output wasn't offered") { managed.earlierOutput == .offered }
+        managed.scrollToPosition(row: 100, cellOffset: 0)
+        refresh()
+
+        managed.loadEarlierOutput()
+        let load = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        await Self.answer(load, on: harness.transport, channel: 9, Self.rows(1_001...6_000) + "\u{1b}[?2026h")
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(harness.model.surface?.renderer === shown, "the load took the screen with its rows unread")
+        harness.model.terminalScreenAdapter.scrollFocusedPaneToLiveRows(animated: false)
+        refresh()
+        await harness.transport.serve(CoreTest.frame(9, "\u{1b}[?2026l"))
+        try await Self.waitUntil("the load didn't take the screen") { harness.model.surface?.renderer !== shown }
+
+        let loaded = try XCTUnwrap(harness.model.surface?.renderer)
+        refresh()
+        XCTAssertEqual(loaded.interactionState?.scrollState.isScrolledBack, false, "the load took the screen in its history")
+        XCTAssertEqual(loaded.viewportRows()?.contains("row 6000"), true, "the load's live rows aren't on screen")
+    }
+
     /// A load whose terminal opens on the program's alternate screen, as when vim starts as the load is asked, counts
     /// the history core painted under it once it takes over, after the program left: the next step is offered without
     /// more output.
