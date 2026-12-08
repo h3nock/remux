@@ -510,6 +510,32 @@ final class HerdrCorePaneTests: XCTestCase {
         )
     }
 
+    /// A load's terminal clusters graphemes as the pane's on screen does (`defaultProducer`), so the terminal that takes
+    /// the screen puts an emoji sequence in the cells core puts it in.
+    func testALoadsTerminalClustersGraphemesAsThePaneOnScreensDoes() async throws {
+        let (transport, connection) = try await opened()
+        let shown = try await Self.shownPane(transport, connection)
+        let load = HerdrCorePane(
+            connection: connection, offersAutomaticInput: true, address: "t1", loadingFrom: shown, history: 5_000, copies: true
+        )
+        let loading = Task { await load.run() }
+        defer { loading.cancel() }
+        let attach = try await Self.waitForTheAttach(transport, count: 2)
+        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 6, columns: 50, rows: 41))
+            + CoreTest.paint(6, "\u{18}\u{1b}[!pearlier\r\n$ "))
+        let handed = await Self.next(load.updates)
+        guard case .terminal = handed else { return XCTFail("got \(String(describing: handed))") }
+
+        let shownHeard = await shown.heard()
+        await load.takeOver(from: try XCTUnwrap(shownHeard))
+        // A ZWJ family: two cells there, six without clustering.
+        await transport.serve(CoreTest.frame(6, "\r\nx\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{1b}[6n"))
+        let written = try await CoreTest.waitForWritten(transport) { $0.contains { $0.channel == 6 && $0.kind == .automaticInput } }
+        XCTAssertEqual(written.filter { $0.channel == 6 && $0.kind == .automaticInput }, [
+            .automaticInput(6, Array("\u{1b}[3;4R".utf8)),
+        ])
+    }
+
     /// Answers go as DATA where the hello or the attach doesn't offer AUTOMATIC_INPUT, as core 0.1.11's don't: core
     /// ignores a kind it doesn't know (`schema/README.md`), and DATA is what it takes.
     func testAnswersGoAsDataWhereTheHelloOrTheAttachDoesNotOfferAutomaticInput() async throws {
