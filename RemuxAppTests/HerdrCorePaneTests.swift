@@ -389,11 +389,11 @@ final class HerdrCorePaneTests: XCTestCase {
         XCTAssertEqual(producers.sizes, [[50, 41]])
     }
 
-    /// Off screen the pane stays attached without the keys: what comes is fed but not credited, so core sends no more
-    /// than its window, and the pane says once that core may be holding output back; a new grid or a tap there tells
-    /// core nothing, so the phone's grid doesn't become core's for a terminal nobody looks at. Shown again, core is
-    /// credited all it sent, and hears the grid and the keys.
-    func testAHiddenPaneKeepsItsStreamWithoutKeysOrCreditAndCatchesUpWhenShown() async throws {
+    /// Off screen the pane stays attached without the keys, and takes what comes as on screen: each chunk is credited once
+    /// it is fed, past core's window too, as the desktop takes a hidden pane's output; a new grid or a tap there tells
+    /// core nothing, so the phone's grid doesn't become core's for a terminal nobody looks at. Shown again, core hears
+    /// the grid and the keys.
+    func testAHiddenPaneTakesItsOutputAsItComesWithoutKeysOrGrid() async throws {
         let (transport, connection) = try await opened()
         let producers = CorePaneProducers()
         let pane = HerdrCorePane(
@@ -414,27 +414,29 @@ final class HerdrCorePaneTests: XCTestCase {
         let landscape = HerdrCorePane.Geometry(columns: 93, rows: 18, cell: Self.cell)
         pane.update(geometry: landscape, display: Self.display, focused: true)
         pane.touched()
-        let chunk = [UInt8](repeating: UInt8(ascii: "x"), count: 50_000)
-        for _ in 0..<3 { await transport.serve(CoreTest.frame(4, chunk)) }
-        try await Self.waitUntil { producers.fed.count == 4 }
-        try await Task.sleep(for: .milliseconds(100))
-        let quiet = try await CoreTest.writtenFrames(transport).filter { $0.channel == 4 }
-        XCTAssertEqual(quiet.filter { $0.kind != .credit && $0.kind != .focus }, [], "a hidden pane told core its grid")
-        XCTAssertEqual(quiet.filter { $0.kind == .credit }, [], "a hidden pane credited what it took")
-        await transport.serve(CoreTest.frame(4, chunk))
-        let behind = await Self.next(pane.updates)
-        guard case .behind = behind else { return XCTFail("got \(String(describing: behind))") }
+        let chunk = [UInt8](repeating: UInt8(ascii: "x"), count: 100_000)
+        for _ in 0..<4 { await transport.serve(CoreTest.frame(4, chunk)) }
+        let fed = paint.count - HerdrCoreWire.headerLength + 4 * chunk.count
+        let hidden = try await CoreTest.waitForWritten(transport) { frames in
+            Self.credited(frames, channel: 4) == fed
+        }
+        XCTAssertGreaterThan(4 * chunk.count, HerdrCoreWire.window, "the test should go past core's window")
+        XCTAssertEqual(
+            hidden.filter { $0.channel == 4 && $0.kind != .credit && $0.kind != .focus }, [], "a hidden pane told core its grid"
+        )
 
         pane.show()
-        let written = try await CoreTest.waitForWritten(transport) { $0.contains(.focus(4, focused: true)) && $0.filter { $0.kind == .focus }.count == 3 }
-        let fed = paint.count - HerdrCoreWire.headerLength + 4 * chunk.count
-        let credited = written.filter { $0.channel == 4 && $0.kind == .credit }.map { frame in
-            frame.payload.withUnsafeBytes { Int($0.loadUnaligned(as: UInt32.self).littleEndian) }
-        }
-        XCTAssertEqual(credited.reduce(0, +), fed, "core wasn't credited what it sent")
+        let written = try await CoreTest.waitForWritten(transport) { $0.filter { $0.kind == .focus }.count == 3 }
+        XCTAssertEqual(Self.credited(written, channel: 4), fed, "core was credited again on the way back")
         XCTAssertEqual(written.filter { $0.channel == 4 && $0.kind != .credit }, [
             .focus(4, focused: true), .focus(4, focused: false), .resize(4, columns: 93, rows: 18), .focus(4, focused: true),
         ])
+    }
+
+    private static func credited(_ frames: [HerdrCoreFrame], channel: UInt32) -> Int {
+        frames.filter { $0.channel == channel && $0.kind == .credit }.map { frame in
+            frame.payload.withUnsafeBytes { Int($0.loadUnaligned(as: UInt32.self).littleEndian) }
+        }.reduce(0, +)
     }
 
     /// The terminal answers what core leaves to viewers, from the first paint on: a size report for a program in mode

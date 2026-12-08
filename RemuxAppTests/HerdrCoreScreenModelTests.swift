@@ -411,31 +411,39 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(back.cellOffset, 0.5, accuracy: 0.01)
     }
 
-    /// A terminal kept long enough off screen that core may be holding its output back attaches again on the way back,
-    /// at its latest output, and its old stream closes only once core has answered the new one, so core never goes
-    /// without the phone's viewer.
-    func testAKeptTerminalThatFellBehindAttachesAgainAndLetsItsOldStreamGoOnceAnswered() async throws {
+    /// A kept terminal takes its program's output off screen as it comes, past core's window, and going back to it
+    /// shows that terminal again, current, with no new attach.
+    func testAKeptTerminalTakesItsOutputOffScreenAndComesBackWithoutAttachingAgain() async throws {
         let harness = try await makeHarness()
         _ = try await shownTerminal(harness, "t1", channel: 4)
+        let left = try XCTUnwrap(harness.model.surface?.terminal)
         harness.model.show("t2", by: .sheet)
         let second = try await Self.call(harness.transport, "terminal.attach", index: 1)
         await Self.answer(second, on: harness.transport, channel: 9, "$ two", address: "t2")
         try await Self.waitUntil("t2 didn't come on screen") { harness.model.surface?.address == "t2" }
-        let chunk = String(repeating: "x", count: 50_000)
+        let chunk = String(repeating: "x", count: 100_000)
+        let before = Self.credited(try await CoreTest.writtenFrames(harness.transport), channel: 4)
         for _ in 0..<4 { await harness.transport.serve(CoreTest.frame(4, chunk)) }
-        try await Task.sleep(for: .milliseconds(200))
+        try await CoreTest.waitForWritten(harness.transport) { frames in
+            Self.credited(frames, channel: 4) >= before + 4 * 100_000
+        }
 
         harness.model.show("t1", by: .sheet)
-        let again = try await Self.call(harness.transport, "terminal.attach", index: 2)
-        XCTAssertEqual(again.params["terminal"] as? String, "t1")
+        try await Self.waitUntil("t1 didn't come back") {
+            harness.model.surface?.terminal === left && harness.model.isInputAvailable && harness.model.presentation == .ready
+        }
         try await Task.sleep(for: .milliseconds(100))
-        let before = try await CoreTest.writtenFrames(harness.transport)
-        XCTAssertFalse(before.contains(.close(4)), "the old stream closed before core answered the new one")
-        await Self.answer(again, on: harness.transport, channel: 11, "$ latest")
-        try await CoreTest.waitForWritten(harness.transport) { $0.contains(.close(4)) }
-        try await Self.waitUntil("t1 didn't come back") { harness.model.surface?.address == "t1" && harness.model.isInputAvailable }
+        let attaches = try await Self.calls(harness.transport, "terminal.attach")
+        XCTAssertEqual(attaches.count, 2, "going back attached again")
         let written = try await CoreTest.writtenFrames(harness.transport)
+        XCTAssertFalse(written.contains(.close(4)), "the kept stream was left")
         XCTAssertFalse(written.contains(.close(9)), "t2, kept, was detached")
+    }
+
+    nonisolated private static func credited(_ frames: [HerdrCoreFrame], channel: UInt32) -> Int {
+        frames.filter { $0.channel == channel && $0.kind == .credit }.map { frame in
+            frame.payload.withUnsafeBytes { Int($0.loadUnaligned(as: UInt32.self).littleEndian) }
+        }.reduce(0, +)
     }
 
     /// Quick picks back and forth, while a terminal's first renderer is still being made, end on the terminal picked

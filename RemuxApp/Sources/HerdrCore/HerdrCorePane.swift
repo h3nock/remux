@@ -67,10 +67,11 @@ struct HerdrCoreDisplay: Encodable, Equatable, Sendable {
 /// the phone's grid for it until another viewer takes the size, so its program doesn't redraw. It loses the keys, as
 /// the desktop blurs a hidden pane (app `terminal.rs` `blur`), and sends core nothing that would make its grid core's
 /// again, except on a core without AUTOMATIC_INPUT (0.1.11): there its answers to its program's questions go as DATA,
-/// which core counts as typing, so a question can give the phone's grid back to it off screen. What its program prints meanwhile is fed as it comes but not credited, so core sends it no more than its
-/// window (`server.rs` `write_frames`) and holds the rest; shown again (`show()`), the pane credits what it took, and
-/// core sends what it held. Once what came off screen nears the window, core may be holding output back
-/// (`Event.behind`): the terminal is behind by however much that is, up to core's 4 MiB and its repaint after.
+/// which core counts as typing, so a question can give the phone's grid back to it off screen. What its program prints
+/// meanwhile is fed and credited as it comes, as the desktop takes a hidden pane's output (app `terminal.rs` `ingest`),
+/// so the terminal is current whenever it is shown again. A stream the link can't carry fast enough is core's to
+/// handle, on screen or off: past its 4 MiB queue core drops the backlog and repaints the stream (`wire.rs`
+/// `Outbox::data`, `viewers.rs` `output`).
 ///
 /// The terminal answers the program's questions that core leaves to viewers (core `relay.rs`): core's own screen answers
 /// what it can and passes the rest on, and in-band size reports (mode 2048) are always a viewer's, since only a viewer
@@ -95,9 +96,6 @@ actor HerdrCorePane: HerdrRendererHost {
         case changed
         /// A program copied text, for the phone's clipboard.
         case copied(String)
-        /// Off screen, the pane took nearly all core sends without credit, so core may be holding output back: the
-        /// terminal is behind by an amount the phone can't know. Said once per time off screen.
-        case behind
         /// Nothing follows.
         case ended(Ending)
     }
@@ -147,10 +145,6 @@ actor HerdrCorePane: HerdrRendererHost {
     /// The rows of history each attach asks core for, as the desktop asks (app `hc.rs` `attach`).
     static let historyRows = 2_000
 
-    /// Output off screen from which core may be holding some back: core sends a stream no more than `window` past what
-    /// it was credited, and the connection may still owe it up to `creditBatch` of what came before.
-    static let behindAfter = HerdrCoreWire.window - HerdrCoreWire.creditBatch
-
     /// The most history the phone's terminal keeps, in bytes of its own pages, the desktop's limit (app `vt.rs`
     /// `SCROLLBACK_MAX_BYTES`): the rows an attach brings and what scrolls off after them, oldest dropped first. That is
     /// 15,000 to 21,000 rows at a phone's 53 columns, and still 2,400 at the 400 a desktop's window can give core, so an
@@ -194,10 +188,6 @@ actor HerdrCorePane: HerdrRendererHost {
     private var focused = false
     /// The pane is on screen, as core last heard it.
     private var shown = true
-    /// Bytes fed off screen and not credited yet.
-    private var withheld = 0
-    /// `Event.behind` was said for this time off screen.
-    private var behind = false
     /// The terminal was handed to the owner.
     private var announced = false
     private var paintEnd = HerdrCorePaintEnd()
@@ -358,13 +348,13 @@ actor HerdrCorePane: HerdrRendererHost {
         Task { await apply() }
     }
 
-    /// The terminal went off screen: the pane stays attached, without the keys and without more credit.
+    /// The terminal went off screen: the pane stays attached, without the keys, and takes its output as it comes.
     nonisolated func hide() {
         wanted.withLock { $0.shown = false }
         Task { await apply() }
     }
 
-    /// The terminal is on screen again: core is credited what came meanwhile, and hears the rest as `update` gave it.
+    /// The terminal is on screen again: core hears what `update` and `touched` gave meanwhile.
     nonisolated func show() {
         wanted.withLock { $0.shown = true }
         Task { await apply() }
@@ -385,15 +375,7 @@ actor HerdrCorePane: HerdrRendererHost {
         let wanted = wanted.withLock { $0 }
         if wanted.shown != shown {
             shown = wanted.shown
-            GhosttyRuntimeTrace.flowEvent(Self.flow, event: shown ? "shown" : "hidden", fields: [
-                "terminal": address, "withheld": "\(withheld)", "behind": "\(behind)",
-            ])
-        }
-        // On screen, whatever was taken off screen is credited, however quickly it went off and back.
-        if shown, withheld > 0 || behind {
-            if withheld > 0 { connection.credit(channel, bytes: withheld) }
-            withheld = 0
-            behind = false
+            GhosttyRuntimeTrace.flowEvent(Self.flow, event: shown ? "shown" : "hidden", fields: ["terminal": address])
         }
         if wanted.display != display, let json = try? JSONEncoder.sortedKeys.encode(wanted.display) {
             display = wanted.display
@@ -494,18 +476,8 @@ actor HerdrCorePane: HerdrRendererHost {
         guard let producer, let channel else { return }
         producer.allowCopies(copies.load(ordering: .relaxed))
         guard producer.feed(bytes) == GHOSTTY_TERMINAL_PRODUCER_RESULT_OK else { return end(.undrawable) }
-        // Credit once the bytes are in the terminal, not as they arrive; off screen, once it is shown again. Off screen
-        // as the owner says now, so what comes before the stream has heard it (`apply`) isn't credited either.
-        if wanted.withLock({ $0.shown }) {
-            connection.credit(channel, bytes: bytes.count)
-        } else {
-            withheld += bytes.count
-            if !behind, withheld >= Self.behindAfter {
-                behind = true
-                GhosttyRuntimeTrace.flowEvent(Self.flow, event: "behind", fields: ["terminal": address, "withheld": "\(withheld)"])
-                continuation.yield(.behind)
-            }
-        }
+        // Credit once the bytes are in the terminal, not as they arrive, on screen or off.
+        connection.credit(channel, bytes: bytes.count)
         answer(producer.takeReplies())
         if let copy = producer.takeCopy() {
             GhosttyRuntimeTrace.flowEvent(Self.flow, event: "copied", fields: ["terminal": address, "bytes": "\(copy.utf8.count)"])
