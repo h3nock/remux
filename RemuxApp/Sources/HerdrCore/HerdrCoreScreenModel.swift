@@ -1572,7 +1572,11 @@ final class HerdrCoreScreenModel {
     /// to stop, the stop goes on with it.
     private func reconcileEarlierOutput() {
         guard let managed = surface?.renderer.managedSurface else { return }
-        managed.earlierOutput = earlierOutput
+        let offer = earlierOutput
+        // The terminal's accessibility action follows the offer (`loadFocusedPaneEarlierOutput`), which the terminal's
+        // output changes too, as a program leaves its alternate screen.
+        if managed.earlierOutput != offer { terminalScreenAdapter.objectWillChange.send() }
+        managed.earlierOutput = offer
         managed.onLoadEarlierOutput = { [weak self] in self?.loadEarlierOutput() }
         managed.onScrollRest = load == nil ? nil : { [weak self] in self?.advanceLoad(rested: true) }
     }

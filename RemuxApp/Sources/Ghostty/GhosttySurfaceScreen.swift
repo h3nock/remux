@@ -370,7 +370,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                         .opacity(0.01)
                         .allowsHitTesting(false)
 
-                        GhosttyTerminalScreenAccessibilityMarker()
+                        GhosttyTerminalScreenAccessibilityMarker(loadEarlierOutput: model.loadFocusedPaneEarlierOutput)
                             .frame(
                                 width: terminalViewportSize.width,
                                 height: terminalViewportSize.height,
@@ -2623,12 +2623,22 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
     }
 }
 
+/// The terminal as one accessibility element. While the focused pane's history offers older output, its action loads
+/// it, as a person's scroll to the top does: VoiceOver's actions, Switch Control's menu, Full Keyboard Access and Voice
+/// Control offer an element's actions, where a scroll to the top may be out of reach.
 private struct GhosttyTerminalScreenAccessibilityMarker: View {
+    let loadEarlierOutput: (() -> Void)?
+
     var body: some View {
         Color.clear
             .accessibilityElement()
             .accessibilityLabel("Terminal")
             .accessibilityIdentifier("terminal.screen")
+            .accessibilityActions {
+                if let loadEarlierOutput {
+                    Button("Load Earlier Output", action: loadEarlierOutput)
+                }
+            }
     }
 }
 

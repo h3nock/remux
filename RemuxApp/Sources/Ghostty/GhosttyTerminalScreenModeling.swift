@@ -148,6 +148,10 @@ protocol GhosttyTerminalInputModeling: ObservableObject {
     /// Takes the focused pane to its live rows, as "Latest Output" does: with a scroll's animation, or at once.
     func scrollFocusedPaneToLiveRows(animated: Bool)
 
+    /// Loads older output into the focused pane's history, while its session offers a load there and none is on its
+    /// way: the terminal's accessibility action, for a person who doesn't scroll the history to its top. Nil otherwise.
+    var loadFocusedPaneEarlierOutput: (() -> Void)? { get }
+
     @discardableResult
     func sendPasteToFocusedSurface(_ text: String) -> FocusedTerminalInputSubmissionResult
 
@@ -212,6 +216,8 @@ extension GhosttyTerminalInputModeling {
     }
 
     var offersLatestOutput: Bool { false }
+
+    var loadFocusedPaneEarlierOutput: (() -> Void)? { nil }
 
     func scrollFocusedPaneToLiveRows(animated: Bool) {
         returnFocusedPaneToLiveRows()

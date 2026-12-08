@@ -1,3 +1,4 @@
+import Combine
 import GhosttyKit
 import SwiftUI
 import UIKit
@@ -958,6 +959,30 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(managed.earlierOutput, .failed)
     }
 
+    /// The terminal's accessibility action loads earlier output, as a person asks for it, while the history offers a
+    /// load and none is on its way.
+    func testTheTerminalsAccessibilityActionLoadsEarlierOutput() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
+        try await hostViewport(harness)
+        let managed = try XCTUnwrap(shown.managedSurface)
+        try await Self.waitUntil("No load was offered") { managed.earlierOutput == .offered }
+        let adapter = harness.model.terminalScreenAdapter
+
+        let action = try XCTUnwrap(adapter.loadFocusedPaneEarlierOutput, "no action while a load was offered")
+        action()
+        XCTAssertEqual(managed.earlierOutput, .loading)
+        XCTAssertNil(adapter.loadFocusedPaneEarlierOutput, "an action while a load was on its way")
+        let load = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        XCTAssertEqual(load.params["history"] as? Int, 5_000)
+        let refusal = #"{"code":-32000,"data":{"hint":"try again","kind":"unavailable"},"message":"t1 is busy"}"#
+        await harness.transport.serve(CoreTest.frame(0, #"{"error":\#(refusal),"id":\#(load.id),"jsonrpc":"2.0"}"#))
+        try await Self.waitUntil("the asked load's failure wasn't said") {
+            Self.failureNotice(harness) == "Earlier output wasn't loaded: t1 is busy"
+        }
+        XCTAssertNotNil(adapter.loadFocusedPaneEarlierOutput, "no action after a load failed")
+    }
+
     /// After a load failed, the terminal attached again, as on the app's return, offers loads again.
     func testAFailedLoadOffersNoneUntilTheTerminalIsAttachedAgain() async throws {
         let harness = try await makeHarness()
@@ -1115,11 +1140,18 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         let managed = try XCTUnwrap(renderer.managedSurface)
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertNil(managed.earlierOutput, "offered over the alternate screen")
+        let adapter = harness.model.terminalScreenAdapter
+        XCTAssertNil(adapter.loadFocusedPaneEarlierOutput, "an accessibility action over the alternate screen")
+        var published = 0
+        let watch = adapter.objectWillChange.sink { _ in published += 1 }
+        defer { watch.cancel() }
 
         await harness.transport.serve(CoreTest.frame(4, "\u{1b}[?1049l"))
         try await Self.waitUntil("No load was offered once the history showed") {
             managed.earlierOutput == .offered
         }
+        XCTAssertGreaterThan(published, 0, "the screen didn't hear of the terminal's new accessibility action")
+        XCTAssertNotNil(adapter.loadFocusedPaneEarlierOutput)
     }
 
     /// A load whose picture is in waits for rows on screen it can read, as while the program draws inside a
