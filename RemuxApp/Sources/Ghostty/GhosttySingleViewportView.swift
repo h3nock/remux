@@ -24,7 +24,7 @@ struct GhosttyCompositeViewportView: View {
     var onScrollBack: (() -> Void)? = nil
     /// Called when the way to the input surface's live rows is offered or withdrawn.
     var onLiveRowsOffer: ((Bool) -> Void)? = nil
-    /// While set, "Load Earlier Output" at the top of a pane's history gives way to what the screen shows over it.
+    /// While set, the strip at the top of a pane's history gives way to what the screen shows over it.
     var hidesEarlierOutput = false
     let terminalTheme: TerminalTheme
     let trackpadDriver: GhosttyKeyboardCursorTrackpadDriver
@@ -324,7 +324,7 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     /// The pane or popup the offer was made in, by its surface ID rather than its surface: a new surface showing the
     /// same terminal there, as a load of earlier output's at the reader's place, keeps the offer.
     private var liveRowsOfferSurfaceID: UUID?
-    /// While set, every pane's "Load Earlier Output" gives way to what the screen shows over it.
+    /// While set, every pane's strip at the top of its history gives way to what the screen shows over it.
     var hidesEarlierOutput = false {
         didSet {
             guard hidesEarlierOutput != oldValue else { return }
@@ -1309,11 +1309,8 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     ) -> Bool {
         _ = gestureRecognizer
         guard let touchedView = touch.view else { return true }
-        // A tap on "Load Earlier Output" is the button's alone: as a tap on the terminal it would give core the
-        // phone's grid.
         return !touchedView.isDescendant(of: startSelectionHandle)
             && !touchedView.isDescendant(of: endSelectionHandle)
-            && !containersBySurfaceID.values.contains { $0.ownsEarlierOutputControl(touchedView) }
     }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {

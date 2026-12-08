@@ -117,6 +117,9 @@ final class HerdrCoreScreenModel {
         var pictureHistory: UInt64?
         /// A load found core holds nothing older than its terminal does.
         var holdsAllHistory = false
+        /// A load for it didn't take the screen: none starts by itself again while it lasts, so a link or a picture
+        /// that keeps failing isn't asked again at every return to the top.
+        var loadFailed = false
 
         init(
             generation: UInt64,
@@ -170,9 +173,8 @@ final class HerdrCoreScreenModel {
         }
     }
 
-    /// Why a load of earlier output didn't take the screen, for the notice that says so.
+    /// Why a load of earlier output didn't take the screen, for the trace.
     enum LoadFailure: Equatable {
-        case notConnected
         case connectionLost
         case refused(String)
         /// Core's whole picture didn't come: it dropped it, or took too long.
@@ -1548,8 +1550,9 @@ final class HerdrCoreScreenModel {
     // MARK: - Earlier output
 
     /// What the top of the terminal on screen offers (`GhosttyManagedSurface.earlierOutput`): a load on its way, or one
-    /// to tap while core may hold older output than the terminal does, and a step brings more than a screen of it
-    /// (`HerdrCoreEarlierOutput.step`); nothing once core held all it had (`holdsAll`).
+    /// a person's scroll to the top starts while core may hold older output than the terminal does, and a step brings
+    /// more than a screen of it (`HerdrCoreEarlierOutput.step`), unless one failed on this attach; nothing once core
+    /// held all it had (`holdsAll`).
     var earlierOutput: GhosttyEarlierOutput? {
         guard let attempt, let surface, attempt.terminal === surface.terminal, failure == nil else { return nil }
         if load != nil { return .loading }
@@ -1558,7 +1561,7 @@ final class HerdrCoreScreenModel {
               !HerdrCoreEarlierOutput.holdsAll(pictureHistory: pictureHistory, asked: attempt.history, screenRows: state.len),
               HerdrCoreEarlierOutput.step(holding: state.total - state.len, screenRows: state.len) != nil
         else { return nil }
-        return .offered
+        return attempt.loadFailed ? .failed : .offered
     }
 
     /// The control on the terminal on screen shows what it offers now, and while a load waits for the person's scroll
@@ -1570,8 +1573,8 @@ final class HerdrCoreScreenModel {
         managed.onScrollRest = load == nil ? nil : { [weak self] in self?.advanceLoad(rested: true) }
     }
 
-    /// "Load Earlier Output": a second attach of the terminal on screen asks core for the next step's rows of history
-    /// (`Load`). Nothing is asked, and the screen says so, while the terminal isn't live on the link.
+    /// A load of earlier output: a second attach of the terminal on screen asks core for the next step's rows of history
+    /// (`Load`). Nothing is asked while the terminal isn't live on the link; the link's own state is on screen.
     func loadEarlierOutput() {
         guard !stopped, load == nil, let attempt, let surface, attempt.terminal === surface.terminal,
               let state = surface.renderer.interactionState?.scrollState
@@ -1579,7 +1582,6 @@ final class HerdrCoreScreenModel {
         guard isInputAvailable, case .connected(let connected)? = link?.state, connected.generation == attempt.generation
         else {
             GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "load", fields: ["asked": "false"])
-            terminalScreenAdapter.presentFailure(Self.message(.notConnected))
             return
         }
         guard let step = HerdrCoreEarlierOutput.step(holding: state.total - state.len, screenRows: state.len) else {
@@ -1688,7 +1690,7 @@ final class HerdrCoreScreenModel {
     }
 
     /// The load brought nothing older than the terminal on screen holds, so core holds nothing more: the screen stays
-    /// as it is and the control goes. Otherwise the reader's place is found in it, and its renderer starts there.
+    /// as it is and the strip goes. Otherwise the reader's place is found in it, and its renderer starts there.
     ///
     /// Both terminals are read whole, as text (`HerdrCoreEarlierOutput.Text`): after a width change the same text fills
     /// other rows in each, so neither the rows each holds nor where the reader's are say how much text either holds.
@@ -1834,16 +1836,16 @@ final class HerdrCoreScreenModel {
         }
     }
 
-    /// The load didn't take the screen: nothing on screen changes, the control comes back, and the screen says the
-    /// earlier output wasn't loaded.
+    /// The load didn't take the screen: nothing on screen changes, and no notice says so, for a load nobody asked for;
+    /// none starts by itself again until the terminal is attached again (`Attempt.loadFailed`).
     private func failLoad(_ load: Load, _ failure: LoadFailure) {
         guard self.load === load else { return }
         GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "loadFailed", fields: [
             "terminal": load.base.address, "failure": "\(failure)",
         ])
         self.load = nil
+        load.base.loadFailed = true
         abandon(load)
-        terminalScreenAdapter.presentFailure(Self.message(failure))
         didChange()
     }
 
@@ -1861,19 +1863,6 @@ final class HerdrCoreScreenModel {
         if let made = load.surface { close(made.renderer) }
         load.surface = nil
         leave(load.attempt)
-    }
-
-    /// What the screen says of a load that didn't take the screen.
-    nonisolated static func message(_ failure: LoadFailure) -> String {
-        switch failure {
-        case .notConnected: "Earlier output wasn't loaded: not connected to Herdr core."
-        case .connectionLost: "Earlier output wasn't loaded: the connection to Herdr core dropped."
-        case .refused(let message): "Earlier output wasn't loaded: \(message)"
-        case .noPicture: "Earlier output wasn't loaded: Herdr core didn't send it."
-        case .placeNotFound: "Earlier output wasn't loaded: the rows on screen weren't found in it."
-        case .unreadable: "Earlier output wasn't loaded: the rows on screen couldn't be read."
-        case .renderer: "Earlier output wasn't loaded."
-        }
     }
 
     /// The rows of history an attach's terminal held once core's whole picture was in, counted once by a renderer

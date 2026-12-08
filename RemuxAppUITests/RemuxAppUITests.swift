@@ -3110,30 +3110,62 @@ final class RemuxAppUITests: XCTestCase {
                     )
                     if let gap = step.seconds { RunLoop.current.run(until: Date().addingTimeInterval(gap)) }
                 }
-            case "to-oldest":
-                // Flings into the terminal's history until the control above its oldest row (`text`, "Load Earlier
-                // Output" by default) is on screen, up to `index` flings, then waits `seconds` for the scroll to rest.
-                // On screen, not hittable: the terminal's accessibility marker covers the terminal.
+            case "near-top", "arrive":
+                // The history's scroll offset is read from its content's frame, the tallest child of a scroll view,
+                // whose top is the screen's top less the offset.
+                // near-top: into the history until the oldest row is `index` points (700 by default) or less above the
+                // screen's top, without reaching it: bursts of fast flings past 20,000 points, single flings past
+                // 3,000, then short drags held at their end.
+                // arrive: to the top from there, which starts a load of earlier output. `text` "fling": a fast drag
+                // whose finger lifts 150 points before the oldest row reaches the screen's top, the rest coasting;
+                // "held": a slow drag 250 points past it, held there `seconds` (3 by default) before the finger lifts.
                 let screen = app.otherElements["terminal.screen"].firstMatch
                 XCTAssertTrue(screen.waitForExistence(timeout: 5))
-                let control = app.buttons[step.text ?? "Load Earlier Output"].firstMatch
-                func onScreen() -> Bool { control.exists && screen.frame.contains(control.frame) }
-                // Looked for after every fifth fling: a look at the screen's elements takes longer than a fling.
-                var flings = 0
-                while !onScreen(), flings < (step.index ?? 80) {
-                    for _ in 0..<5 {
-                        screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).press(
-                            forDuration: 0.01,
-                            thenDragTo: screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)),
-                            withVelocity: .fast,
-                            thenHoldForDuration: 0
-                        )
+                func offset() -> CGFloat? {
+                    var tallest: CGRect?
+                    for scroll in app.scrollViews.allElementsBoundByIndex {
+                        for child in scroll.children(matching: .other).allElementsBoundByIndex {
+                            let frame = child.frame
+                            if frame.height > 3000, frame.height > (tallest?.height ?? 0) { tallest = frame }
+                        }
                     }
-                    flings += 5
+                    return tallest.map { screen.frame.minY - $0.minY }
                 }
-                mark("flings=\(flings)")
-                RunLoop.current.run(until: Date().addingTimeInterval(step.seconds ?? 2))
-                XCTAssertTrue(onScreen(), "Never reached \(step.text ?? "Load Earlier Output")")
+                func drag(_ from: CGFloat, _ to: CGFloat, _ velocity: XCUIGestureVelocity, hold: TimeInterval) {
+                    screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: from)).press(
+                        forDuration: 0.01,
+                        thenDragTo: screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: to)),
+                        withVelocity: velocity,
+                        thenHoldForDuration: hold
+                    )
+                }
+                if step.action == "near-top" {
+                    let target = CGFloat(step.index ?? 700)
+                    var moves = 0
+                    while let now = offset(), now > target, moves < 400 {
+                        if now > 20_000 {
+                            for _ in 0..<5 { drag(0.15, 0.85, .fast, hold: 0) }
+                            RunLoop.current.run(until: Date().addingTimeInterval(1.0))
+                        } else if now > 3_000 {
+                            drag(0.15, 0.85, .fast, hold: 0)
+                            RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+                        } else {
+                            drag(0.4, 0.6, .default, hold: 0.6)
+                            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+                        }
+                        moves += 1
+                    }
+                    mark("near-top moves=\(moves) offset=\(offset().map { "\($0)" } ?? "-")")
+                } else {
+                    let height = screen.frame.height
+                    let now = try XCTUnwrap(offset(), "No history content on screen")
+                    let held = step.text == "held"
+                    let travel = held ? now + 250 : max(60, now - 150)
+                    let from: CGFloat = 0.05, to = min(0.95, from + travel / height)
+                    mark("arrive \(step.text ?? "") offset=\(now) travel=\((to - from) * height)")
+                    drag(from, to, held ? .slow : .fast, hold: held ? (step.seconds ?? 3) : 0)
+                    mark("arrive lifted")
+                }
             case "tap-control":
                 // A person's tap on the button `text` where it shows, whatever covers it for accessibility.
                 let control = app.buttons[step.text ?? ""].firstMatch

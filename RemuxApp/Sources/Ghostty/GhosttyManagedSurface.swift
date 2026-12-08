@@ -126,15 +126,15 @@ final class GhosttyManagedSurface {
     /// Set by the surface's owner, to hear when a person's scroll of it comes to rest.
     var onScrollRest: (() -> Void)?
 
-    /// The control at the top of the terminal's history that loads older output, set by the surface's owner; nil
-    /// where it offers none, as tmux and Herdr TUI panes, whose servers scroll their history.
+    /// What the top of the terminal's history offers of older output, set by the surface's owner; nil where it offers
+    /// none, as tmux and Herdr TUI panes, whose servers scroll their history.
     var earlierOutput: GhosttyEarlierOutput? {
         didSet {
             guard earlierOutput != oldValue else { return }
             onEarlierOutputChange?()
         }
     }
-    /// Set by the surface's owner: a person asked for older output.
+    /// Set by the surface's owner: a load of older output starts.
     var onLoadEarlierOutput: (() -> Void)?
     /// Set by the scroll container showing the surface, which draws `earlierOutput`.
     var onEarlierOutputChange: (() -> Void)?
@@ -235,7 +235,7 @@ final class GhosttyManagedSurface {
         onScrollRest?()
     }
 
-    /// A person tapped the control at the top of the history.
+    /// A person's scroll reached the top of the history (`GhosttyPaneScrollContainerView`).
     func loadEarlierOutput() {
         onLoadEarlierOutput?()
     }

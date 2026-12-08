@@ -877,10 +877,89 @@ final class HerdrCoreScreenModelTests: XCTestCase {
 
     // MARK: - Earlier output
 
-    /// "Load Earlier Output" asks core for the terminal on screen again, on the same connection, with 5,000 rows of
+    /// A person's scroll starts a load as it brings the strip above the oldest row into view, once. The scroll view's
+    /// own move into the strip doesn't, nor a scroll away from the strip already in view, as at a terminal shown again
+    /// at its top; a pull on past it does. A load that took the screen offers the next at the next arrival; one that
+    /// failed offers none, until the terminal is attached again.
+    func testAPersonsScrollToTheTopLoadsOncePerArrival() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
+        let refresh = try await hostViewport(harness)
+        var managed = try XCTUnwrap(shown.managedSurface)
+        try await Self.waitUntil("No load was offered") { managed.earlierOutput == .offered }
+        func drag(to offset: CGFloat) throws {
+            let (container, scrollView) = try Self.scroll(of: managed)
+            container.scrollViewWillBeginDragging(scrollView)
+            scrollView.contentOffset.y = offset
+            container.scrollViewDidEndDragging(scrollView, willDecelerate: false)
+        }
+
+        try Self.scroll(of: managed).1.contentOffset.y = -GhosttyEarlierOutputStrip.height
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(managed.earlierOutput, .offered, "the scroll view's own move loaded")
+        try drag(to: -20)
+        XCTAssertEqual(managed.earlierOutput, .offered, "a scroll away from the strip loaded")
+        try drag(to: -60)
+        XCTAssertEqual(managed.earlierOutput, .loading, "a pull past the strip didn't load")
+        let first = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        XCTAssertEqual(first.params["history"] as? Int, 5_000)
+        await Self.answer(first, on: harness.transport, channel: 9, Self.rows(1_001...6_000))
+        try await Self.waitUntil("the load didn't take the screen") { harness.model.surface?.renderer !== shown }
+        refresh()
+        managed = try XCTUnwrap(harness.model.surface?.renderer.managedSurface)
+        try await Self.waitUntil("No second load was offered") { managed.earlierOutput == .offered }
+        // The viewport takes the load's surface at the update after the swap.
+        try await Task.sleep(for: .milliseconds(100))
+        refresh()
+
+        try drag(to: 400)
+        try drag(to: 200)
+        XCTAssertEqual(managed.earlierOutput, .offered, "a scroll short of the strip loaded")
+        try drag(to: -10)
+        XCTAssertEqual(managed.earlierOutput, .loading)
+        let second = try await Self.call(harness.transport, "terminal.attach", index: 2)
+        XCTAssertEqual(second.params["history"] as? Int, 10_000)
+        let refusal = #"{"code":-32000,"data":{"hint":"try again","kind":"unavailable"},"message":"t1 is busy"}"#
+        await harness.transport.serve(CoreTest.frame(0, #"{"error":\#(refusal),"id":\#(second.id),"jsonrpc":"2.0"}"#))
+        try await Self.waitUntil("the refused load didn't fail") { managed.earlierOutput == .failed }
+
+        try drag(to: 400)
+        try drag(to: -10)
+        try drag(to: -60)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(managed.earlierOutput, .failed)
+        let attaches = try await Self.calls(harness.transport, "terminal.attach")
+        XCTAssertEqual(attaches.count, 3, "a load started by itself after one failed")
+    }
+
+    /// After a load failed, the terminal attached again, as on the app's return, offers loads again.
+    func testAFailedLoadOffersNoneUntilTheTerminalIsAttachedAgain() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
+        let refresh = try await hostViewport(harness)
+        let managed = try XCTUnwrap(shown.managedSurface)
+        try await Self.waitUntil("No load was offered") { managed.earlierOutput == .offered }
+        managed.loadEarlierOutput()
+        let load = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        let refusal = #"{"code":-32000,"data":{"hint":"try again","kind":"unavailable"},"message":"t1 is busy"}"#
+        await harness.transport.serve(CoreTest.frame(0, #"{"error":\#(refusal),"id":\#(load.id),"jsonrpc":"2.0"}"#))
+        try await Self.waitUntil("the refused load didn't fail") { managed.earlierOutput == .failed }
+
+        Self.appLeaves(harness)
+        try await CoreTest.waitForWritten(harness.transport) { $0.contains(.close(4)) }
+        Self.appReturns(harness)
+        let again = try await Self.call(harness.transport, "terminal.attach", index: 2)
+        await Self.answer(again, on: harness.transport, channel: 11, Self.rows(3_001...6_000))
+        try await Self.waitUntil("the terminal didn't come back") { harness.model.surface?.renderer !== shown }
+        refresh()
+        let back = try XCTUnwrap(harness.model.surface?.renderer.managedSurface)
+        try await Self.waitUntil("No load was offered on the new attach") { back.earlierOutput == .offered }
+    }
+
+    /// A load of earlier output asks core for the terminal on screen again, on the same connection, with 5,000 rows of
     /// history and then 10,000, at the grid core heard from the phone; each load takes the screen with the rows the
     /// reader was reading at the same place. Core holds the phone's grid for it from its attach, so it says nothing as it
-    /// takes over, and the attach on screen is left. Once core held all it had, the control goes, without a word.
+    /// takes over, and the attach on screen is left. Once core held all it had, the strip goes, without a word.
     func testEachLoadBringsOlderRowsWithTheSameRowsAtTheSamePlace() async throws {
         let harness = try await makeHarness()
         var shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
@@ -888,7 +967,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         let first = try await Self.call(harness.transport, "terminal.attach")
         let columns = try XCTUnwrap(first.params["cols"] as? Int), rows = try XCTUnwrap(first.params["rows"] as? Int)
         var managed = try XCTUnwrap(shown.managedSurface)
-        try await Self.waitUntil("Load Earlier Output wasn't offered") { managed.earlierOutput == .offered }
+        try await Self.waitUntil("No load was offered") { managed.earlierOutput == .offered }
 
         var channel: UInt32 = 4
         let loads = [(5_000, Self.rows(1_001...6_000), 2_000), (10_000, Self.rows(1...6_000), 1_000)]
@@ -919,7 +998,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
             channel = next
             managed = try XCTUnwrap(loaded.managedSurface)
         }
-        try await Self.waitUntil("the control stayed once core held all it had") { managed.earlierOutput == nil }
+        try await Self.waitUntil("the strip stayed once core held all it had") { managed.earlierOutput == nil }
         XCTAssertNil(Self.failureNotice(harness))
     }
 
@@ -932,7 +1011,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         var offers: [Bool] = []
         let refresh = try await hostViewport(harness) { offers.append($0) }
         let managed = try XCTUnwrap(shown.managedSurface)
-        try await Self.waitUntil("Load Earlier Output wasn't offered") { managed.earlierOutput == .offered }
+        try await Self.waitUntil("No load was offered") { managed.earlierOutput == .offered }
         managed.scrollToPosition(row: 100, cellOffset: 0)
         refresh()
 
@@ -958,14 +1037,15 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(offers, [true, false])
     }
 
-    /// A load that fails changes nothing on screen: the screen says the earlier output wasn't loaded, and the control is
-    /// offered again. One that brings nothing older than the terminal on screen holds takes the control away.
+    /// A load that fails changes nothing on screen and says nothing, as a load nobody asked for: the top of the history
+    /// then starts none by itself until the terminal is attached again. One that brings nothing older than the terminal
+    /// on screen holds takes the strip away.
     func testALoadThatFailsOrBringsNothingOlderLeavesTheScreenAsItWas() async throws {
         let harness = try await makeHarness()
         let renderer = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
         let refresh = try await hostViewport(harness)
         let managed = try XCTUnwrap(renderer.managedSurface)
-        try await Self.waitUntil("Load Earlier Output wasn't offered") { managed.earlierOutput == .offered }
+        try await Self.waitUntil("No load was offered") { managed.earlierOutput == .offered }
         managed.scrollToPosition(row: 100, cellOffset: 0)
         refresh()
         let reading = try XCTUnwrap(renderer.viewportRows())
@@ -974,25 +1054,21 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         let refused = try await Self.call(harness.transport, "terminal.attach", index: 1)
         let refusal = #"{"code":-32000,"data":{"hint":"try again","kind":"unavailable"},"message":"t1 is busy"}"#
         await harness.transport.serve(CoreTest.frame(0, #"{"error":\#(refusal),"id":\#(refused.id),"jsonrpc":"2.0"}"#))
-        try await Self.waitUntil("the refusal wasn't said") {
-            Self.failureNotice(harness) == "Earlier output wasn't loaded: t1 is busy"
-        }
-        XCTAssertEqual(managed.earlierOutput, .offered)
+        try await Self.waitUntil("the refused load didn't fail") { managed.earlierOutput == .failed }
+        XCTAssertNil(Self.failureNotice(harness), "a load nobody asked for was said to fail")
 
         managed.loadEarlierOutput()
         let elsewhere = try await Self.call(harness.transport, "terminal.attach", index: 2)
         await Self.answer(elsewhere, on: harness.transport, channel: 9, Self.rows(1...6_000, "other"))
-        try await Self.waitUntil("the place not found wasn't said") {
-            Self.failureNotice(harness) == HerdrCoreScreenModel.message(.placeNotFound)
-        }
         try await CoreTest.waitForWritten(harness.transport) { $0.contains(.close(9)) }
-        XCTAssertEqual(managed.earlierOutput, .offered)
+        XCTAssertEqual(managed.earlierOutput, .failed)
+        XCTAssertNil(Self.failureNotice(harness))
 
         managed.loadEarlierOutput()
         let same = try await Self.call(harness.transport, "terminal.attach", index: 3)
         await Self.answer(same, on: harness.transport, channel: 11, Self.rows(3_001...6_000))
         try await CoreTest.waitForWritten(harness.transport) { $0.contains(.close(11)) }
-        try await Self.waitUntil("the control stayed with nothing older") { managed.earlierOutput == nil }
+        try await Self.waitUntil("the strip stayed with nothing older") { managed.earlierOutput == nil }
 
         XCTAssertTrue(harness.model.surface?.renderer === renderer, "the terminal on screen went")
         XCTAssertEqual(renderer.viewportRows(), reading, "the rows on screen moved")
@@ -1002,7 +1078,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
     }
 
     /// A terminal opened while its program shows the alternate screen, as vim does, holds the history core painted on
-    /// the screen under it: once the program leaves the alternate screen and that history shows, Load Earlier Output is
+    /// the screen under it: once the program leaves the alternate screen and that history shows, a load is
     /// offered.
     func testATerminalOpenedOnItsAlternateScreenOffersEarlierOutputOnceItsHistoryShows() async throws {
         let harness = try await makeHarness()
@@ -1015,20 +1091,20 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertNil(managed.earlierOutput, "offered over the alternate screen")
 
         await harness.transport.serve(CoreTest.frame(4, "\u{1b}[?1049l"))
-        try await Self.waitUntil("Load Earlier Output wasn't offered once the history showed") {
+        try await Self.waitUntil("No load was offered once the history showed") {
             managed.earlierOutput == .offered
         }
     }
 
     /// A load whose picture is in waits for rows on screen it can read, as while the program draws inside a
-    /// synchronized update, which this terminal never ends by itself; but only for a while: then the screen says the
-    /// earlier output wasn't loaded, the terminal on screen stays, and the control is offered again.
+    /// synchronized update, which this terminal never ends by itself; but only for a while: then it fails, the terminal
+    /// on screen stays, and no load starts by itself again.
     func testALoadThatCantReadTheRowsOnScreenGivesUpAfterAWhile() async throws {
         let harness = try await makeHarness()
         let renderer = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
         let refresh = try await hostViewport(harness)
         let managed = try XCTUnwrap(renderer.managedSurface)
-        try await Self.waitUntil("Load Earlier Output wasn't offered") { managed.earlierOutput == .offered }
+        try await Self.waitUntil("No load was offered") { managed.earlierOutput == .offered }
         managed.scrollToPosition(row: 100, cellOffset: 0)
         refresh()
         await harness.transport.serve(CoreTest.frame(4, "\u{1b}[?2026h"))
@@ -1042,10 +1118,10 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(1_500))
         XCTAssertNil(renderer.viewportRows(), "the synchronized update ended by itself")
         try await Self.waitUntil("the load waited without end") {
-            Self.failureNotice(harness) == "Earlier output wasn't loaded: the rows on screen couldn't be read."
+            managed.earlierOutput == .failed
         }
         try await CoreTest.waitForWritten(harness.transport) { $0.contains(.close(9)) }
-        XCTAssertEqual(managed.earlierOutput, .offered)
+        XCTAssertNil(Self.failureNotice(harness))
         XCTAssertTrue(harness.model.surface?.renderer === renderer, "the terminal on screen went")
     }
 
@@ -1056,7 +1132,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         let renderer = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
         let refresh = try await hostViewport(harness)
         let managed = try XCTUnwrap(renderer.managedSurface)
-        try await Self.waitUntil("Load Earlier Output wasn't offered") { managed.earlierOutput == .offered }
+        try await Self.waitUntil("No load was offered") { managed.earlierOutput == .offered }
         managed.scrollToPosition(row: 100, cellOffset: 0)
         refresh()
         await harness.transport.serve(CoreTest.frame(4, "\u{1b}[?2026h"))
@@ -1071,13 +1147,12 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         scrollView.contentOffset.y -= 40
         // Past the limit from the picture's arrival, with the finger still down.
         try await Task.sleep(for: .milliseconds(2_600))
-        XCTAssertNil(Self.failureNotice(harness), "the load gave up during the scroll")
         XCTAssertEqual(managed.earlierOutput, .loading)
 
         container.scrollViewDidEndDragging(scrollView, willDecelerate: false)
         let rest = ContinuousClock.now
         try await Self.waitUntil("the load waited without end after the scroll") {
-            Self.failureNotice(harness) == "Earlier output wasn't loaded: the rows on screen couldn't be read."
+            managed.earlierOutput == .failed
         }
         XCTAssertGreaterThan(ContinuousClock.now - rest, .milliseconds(2_500), "the limit didn't start again at the stop")
     }
@@ -1089,7 +1164,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
         let refresh = try await hostViewport(harness)
         let managed = try XCTUnwrap(shown.managedSurface)
-        try await Self.waitUntil("Load Earlier Output wasn't offered") { managed.earlierOutput == .offered }
+        try await Self.waitUntil("No load was offered") { managed.earlierOutput == .offered }
         managed.scrollToPosition(row: 100, cellOffset: 0)
         refresh()
 
@@ -1135,7 +1210,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         let managed = try XCTUnwrap(shown.managedSurface)
         await harness.transport.serve(CoreTest.frame(3, Self.sized(6, columns: 132, rows: 40)))
         try await Self.waitUntil("the terminal didn't follow core's grid") { harness.model.grid?.columns == 132 }
-        try await Self.waitUntil("Load Earlier Output wasn't offered") { managed.earlierOutput == .offered }
+        try await Self.waitUntil("No load was offered") { managed.earlierOutput == .offered }
         managed.scrollToPosition(row: 100, cellOffset: 0)
         refresh()
         let reading = try XCTUnwrap(shown.viewportRows()).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
@@ -1146,11 +1221,10 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         let attached = #"{"automatic_input":true,"channel":9,"resize_notifications":false,"terminal":{"address":"t1","cols":132,"rows":40}}"#
         await harness.transport.serve(CoreTest.reply(load.id, attached) + CoreTest.paint(9, Self.paintedRows(loading, at: 132)))
         try await Self.waitUntil("the load neither took the screen nor ended") {
-            harness.model.surface?.renderer !== shown || Self.failureNotice(harness) != nil || managed.earlierOutput == nil
+            harness.model.surface?.renderer !== shown || managed.earlierOutput != .loading
         }
 
-        XCTAssertNil(Self.failureNotice(harness), file: file, line: line)
-        XCTAssertTrue(harness.model.surface?.renderer !== shown, "the load didn't take the screen; the control: \(String(describing: managed.earlierOutput))", file: file, line: line)
+        XCTAssertTrue(harness.model.surface?.renderer !== shown, "the load didn't take the screen; the strip: \(String(describing: managed.earlierOutput))", file: file, line: line)
         let loaded = try XCTUnwrap(harness.model.surface?.renderer)
         refresh()
         // The reader's first row with text starts in the load's first row with text, which may begin its line sooner;
@@ -1170,7 +1244,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
         let refresh = try await hostViewport(harness)
         let managed = try XCTUnwrap(shown.managedSurface)
-        try await Self.waitUntil("Load Earlier Output wasn't offered") { managed.earlierOutput == .offered }
+        try await Self.waitUntil("No load was offered") { managed.earlierOutput == .offered }
         managed.scrollToPosition(row: 100, cellOffset: 0)
         refresh()
 
@@ -1198,7 +1272,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
         let refresh = try await hostViewport(harness)
         let managed = try XCTUnwrap(shown.managedSurface)
-        try await Self.waitUntil("Load Earlier Output wasn't offered") { managed.earlierOutput == .offered }
+        try await Self.waitUntil("No load was offered") { managed.earlierOutput == .offered }
 
         managed.loadEarlierOutput()
         let load = try await Self.call(harness.transport, "terminal.attach", index: 1)
@@ -1221,7 +1295,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         let renderer = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
         let refresh = try await hostViewport(harness)
         let managed = try XCTUnwrap(renderer.managedSurface)
-        try await Self.waitUntil("Load Earlier Output wasn't offered") { managed.earlierOutput == .offered }
+        try await Self.waitUntil("No load was offered") { managed.earlierOutput == .offered }
         managed.scrollToPosition(row: 100, cellOffset: 0)
         refresh()
         await harness.transport.serve(CoreTest.frame(4, "\u{1b}[?2026h"))
@@ -1238,7 +1312,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         container.scrollViewDidEndDragging(scrollView, willDecelerate: false)
         let rest = ContinuousClock.now
         try await Self.waitUntil("the load waited without end after the scroll") {
-            Self.failureNotice(harness) == "Earlier output wasn't loaded: the rows on screen couldn't be read."
+            managed.earlierOutput == .failed
         }
         XCTAssertGreaterThan(ContinuousClock.now - rest, .milliseconds(2_500), "the limit didn't start again at the stop")
     }
@@ -1251,7 +1325,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         let original = try XCTUnwrap(harness.model.surface?.terminal)
         let refresh = try await hostViewport(harness)
         var managed = try XCTUnwrap(renderer.managedSurface)
-        try await Self.waitUntil("Load Earlier Output wasn't offered") { managed.earlierOutput == .offered }
+        try await Self.waitUntil("No load was offered") { managed.earlierOutput == .offered }
 
         managed.loadEarlierOutput()
         let abandoned = try await Self.call(harness.transport, "terminal.attach", index: 1)
@@ -1269,7 +1343,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         }
         refresh()
         managed = try XCTUnwrap(harness.model.surface?.renderer.managedSurface)
-        try await Self.waitUntil("Load Earlier Output wasn't offered again") { managed.earlierOutput == .offered }
+        try await Self.waitUntil("No load was offered again") { managed.earlierOutput == .offered }
         managed.loadEarlierOutput()
         let load = try await Self.call(harness.transport, "terminal.attach", index: 3)
         XCTAssertEqual(load.params["history"] as? Int, 5_000)
@@ -1287,7 +1361,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         }
         refresh()
         managed = try XCTUnwrap(harness.model.surface?.renderer.managedSurface)
-        try await Self.waitUntil("Load Earlier Output wasn't offered again") { managed.earlierOutput == .offered }
+        try await Self.waitUntil("No load was offered again") { managed.earlierOutput == .offered }
         managed.loadEarlierOutput()
         let next = try await Self.call(harness.transport, "terminal.attach", index: 4)
         XCTAssertEqual(next.params["history"] as? Int, 10_000, "the kept terminal forgot its load")

@@ -193,6 +193,8 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     private var earlierOutputStrip: UIHostingController<GhosttyEarlierOutputStrip>?
     /// The strip's height, which the scroll view's top inset makes room for.
     private var earlierOutputStripHeight: CGFloat = 0
+    /// Some of the strip showed at the last scroll (`loadEarlierOutputOnArrival`).
+    private var isEarlierOutputInView = false
     /// While set, the strip's control gives way to what the screen shows over it, the strip keeping its room.
     var hidesEarlierOutput = false {
         didSet {
@@ -346,6 +348,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         }
 
         pinSurfaceToVisibleBounds()
+        loadEarlierOutputOnArrival()
         guard !isApplyingProgrammaticUpdate else { return }
         guard surface?.scrollRoute == .viewport else { return }
 
@@ -723,9 +726,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
             }
             return
         }
-        let view = GhosttyEarlierOutputStrip(state: state, isShown: !hidesEarlierOutput) { [weak surface] in
-            surface?.loadEarlierOutput()
-        }
+        let view = GhosttyEarlierOutputStrip(state: state, isShown: !hidesEarlierOutput)
         if let strip = earlierOutputStrip {
             strip.rootView = view
         } else {
@@ -738,17 +739,16 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         setNeedsLayout()
     }
 
-    /// The strip sits just above the oldest row, reaching higher by its overdraw, and the top inset makes room for it
-    /// while the history scrolls on the phone. It spans the part of the pane on screen: a grid another viewer gave
-    /// can be wider than the screen, and the pane then runs past its edge.
+    /// The strip sits just above the oldest row, and the top inset makes room for it while the history scrolls on the
+    /// phone. It spans the part of the pane on screen: a grid another viewer gave can be wider than the screen, and the
+    /// pane then runs past its edge.
     private func layoutEarlierOutputStrip() {
         guard let strip = earlierOutputStrip else { return }
         let shownPart = window.map { bounds.intersection(convert($0.bounds, from: $0)) } ?? bounds
         let across = shownPart.isEmpty ? bounds : shownPart
         let width = max(across.width, 1)
-        let drawn = ceil(strip.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height)
-        earlierOutputStripHeight = max(0, drawn - GhosttyEarlierOutputStrip.overdraw)
-        strip.view.frame = CGRect(x: across.minX, y: -drawn, width: width, height: drawn)
+        earlierOutputStripHeight = ceil(strip.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+        strip.view.frame = CGRect(x: across.minX, y: -earlierOutputStripHeight, width: width, height: earlierOutputStripHeight)
         let shown = surface?.scrollRoute == .viewport
         strip.view.isHidden = !shown
         let inset = shown ? earlierOutputStripHeight : 0
@@ -757,9 +757,19 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         }
     }
 
-    /// Whether `view` is part of the strip's control, whose taps are its own, not the terminal's.
-    func ownsEarlierOutputControl(_ view: UIView) -> Bool {
-        earlierOutputStrip.map { view.isDescendant(of: $0.view) } ?? false
+    /// A person's scroll starts a load of earlier output as it brings the strip above the oldest row into view, or as it
+    /// pulls on past the strip already in view, as at a terminal shown again at its top: once, since the strip then
+    /// shows the load, and while the history offers one. Not the scroll view's own moves, as the inset's at the
+    /// terminal's first picture, nor a scroll away from the strip.
+    private func loadEarlierOutputOnArrival() {
+        let lead = -scrollView.contentOffset.y
+        let wasInView = isEarlierOutputInView
+        isEarlierOutputInView = earlierOutputStrip != nil && lead > 0.5
+        guard isEarlierOutputInView, isUserViewportScrolling, !isApplyingProgrammaticUpdate, let surface,
+              surface.scrollRoute == .viewport, surface.earlierOutput == .offered,
+              !wasInView || lead > scrollView.contentInset.top + 0.5
+        else { return }
+        surface.loadEarlierOutput()
     }
 
     @objc
