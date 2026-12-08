@@ -23,67 +23,83 @@ final class HerdrCoreEarlierOutputTests: XCTestCase {
         XCTAssertFalse(HerdrCoreEarlierOutput.holdsAll(pictureHistory: 2_000, asked: 2_000, screenRows: 41))
     }
 
-    /// The reader's rows are found where the guess says, or nearest it, either way, within the window; not past it.
-    func testTheReadersRowsAreFoundNearestTheGuessWithinTheWindow() {
-        let loaded = Self.terminal((1...300).map { "row \($0)" })
-        let reading = Array(loaded.rows[120..<124])
+    /// The reader's text is found as far from the load's end as it is from the phone's, or within the slack either way;
+    /// not past it.
+    func testTheReadersTextIsFoundAsFarFromTheEndAsOnThePhoneWithinTheSlack() {
+        let loaded = (1...300).map { "row \($0)" }
+        let phone = Array(loaded[200...])
+        let reading = Array(phone[20...])
 
-        XCTAssertEqual(Self.place(reading, guess: 120, window: 0, in: loaded), .found(120))
-        XCTAssertEqual(Self.place(reading, guess: 117, window: 4, in: loaded), .found(120))
-        XCTAssertEqual(Self.place(reading, guess: 123, window: 4, in: loaded), .found(120))
-        XCTAssertEqual(Self.place(reading, guess: 115, window: 4, in: loaded), .none)
-        XCTAssertEqual(Self.place(reading, guess: 400, window: 4, in: loaded), .none, "past the newest row")
+        XCTAssertEqual(Self.place(reading, slack: 0, in: loaded), .found(220))
+        XCTAssertEqual(Self.place(reading, above: Array(phone[..<20]), slack: 0, in: loaded), .found(220), "rows above")
+        XCTAssertEqual(Self.place(reading, slack: 0, in: loaded + ["row 301"]), .none, "a row of output more")
+        XCTAssertEqual(Self.place(reading, slack: 6, in: loaded + ["row 301"]), .found(220), "\"row301\" is 6 characters")
+        XCTAssertEqual(Self.place(reading, slack: 5, in: loaded + ["row 301"]), .none, "past the slack")
+        XCTAssertEqual(Self.place(reading + ["row 301"], slack: 6, in: loaded), .found(220), "the phone a row ahead")
     }
 
-    /// Where the same rows stand twice, the one nearest the guess is taken, the newer first at the same distance.
-    func testOfTwoPlacesTheNearestTheGuessIsTaken() {
-        let screen = ["$ make", "ok", "$ "]
-        let loaded = Self.terminal(["a"] + screen + (1...5).map { "b\($0)" } + screen + ["c"])
-        XCTAssertEqual(Self.place(screen, guess: 3, window: 10, in: loaded), .found(1))
-        XCTAssertEqual(Self.place(screen, guess: 7, window: 10, in: loaded), .found(9))
-        XCTAssertEqual(Self.place(screen, guess: 5, window: 10, in: loaded), .found(9), "the newer, at the same distance")
+    /// A width change breaks the same text into other rows on each side: the phone keeps the breaks its picture came
+    /// with, core breaks for the new width. The reader's text is found all the same, the load's screen starting at
+    /// the row the reader's first text starts in.
+    func testTheReadersTextIsFoundWhereTheRowsBreakElsewhere() {
+        let lines = (1...200).map { "L\($0) " + String(repeating: "abcdefgh ", count: $0 % 4 + 1) + "end" }
+        let loaded = lines.flatMap { Self.broken($0, at: 30) }
+        let phone = lines[120...].flatMap { Self.broken($0, at: 12) }
+        let reading = Array(phone[phone.firstIndex(of: "L150 abcdefg")!...])
+        let row = loaded.firstIndex { $0.hasPrefix("L150 ") }!
+
+        XCTAssertEqual(Self.place(reading, slack: 0, in: loaded), .found(UInt64(row)))
+        XCTAssertEqual(Self.place(["", ""] + reading, slack: 0, in: loaded), .found(UInt64(row - 2)), "two blank rows above")
     }
 
-    /// Blank rows are left out of the comparison, around where each terminal's picture ended, but the first row with
-    /// text is on the same line of the screen; a screen of blank rows has no place.
-    func testBlankRowsAreLeftOutButTheFirstTextStaysOnItsLine() {
-        let loaded = Self.terminal(["", "one", "", "two", "three", "", "four", "five"])
-        XCTAssertEqual(Self.place(["", "one", "", "two"], guess: 0, window: 0, in: loaded), .found(0))
-        XCTAssertEqual(Self.place(["", "one", "two", "three"], guess: 0, window: 0, in: loaded), .found(0), "a blank row less")
-        XCTAssertEqual(Self.place(["one", "", "two", "three"], guess: 0, window: 0, in: loaded), .none, "one line up")
-        XCTAssertEqual(Self.place(["one", "", "two", "three"], guess: 0, window: 2, in: loaded), .found(1))
-        XCTAssertEqual(Self.place(["", "  ", "", ""], guess: 0, window: 5, in: loaded), .none)
+    /// The same text twice, as a program that prints again at a new width leaves it: the reader's copy is the one
+    /// with as much text after it as the reader has below. A copy 837 bytes of text later.
+    func testOfTwoCopiesTheReadersIsTheOneWithTheSameTextAfterIt() {
+        let copy = (1...40).map { "line \($0) of the transcript" }
+        let loaded = ["older"] + copy + ["$ again"] + copy + ["$ "]
+        let reading = Array(loaded[11...])
+        XCTAssertEqual(Self.place(reading, slack: 0, in: loaded), .found(11))
+        XCTAssertEqual(Self.place(Array(loaded[53...]), slack: 0, in: loaded), .found(53))
+        XCTAssertEqual(Self.place(reading, slack: 836, in: loaded), .found(11), "the other copy is past the slack")
     }
 
-    /// A row that can't be read, while the program is inside a synchronized update, stops the search as unreadable,
-    /// to be asked again after its next output.
-    func testARowThatCantBeReadStopsTheSearch() {
-        let loaded = Self.terminal((1...20).map { "row \($0)" })
-        let place = HerdrCoreEarlierOutput.place(of: ["row 9"], guess: 10, window: 3, last: loaded.last) { row in
-            row == 10 ? nil : loaded.screen(at: row)
-        }
-        XCTAssertEqual(place, .unreadable)
+    /// Where the screen's text starts other rows within the slack, which is the reader's isn't certain: no place.
+    /// Text the screen's starts twice in one row, which starts the same screen either way, is one place.
+    func testTextStartingOtherRowsWithinTheSlackHasNoPlace() {
+        let screen = ["$ make", "ok"]
+        let loaded = ["a"] + screen + ["b"] + screen + ["c"]
+        // "$makeokb", 8 bytes, from one copy to the other.
+        XCTAssertEqual(Self.place(screen + ["b"] + screen + ["c"], screenRows: 2, slack: 7, in: loaded), .found(1))
+        XCTAssertEqual(Self.place(screen + ["c"], screenRows: 2, slack: 7, in: loaded), .found(4))
+        XCTAssertEqual(Self.place(screen + ["b"] + screen + ["c"], screenRows: 2, slack: 8, in: loaded), .none)
+        XCTAssertEqual(Self.place(screen + ["c"], screenRows: 2, slack: 8, in: loaded), .none)
+
+        XCTAssertEqual(Self.place(["ab", "y"], above: ["x", "ab"], screenRows: 1, slack: 2, in: ["x", "abab", "y"]), .found(1))
+    }
+
+    /// A screen without text has no place.
+    func testAScreenWithoutTextHasNoPlace() {
+        XCTAssertEqual(Self.place(["", "  ", ""], screenRows: 3, slack: 50, in: ["", "one", ""]), .none)
     }
 
     // MARK: - Support
 
-    /// A terminal's rows, whose screen is four rows.
-    private struct Terminal {
-        let rows: [String]
-        let screenRows = 4
-
-        var last: UInt64 { UInt64(max(0, rows.count - screenRows)) }
-
-        func screen(at row: UInt64) -> [String] {
-            Array(rows[Int(row)..<min(rows.count, Int(row) + screenRows)])
+    /// The line in rows of `width` characters, as a terminal of that width shows it.
+    private static func broken(_ line: String, at width: Int) -> [String] {
+        stride(from: 0, to: line.count, by: width).map {
+            let from = line.index(line.startIndex, offsetBy: $0)
+            return String(line[from..<line.index(from, offsetBy: min(width, line.count - $0))])
         }
     }
 
-    private static func terminal(_ rows: [String]) -> Terminal {
-        Terminal(rows: rows)
-    }
-
-    private static func place(_ reading: [String], guess: Int64, window: Int64, in terminal: Terminal) -> HerdrCoreEarlierOutput.Place {
-        HerdrCoreEarlierOutput.place(of: reading, guess: guess, window: window, last: terminal.last) { terminal.screen(at: $0) }
+    /// The place of the screen `screenRows` rows from the top of `reading`, the phone's rows below the reader's top;
+    /// above it, the phone holds `above`.
+    private static func place(
+        _ reading: [String], above: [String] = [], screenRows: Int = 4, slack: Int, in loaded: [String]
+    ) -> HerdrCoreEarlierOutput.Place {
+        HerdrCoreEarlierOutput.place(
+            of: HerdrCoreEarlierOutput.Text(above + reading), top: above.count, screenRows: screenRows, slack: slack,
+            in: HerdrCoreEarlierOutput.Text(loaded)
+        )
     }
 }

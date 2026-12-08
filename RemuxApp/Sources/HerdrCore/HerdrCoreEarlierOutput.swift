@@ -5,8 +5,7 @@ import Foundation
 ///
 /// Core has no call for older rows alone, so a load is a second attach of the terminal with more history
 /// (`HerdrCorePane.init(loadingFrom:)`), whose terminal is put where the reader is before it takes the screen. Core's
-/// rows carry no numbers, so the place is found by the rows' text, as measured on recorded loads of Claude Code, zsh
-/// and plain output (N9b groundwork, 78 places of 78 found right, none wrong).
+/// rows carry no numbers, so the place is found by the text (`place`).
 enum HerdrCoreEarlierOutput {
     /// The rows of history the loads ask for, in turn: one more step per tap, after the 2,000 every attach brings
     /// (`HerdrCorePane.historyRows`), and none after the last.
@@ -39,60 +38,71 @@ enum HerdrCoreEarlierOutput {
     }
 
     enum Place: Equatable {
-        /// The row of the load's terminal whose screen shows the reader's rows where the reader sees them.
+        /// The row of the load's terminal to start its screen at, so the reader's text is where the reader sees it.
         case found(UInt64)
-        /// No row within the search does.
+        /// The reader's text isn't within the search.
         case none
-        /// A row couldn't be read: the program is inside a synchronized update. Asked again after its next output.
-        case unreadable
     }
 
-    /// Where the rows the reader sees, `reading` (the screen's rows from its top), stand in the load's terminal, whose
-    /// screen `rows(row)` reads scrolled to `row`, up to `last`, its newest screen's top.
-    ///
-    /// The search starts at `guess`, the row as far from the load's newest row as the reader's is from the screen's
-    /// newest row, and goes outward from it, nearest first, up to `window` rows either way: the rows the terminal on
-    /// screen gained since the tap, and a screen. A row matches when its screen's rows, blank rows left out, and the
-    /// reader's, blank rows left out, are one the start of the other, with the first row that isn't blank on the same
-    /// line of the screen: the two terminals differ only in blank rows around where each one's picture ended. A
-    /// reader's screen with nothing but blank rows has no place.
-    static func place(
-        of reading: [String],
-        guess: Int64,
-        window: Int64,
-        last: UInt64,
-        rows: (UInt64) -> [String]?
-    ) -> Place {
-        let anchor = Screen(reading)
-        guard anchor.firstText != nil else { return .none }
-        var step: Int64 = 0
-        while abs(step) <= window {
-            let row = guess + step
-            if row >= 0, UInt64(row) <= last {
-                guard let there = rows(UInt64(row)) else { return .unreadable }
-                if Screen(there).matches(anchor) { return .found(UInt64(row)) }
-            }
-            step = step > 0 ? -step : -step + 1
-        }
-        return .none
-    }
-
-    /// A screen's rows as the finder compares them.
-    private struct Screen {
-        /// The rows that aren't blank, in order.
-        let text: [String]
-        /// The line of the first of them on the screen.
-        let firstText: Int?
+    /// A terminal's rows read as text alone, every space and row break left out: each terminal breaks rows where its
+    /// width did, and core paints history with every row break kept (`ghostty-vt` `lib.rs` `paint`, `unwrap: false`),
+    /// so once the width changes, the rows of the phone's picture keep the old width's breaks while core's rows take the
+    /// new width's; the text is the same. Read as UTF-8, which both terminals' rows are written in alike.
+    struct Text {
+        /// The bytes of the text, spaces and tabs left out.
+        private(set) var bytes: [UInt8] = []
+        /// Where each row's text starts in `bytes`.
+        private var starts: [Int] = []
 
         init(_ rows: [String]) {
-            let isText = { (row: String) in !row.trimmingCharacters(in: .whitespaces).isEmpty }
-            text = rows.filter(isText)
-            firstText = rows.firstIndex(where: isText)
+            starts.reserveCapacity(rows.count)
+            for line in rows {
+                starts.append(bytes.count)
+                bytes.append(contentsOf: line.utf8.lazy.filter { $0 != 0x20 && $0 != 0x09 })
+            }
         }
 
-        func matches(_ other: Screen) -> Bool {
-            let shared = min(text.count, other.text.count)
-            return shared > 0 && firstText == other.firstText && text.prefix(shared).elementsEqual(other.text.prefix(shared))
+        var count: Int { bytes.count }
+
+        /// Where the text of `row` starts, or the end past the last row.
+        func start(of row: Int) -> Int {
+            row < starts.count ? starts[row] : bytes.count
         }
+
+        /// The row the byte at `index` is on: the last that starts at or before it.
+        func row(of index: Int) -> Int {
+            var low = 0, high = starts.count
+            while low < high {
+                let middle = (low + high) / 2
+                if starts[middle] <= index { low = middle + 1 } else { high = middle }
+            }
+            return low - 1
+        }
+    }
+
+    /// Where the reader's rows stand in the load's terminal, whose text is `loaded`. `reading` is the terminal on
+    /// screen's text, whose screen shows `screenRows` rows from row `top`.
+    ///
+    /// Both terminals end with the same text, so the reader's text is as far from the load's end as from the phone's,
+    /// in text though not in rows (`Text`); a program that prints again at each width, as Claude Code does, leaves
+    /// copies of the same text, and that distance tells the reader's copy from the others. The screen's text is looked
+    /// for that far from the load's end, up to `slack` bytes either way: output one terminal has before the other, and
+    /// a screen the program may be drawing. The load's screen starts as many rows above the row the reader's text
+    /// starts on as the reader's does. A screen without text, or one whose text starts other rows within the slack, so
+    /// that which is the reader's isn't certain, has no place.
+    static func place(of reading: Text, top: Int, screenRows: Int, slack: Int, in loaded: Text) -> Place {
+        let first = reading.start(of: top), last = reading.start(of: top + screenRows)
+        guard first < last else { return .none }
+        let screen = reading.bytes[first..<last]
+        let above = reading.row(of: first) - top
+        let at = loaded.count - (reading.count - first)
+        var found: UInt64?
+        for start in stride(from: max(0, at - slack), through: min(loaded.count - screen.count, at + slack), by: 1)
+        where loaded.bytes[start..<(start + screen.count)].elementsEqual(screen) {
+            let row = UInt64(max(0, loaded.row(of: start) - above))
+            guard found == nil || found == row else { return .none }
+            found = row
+        }
+        return found.map { .found($0) } ?? .none
     }
 }

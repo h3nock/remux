@@ -479,12 +479,35 @@ final class TerminalPaneRenderer {
         return renderer?.control.readViewportRows()
     }
 
-    /// The rows of the terminal's viewport scrolled to `row`, read before the renderer's first frame, while where it
-    /// is scrolled shows nowhere yet; nil after it, and while the program is inside a synchronized update.
-    func viewportRows(at row: UInt64) -> [String]? {
-        guard lifecycle == .active, !hasPublishedFrame, let renderer else { return nil }
-        guard renderer.control.scrollToPosition(row: row, cellOffset: 0).offset == row else { return nil }
-        return renderer.control.readViewportRows()
+    /// The terminal's rows from `row` to its last, read a screen at a time with the terminal scrolled to each, then put
+    /// back where it was; nil while the program is inside a synchronized update. A renderer drawing on screen is told
+    /// it isn't visible meanwhile, so the screen keeps its frame and shows none of it: the renderer takes that before
+    /// any wake from the scrolls (`renderer/Thread.zig` `wakeupCallback` drains its mailbox first, and a hidden surface
+    /// updates no frame). The native surface is told directly, as the read changes nothing of the pane's presentation.
+    func rows(from row: UInt64) -> [String]? {
+        guard lifecycle == .active, let renderer else { return nil }
+        let control = renderer.control
+        let shown = control.interactionState().scrollState
+        // At its last row it goes back to following its output, which may have grown meanwhile: a row past the last is
+        // the last as the terminal's scroll finds it.
+        let back = shown.isScrolledBack ? shown.offset : .max
+        let draws = drawsFrames
+        if draws { _ = control.setVisible(false) }
+        defer {
+            _ = control.scrollToPosition(row: back, cellOffset: shown.cellOffset)
+            if draws { _ = control.setVisible(true) }
+        }
+        var rows: [String] = []
+        var next = row
+        while next < shown.total {
+            let top = control.scrollToPosition(row: next, cellOffset: 0).offset
+            // The rows at a screen's end with nothing written are left out of a read.
+            guard let read = control.readViewportRows() else { return nil }
+            let screen = read + Array(repeating: "", count: max(0, Int(shown.len) - read.count))
+            rows += screen.dropFirst(Int(next - top))
+            next = top + shown.len
+        }
+        return rows
     }
 
     @discardableResult
@@ -784,19 +807,23 @@ final class TerminalPaneRenderer {
             // Asked again as the pane's state changes until its first picture is in; Ghostty coalesces requests.
             renderer?.control.requestFrame()
         }
-        let visible = presented && sceneActive && presentationFailure == nil
-        let active = focused && visible
+        let active = focused && presented && sceneActive && presentationFailure == nil
         if let managedSurface {
             managedSurface.setFocused(active)
-            managedSurface.setVisible(visible && !holdsFrame)
+            managedSurface.setVisible(drawsFrames)
         } else {
             _ = renderer?.control.setFocused(active)
-            _ = renderer?.control.setVisible(visible && !holdsFrame)
+            _ = renderer?.control.setVisible(drawsFrames)
         }
         if let layer = GhosttyIOSurfaceFrame.rendererLayer(in: view.layer) {
             recordFirstFrameIfPublished(on: layer)
         }
         updatePresentationReadiness()
+    }
+
+    /// Whether the renderer draws new frames: shown, in an active scene, not failed, and not holding its frame.
+    private var drawsFrames: Bool {
+        presented && sceneActive && presentationFailure == nil && !holdsFrame
     }
 
     private func destroyUnregisteredRenderer() {

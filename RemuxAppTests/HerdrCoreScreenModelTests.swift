@@ -1077,8 +1077,59 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(loaded.managedSurface?.scrollState.isScrolledBack, false)
     }
 
+    /// A load after core's grid took another width, as another viewer's does: the terminal on screen keeps its picture's
+    /// rows broken at the width core painted them at (`unwrap: false`), while the load's picture comes broken at core's
+    /// new width. The reader's text is found all the same, and the load takes the screen with the same first line at
+    /// the top.
+    func testALoadAfterTheWidthChangedTakesTheScreenWithTheReadersFirstLineAtTheTop() async throws {
+        try await assertLoadAfterTheWidthChanged(holding: 4_001...6_000, loading: 1...6_000)
+    }
+
+    /// The same, where the load brings older text in fewer rows than the terminal on screen holds: what each holds is
+    /// told by its text, not its rows.
+    func testALoadAfterTheWidthChangedInFewerRowsThanTheScreenHoldsStillBringsOlderText() async throws {
+        try await assertLoadAfterTheWidthChanged(holding: 1_001...4_000, loading: 1...4_000)
+    }
+
+    private func assertLoadAfterTheWidthChanged(
+        holding: ClosedRange<Int>, loading: ClosedRange<Int>, file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4) { Self.paintedRows(holding, at: $0) }
+        let refresh = try await hostViewport(harness)
+        let managed = try XCTUnwrap(shown.managedSurface)
+        await harness.transport.serve(CoreTest.frame(3, Self.sized(6, columns: 132, rows: 40)))
+        try await Self.waitUntil("the terminal didn't follow core's grid") { harness.model.grid?.columns == 132 }
+        try await Self.waitUntil("Load Earlier Output wasn't offered") { managed.earlierOutput == .offered }
+        managed.scrollToPosition(row: 100, cellOffset: 0)
+        refresh()
+        let reading = try XCTUnwrap(shown.viewportRows()).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+
+        managed.loadEarlierOutput()
+        let load = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        XCTAssertEqual(load.params["resumed"] as? Bool, true, file: file, line: line)
+        let attached = #"{"automatic_input":true,"channel":9,"resize_notifications":false,"terminal":{"address":"t1","cols":132,"rows":40}}"#
+        await harness.transport.serve(CoreTest.reply(load.id, attached) + CoreTest.paint(9, Self.paintedRows(loading, at: 132)))
+        try await Self.waitUntil("the load neither took the screen nor ended") {
+            harness.model.surface?.renderer !== shown || Self.failureNotice(harness) != nil || managed.earlierOutput == nil
+        }
+
+        XCTAssertNil(Self.failureNotice(harness), file: file, line: line)
+        XCTAssertTrue(harness.model.surface?.renderer !== shown, "the load didn't take the screen; the control: \(String(describing: managed.earlierOutput))", file: file, line: line)
+        let loaded = try XCTUnwrap(harness.model.surface?.renderer)
+        refresh()
+        // The reader's first row with text starts in the load's first row with text, which may begin its line sooner;
+        // compared without spaces, as it may run on into the next row.
+        let rows = try XCTUnwrap(loaded.viewportRows()).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        let text = { (rows: ArraySlice<String>) in rows.joined().filter { $0 != " " } }
+        let first = text(reading.prefix(1)), top = text(rows.prefix(1)), two = text(rows.prefix(2))
+        let starts = two.range(of: first).map { two.distance(from: two.startIndex, to: $0.lowerBound) }
+        XCTAssertLessThan(starts ?? .max, top.count, "\(rows.prefix(2)) / \(reading[0])", file: file, line: line)
+        XCTAssertTrue(text(rows[...]).contains(text(reading.prefix(3))), "the reader's rows aren't on screen", file: file, line: line)
+    }
+
     /// A load whose place was looked for in the history, where the rows of its terminal couldn't be read, takes the
-    /// screen at its own live rows once the reader went there: the search left its terminal scrolled back.
+    /// screen at its own live rows once the reader went there.
     func testALoadSearchedInItsHistoryTakesTheScreenAtItsLiveRowsOnceTheReaderWentThere() async throws {
         let harness = try await makeHarness()
         let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
@@ -2342,6 +2393,18 @@ final class HerdrCoreScreenModelTests: XCTestCase {
     // MARK: - Harness
 
     /// Numbered rows, then a prompt, as core paints a terminal's history and screen.
+    /// Numbered lines of words, some longer than a screen is wide, as core paints them for `columns`: each row a line
+    /// of its own, broken at that width.
+    private static func paintedRows(_ numbers: ClosedRange<Int>, at columns: Int) -> String {
+        numbers.flatMap { number -> [String] in
+            let line = "L\(number) " + String(repeating: "word\(number % 10) ", count: number % 23) + "end"
+            return stride(from: 0, to: line.count, by: columns).map {
+                let from = line.index(line.startIndex, offsetBy: $0)
+                return String(line[from..<line.index(from, offsetBy: min(columns, line.count - $0))])
+            }
+        }.joined(separator: "\r\n") + "\r\n$ "
+    }
+
     private static func rows(_ numbers: ClosedRange<Int>, _ word: String = "row") -> String {
         numbers.map { "\(word) \($0)" }.joined(separator: "\r\n") + "\r\n$ "
     }
@@ -2537,9 +2600,10 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         return harness
     }
 
-    /// The session on screen with `address` attached on `channel`, core's picture `picture`, and drawn in a window.
+    /// The session on screen with `address` attached on `channel`, core's picture `picture`, or `painted` for the
+    /// grid's columns, and drawn in a window.
     private func shownTerminal(
-        _ harness: Harness, _ address: String, channel: UInt32, picture: String = "$ "
+        _ harness: Harness, _ address: String, channel: UInt32, picture: String = "$ ", painted: ((Int) -> String)? = nil
     ) async throws -> TerminalPaneRenderer {
         harness.model.prepareViewport(size: Self.screen, scale: 3)
         harness.model.setSelected(true)
@@ -2547,6 +2611,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(attach.params["terminal"] as? String, address)
         let columns = try XCTUnwrap(attach.params["cols"] as? Int), rows = try XCTUnwrap(attach.params["rows"] as? Int)
         let attached = #"{"automatic_input":true,"channel":\#(channel),"resize_notifications":false,"terminal":{"address":"\#(address)","cols":\#(columns),"rows":\#(rows)}}"#
+        let picture = painted?(columns) ?? picture
         await harness.transport.serve(CoreTest.reply(attach.id, attached) + CoreTest.paint(channel, picture))
         try await Self.waitUntil("no renderer") { harness.model.surface != nil }
         let renderer = try XCTUnwrap(harness.model.surface?.renderer)

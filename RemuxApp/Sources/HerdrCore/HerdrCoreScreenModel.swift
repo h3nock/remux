@@ -1689,6 +1689,9 @@ final class HerdrCoreScreenModel {
 
     /// The load brought nothing older than the terminal on screen holds, so core holds nothing more: the screen stays
     /// as it is and the control goes. Otherwise the reader's place is found in it, and its renderer starts there.
+    ///
+    /// Both terminals are read whole, as text (`HerdrCoreEarlierOutput.Text`): after a width change the same text fills
+    /// other rows in each, so neither the rows each holds nor where the reader's are say how much text either holds.
     private func findPlace(
         for load: Load,
         in made: HerdrCorePaneSurface,
@@ -1698,51 +1701,51 @@ final class HerdrCoreScreenModel {
         guard let loadedScreen = made.renderer.interactionState, let readingScreen = shown.renderer.interactionState,
               let reading = shown.renderer.managedSurface?.scrollState
         else { return }
-        // A program on its alternate screen shows no history, so neither count says what either terminal holds: the load
+        // A program on its alternate screen shows no history, so neither terminal's text says what it holds: the load
         // waits for the screen under it, as long as `advanceLoad` waits.
         guard !loadedScreen.alternateScreen, !readingScreen.alternateScreen else { return }
-        let loaded = loadedScreen.scrollState
-        guard loaded.total - loaded.len > reading.total - reading.len else {
-            GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "loadedNothingOlder", fields: [
-                "terminal": load.base.address, "loaded": "\(loaded.total - loaded.len)", "held": "\(reading.total - reading.len)",
-            ])
+        let began = GhosttyRuntimeTrace.nowNanos()
+        // Rows the program is drawing are read again after its next output.
+        guard let heldRows = shown.renderer.rows(from: 0), let loadedRows = made.renderer.rows(from: 0) else { return }
+        let held = HerdrCoreEarlierOutput.Text(heldRows), loaded = HerdrCoreEarlierOutput.Text(loadedRows)
+        var fields = [
+            "terminal": load.base.address, "held": "\(held.count)", "loaded": "\(loaded.count)",
+            "heldRows": "\(heldRows.count)", "loadedRows": "\(loadedRows.count)",
+            "ms": GhosttyRuntimeTrace.elapsedMilliseconds(from: began),
+        ]
+        guard loaded.count > held.count else {
+            GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "loadedNothingOlder", fields: fields)
             self.load = nil
             load.base.holdsAllHistory = true
             abandon(load)
             return didChange()
         }
-        // At the live rows the load's terminal starts at its own, where the search or a renderer before over it may have
-        // left it scrolled into its history, as for the reader's place before the screen went to the live rows. A row past
-        // its last is its last as the terminal's scroll finds it, so output after the counts above were read shows too.
+        // At the live rows the load's terminal starts at its own, where a renderer before over it may have left it
+        // scrolled into its history, as one drawn for the reader's place before the screen went to the live rows. A row
+        // past its last is its last as the terminal's scroll finds it, so output after the rows were read shows too.
         var start = GhosttyPaneScrollPosition(row: .max, cellOffset: 0)
         if !place.isAtLiveRows {
-            // Rows the program is drawing are read again after its next output.
-            guard let rows = shown.renderer.viewportRows() else { return }
-            let top = Int64(place.position.row)
-            let guess = Int64(loaded.total) - (Int64(reading.total) - top)
-            let window = Int64(reading.total) - Int64(load.heldAtTap) + Int64(reading.len)
-            let found = HerdrCoreEarlierOutput.place(of: rows, guess: guess, window: window, last: loaded.maxRow) {
-                made.renderer.viewportRows(at: $0)
-            }
+            // Output since the tap, which one terminal may have before the other, and a screen, at the wider grid.
+            let slack = (max(0, Int(reading.total) - Int(load.heldAtTap)) + Int(reading.len))
+                * Int(max(shown.grid.columns, made.grid.columns))
+            let found = HerdrCoreEarlierOutput.place(
+                of: held, top: Int(place.position.row), screenRows: Int(reading.len), slack: slack, in: loaded
+            )
+            fields.merge([
+                "top": "\(place.position.row)", "slack": "\(slack)", "ms": GhosttyRuntimeTrace.elapsedMilliseconds(from: began),
+            ]) { $1 }
             switch found {
-            case .unreadable:
-                return
             case .none:
-                GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "loadPlaceNotFound", fields: [
-                    "terminal": load.base.address, "top": "\(top)", "rows": "\(rows.count)", "guess": "\(guess)",
-                    "window": "\(window)", "last": "\(loaded.maxRow)", "loaded": "\(loaded.total)",
-                    "reading": "\(reading.total)", "held": "\(load.heldAtTap)",
-                ])
+                GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "loadPlaceNotFound", fields: fields)
                 return failLoad(load, .placeNotFound)
             case .found(let row):
-                // The same rows at the same place on screen: the part of a row above the screen, and the strip above
-                // the oldest row where it shows, become the loaded rows above.
+                // The reader's text at the same place on screen: the part of a row above the screen, and the strip
+                // above the oldest row where it shows, become the loaded rows above.
                 let at = Double(row) + place.position.cellOffset - place.rowsAbove
                 let whole = max(0, at.rounded(.down))
                 start = GhosttyPaneScrollPosition(row: UInt64(whole), cellOffset: max(0, at - whole))
-                GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "loadPlaceFound", fields: [
-                    "terminal": load.base.address, "top": "\(top)", "row": "\(row)", "start": "\(at)",
-                ])
+                fields.merge(["row": "\(row)", "start": "\(at)"]) { $1 }
+                GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "loadPlaceFound", fields: fields)
             }
         }
         made.renderer.startScrolled(at: start)
