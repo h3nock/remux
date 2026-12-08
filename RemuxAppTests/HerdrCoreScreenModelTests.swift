@@ -923,6 +923,41 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertNil(Self.failureNotice(harness))
     }
 
+    /// "Latest Output", offered as the reader scrolls toward the live rows while a load waits, stays as the load takes
+    /// the screen: the reader is in the same terminal's history, at the same place. Taken, it brings them to the load's
+    /// live rows.
+    func testLatestOutputStaysOfferedAsALoadTakesTheScreen() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
+        var offers: [Bool] = []
+        let refresh = try await hostViewport(harness) { offers.append($0) }
+        let managed = try XCTUnwrap(shown.managedSurface)
+        try await Self.waitUntil("Load Earlier Output wasn't offered") { managed.earlierOutput == .offered }
+        managed.scrollToPosition(row: 100, cellOffset: 0)
+        refresh()
+
+        managed.loadEarlierOutput()
+        let load = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        let (container, scrollView) = try Self.scroll(of: managed)
+        container.scrollViewWillBeginDragging(scrollView)
+        scrollView.contentOffset.y += 200
+        container.scrollViewDidEndDragging(scrollView, willDecelerate: false)
+        XCTAssertEqual(offers, [true])
+        await Self.answer(load, on: harness.transport, channel: 9, Self.rows(1_001...6_000))
+        try await Self.waitUntil("the load didn't take the screen") { harness.model.surface?.renderer !== shown }
+
+        let loaded = try XCTUnwrap(harness.model.surface?.renderer.managedSurface)
+        XCTAssertEqual(loaded.id, managed.id)
+        refresh()
+        // A withdrawal is told after the update that made it.
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(loaded.scrollState.isScrolledBack)
+        XCTAssertEqual(offers, [true], "the load's surface withdrew the offer")
+        harness.model.terminalScreenAdapter.scrollFocusedPaneToLiveRows(animated: false)
+        XCTAssertFalse(loaded.scrollState.isScrolledBack)
+        XCTAssertEqual(offers, [true, false])
+    }
+
     /// A load that fails changes nothing on screen: the screen says the earlier output wasn't loaded, and the control is
     /// offered again. One that brings nothing older than the terminal on screen holds takes the control away.
     func testALoadThatFailsOrBringsNothingOlderLeavesTheScreenAsItWas() async throws {
