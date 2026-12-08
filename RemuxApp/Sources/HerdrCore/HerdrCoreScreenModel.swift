@@ -112,6 +112,9 @@ final class HerdrCoreScreenModel {
         /// Where the screen left its terminal scrolled. The terminal keeps the row; the part of a row was the last
         /// renderer's, and the next one takes it from here.
         var leftAt: GhosttyPaneScrollPosition?
+        /// The rows the keyboard gives its program while that program is full screen (`reconcileKeyboardRows`), nil for
+        /// the screen's own: each terminal's own, so the one the screen goes to never hears another's.
+        var keyboardRows: UInt16?
 
         init(
             generation: UInt64,
@@ -191,8 +194,6 @@ final class HerdrCoreScreenModel {
     private(set) var measurement: GhosttyTerminalViewportMeasurement?
     /// The rows above the software keyboard while it is up.
     private var keyboardTargetRows: UInt16?
-    /// The rows the keyboard gives a full-screen program, nil for the screen's own.
-    private var keyboardRows: UInt16?
     private var attempt: Attempt?
     /// Attaches of terminals the screen left while the session is on screen, still attached and off screen, the one
     /// left last at the end (`keep`).
@@ -505,7 +506,8 @@ final class HerdrCoreScreenModel {
         measurement: GhosttyTerminalViewportMeasurement,
         replacing replaced: Attempt? = nil
     ) {
-        let geometry = paneGeometry(measurement)
+        // A terminal not read yet has the screen's own rows until its program is seen; one attached again keeps its own.
+        let geometry = paneGeometry(measurement, for: replaced)
         let pane = HerdrCorePane(
             connection: connected.connection,
             offersAutomaticInput: connected.hello.offersAutomaticInput,
@@ -523,6 +525,7 @@ final class HerdrCoreScreenModel {
             grid: (geometry.columns, geometry.rows),
             replaces: replaced
         )
+        attempt.keyboardRows = replaced?.keyboardRows
         self.attempt = attempt
         Task { [weak self] in
             async let run: Void = pane.run()
@@ -965,7 +968,7 @@ final class HerdrCoreScreenModel {
     private func newTerminal(
         in space: String, tab: String, from terminal: String?, _ measurement: GhosttyTerminalViewportMeasurement
     ) -> HerdrCoreNewTerminal {
-        let geometry = paneGeometry(measurement)
+        let geometry = paneGeometry(measurement, for: nil)
         return HerdrCoreNewTerminal(
             space: space,
             tab: tab,
@@ -1303,11 +1306,11 @@ final class HerdrCoreScreenModel {
         reconcileKeyboardRows()
     }
 
-    /// Gives the pane the keyboard's rows while its program is on the alternate screen, and the screen's own
+    /// Gives the pane on screen the keyboard's rows while its program is on the alternate screen, and the screen's own
     /// otherwise, judged when the keyboard moves, a renderer comes, and each chunk is in, as a tmux pane is
     /// (`TmuxTerminalSession.reconcileKeyboardSize`). Acts only on a difference.
     private func reconcileKeyboardRows() {
-        guard keyboardTargetRows != nil || keyboardRows != nil else { return }
+        guard let attempt, keyboardTargetRows != nil || attempt.keyboardRows != nil else { return }
         let renderer = attachedSurface?.renderer
         let alternate = renderer?.interactionState?.alternateScreen
         // A terminal not read yet is judged once it can be, unless the keyboard is down.
@@ -1315,8 +1318,8 @@ final class HerdrCoreScreenModel {
         let wanted = keyboardTargetRows.flatMap { rows in
             alternate == true && rows < (measurement?.controlViewport.rows ?? 0) ? rows : nil
         }
-        guard wanted != keyboardRows else { return }
-        keyboardRows = wanted
+        guard wanted != attempt.keyboardRows else { return }
+        attempt.keyboardRows = wanted
         updatePane()
         didChange()
     }
@@ -1324,8 +1327,8 @@ final class HerdrCoreScreenModel {
     /// A program's change of screen judges the keyboard's rows only while the terminal is at the phone's grid: while
     /// another client's grid holds it, a RESIZE for the keyboard would take the size with nobody touching the phone.
     private func reconcileProgramKeyboardRows() {
-        guard let grid = attempt?.grid, let measurement else { return }
-        let phone = paneGeometry(measurement)
+        guard let attempt, let measurement else { return }
+        let grid = attempt.grid, phone = paneGeometry(measurement, for: attempt)
         guard grid.columns == phone.columns, grid.rows == phone.rows else { return }
         reconcileKeyboardRows()
     }
@@ -1394,7 +1397,7 @@ final class HerdrCoreScreenModel {
     /// until a terminal is on screen.
     var grid: (columns: UInt16, rows: UInt16)? {
         if let surface { return surface.grid }
-        return measurement.map { paneGeometry($0) }.map { ($0.columns, $0.rows) }
+        return measurement.map { paneGeometry($0, for: attempt) }.map { ($0.columns, $0.rows) }
     }
 
     var stateTraceLabel: String {
@@ -1431,10 +1434,14 @@ final class HerdrCoreScreenModel {
 
     // MARK: - The pane
 
-    private func paneGeometry(_ measurement: GhosttyTerminalViewportMeasurement) -> HerdrCorePane.Geometry {
+    /// The grid `attempt`'s pane asks for: the phone's, with the rows the keyboard gives its program while the keyboard
+    /// is up. Without an attempt, or with the keyboard down, the phone's own rows.
+    private func paneGeometry(
+        _ measurement: GhosttyTerminalViewportMeasurement, for attempt: Attempt?
+    ) -> HerdrCorePane.Geometry {
         HerdrCorePane.Geometry(
             columns: measurement.controlViewport.columns,
-            rows: keyboardRows ?? measurement.controlViewport.rows,
+            rows: (keyboardTargetRows == nil ? nil : attempt?.keyboardRows) ?? measurement.controlViewport.rows,
             cell: measurement.cellMetrics
         )
     }
@@ -1448,7 +1455,7 @@ final class HerdrCoreScreenModel {
     private func updatePane() {
         guard let measurement, let attempt, attempt.ending == nil else { return }
         attempt.pane.update(
-            geometry: paneGeometry(measurement),
+            geometry: paneGeometry(measurement, for: attempt),
             display: display(measurement),
             focused: isSelected && appPhase == .active && failure == nil
         )

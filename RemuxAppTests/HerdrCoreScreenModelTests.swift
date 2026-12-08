@@ -494,6 +494,46 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         }
     }
 
+    /// With the keyboard up over a full-screen program, the terminal the screen goes to hears only its own rows: a shell
+    /// attached for the first time or kept is at the phone's rows from the start, and the program back on screen keeps
+    /// the keyboard's. Nothing is resized that the phone didn't change.
+    func testWithTheKeyboardUpATerminalTheScreenGoesToHearsOnlyItsOwnRows() async throws {
+        let harness = try await makeHarness()
+        _ = try await shownTerminal(harness, "t1", channel: 4)
+        let first = try await Self.call(harness.transport, "terminal.attach").params
+        let phone = try (XCTUnwrap(first["cols"] as? Int), XCTUnwrap(first["rows"] as? Int))
+        await harness.transport.serve(CoreTest.frame(4, "\u{1b}[?1049h"))
+        harness.model.updateKeyboardViewport(
+            GhosttyKeyboardViewportRequest(size: CGSize(width: Self.screen.width, height: Self.screen.height / 2), scale: 3)
+        )
+        try await Self.waitUntil("the program didn't get the keyboard's rows") {
+            (try? await Self.sizes(harness.transport))?.isEmpty == false
+        }
+        let program = try await Self.sizes(harness.transport)
+        let keyboard = try XCTUnwrap(program.first).payload
+        let keyboardRows = UInt16(keyboard[2]) | UInt16(keyboard[3]) << 8
+        XCTAssertEqual(program, [.resize(4, columns: UInt16(phone.0), rows: keyboardRows)])
+        XCTAssertLessThan(Int(keyboardRows), phone.1)
+
+        harness.model.show("t2", by: .swipe)
+        let attach = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        XCTAssertEqual(attach.params["rows"] as? Int, phone.1, "a shell attached for the first time at the program's rows")
+        await Self.answer(attach, on: harness.transport, channel: 9, "$ two", address: "t2")
+        try await Self.waitUntil("t2 didn't come on screen") {
+            harness.model.surface?.address == "t2" && harness.model.isInputAvailable
+        }
+        for address in ["t1", "t2"] {
+            harness.model.show(address, by: .swipe)
+            try await Self.waitUntil("\(address) didn't come back") {
+                harness.model.surface?.address == address && harness.model.isInputAvailable
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+
+        let sizes = try await Self.sizes(harness.transport)
+        XCTAssertEqual(sizes, program, "a terminal the screen went to was resized")
+    }
+
     /// Going Home, or the app going away, lets every kept terminal go with the one on screen, as the size goes back
     /// when the phone leaves; coming back attaches the one on screen again.
     func testLeavingTheScreenOrTheAppLetsEveryKeptTerminalGo() async throws {
