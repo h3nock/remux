@@ -1710,7 +1710,9 @@ final class HerdrCoreScreenModel {
             abandon(load)
             return didChange()
         }
-        var start: GhosttyPaneScrollPosition?
+        // At the live rows the load's terminal starts at its own, where a renderer before over it may have left it
+        // scrolled into its history, as one drawn for the reader's place before the screen went to the live rows.
+        var start = GhosttyPaneScrollPosition(row: loaded.maxRow, cellOffset: 0)
         if !place.isAtLiveRows {
             // Rows the program is drawing are read again after its next output.
             guard let rows = shown.renderer.viewportRows() else { return }
@@ -1741,8 +1743,7 @@ final class HerdrCoreScreenModel {
                 ])
             }
         }
-        // At the live rows the load's terminal starts at its own, where a new renderer is.
-        if let start { made.renderer.startScrolled(at: start) }
+        made.renderer.startScrolled(at: start)
         load.foundFor = place
         made.renderer.prepare()
     }
