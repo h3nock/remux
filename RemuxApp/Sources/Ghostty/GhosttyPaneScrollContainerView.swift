@@ -759,7 +759,13 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         strip.view.isHidden = !shown
         let inset = shown ? earlierOutputStripHeight : 0
         if scrollView.contentInset.top != inset {
+            // A strip wholly in view at rest stays so as its height changes with the text size: the rows move instead.
+            let staysInView = scrollView.contentInset.top > 0 && inset > 0 && !isActiveViewportScrollInteraction
+                && scrollView.contentOffset.y <= 0.5 - scrollView.contentInset.top
             scrollView.contentInset.top = inset
+            if staysInView {
+                withProgrammaticScrollSynchronization { applyProgrammaticContentOffset(CGPoint(x: 0, y: -inset)) }
+            }
         }
     }
 
