@@ -560,6 +560,22 @@ final class GhosttyKitControlSurface {
         return Self.decodeGhosttyText(text)
     }
 
+    /// The rows of the terminal's viewport as text, one per row of its grid, less the rows at its end that hold
+    /// nothing; nil while the program is inside a synchronized update, its rows half drawn.
+    func readViewportRows() -> [String]? {
+        guard !invalidated else { return nil }
+        var text = ghostty_text_s()
+        let result = ghostty_terminal_surface_read_viewport_rows(handle, &text)
+        guard result == GHOSTTY_TERMINAL_SURFACE_INPUT_SENT else { return nil }
+        defer {
+            let freeResult = ghostty_terminal_surface_free_text(handle, &text)
+            assert(freeResult == GHOSTTY_TERMINAL_SURFACE_INPUT_CONSUMED_NO_OUTPUT)
+        }
+        let rows = Self.decodeGhosttyText(text)
+        guard !rows.isEmpty else { return [] }
+        return rows.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+    }
+
     @discardableResult
     func updateDisplay(metrics: GhosttySurfaceDisplayMetrics) -> Bool {
         guard !invalidated else { return false }

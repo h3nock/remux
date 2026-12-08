@@ -933,22 +933,25 @@ struct GhosttyLatestOutputButton: View {
             .buttonBorderShape(.circle)
             // Regular is smaller than a 44 pt touch target at the default text size.
             .controlSize(.large)
-            .modifier(SystemStyle())
+            .modifier(GhosttyFloatingButtonStyle(shape: Circle()))
             .accessibilityIdentifier("terminal.latestOutput")
     }
+}
 
-    private struct SystemStyle: ViewModifier {
-        @ViewBuilder
-        func body(content: Content) -> some View {
-            if #available(iOS 26.0, *) {
-                content.buttonStyle(.glass)
-            } else {
-                // As floating controls were before Liquid Glass: on the regular material, its arrow in the label colour.
-                content
-                    .buttonStyle(.bordered)
-                    .tint(.primary)
-                    .background(.regularMaterial, in: Circle())
-            }
+/// The system's own button over a terminal's text: glass; before Liquid Glass, as floating controls were then, on the
+/// regular material in `shape`, its label in the label colour.
+struct GhosttyFloatingButtonStyle<S: Shape>: ViewModifier {
+    let shape: S
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.buttonStyle(.glass)
+        } else {
+            content
+                .buttonStyle(.bordered)
+                .tint(.primary)
+                .background(.regularMaterial, in: shape)
         }
     }
 }

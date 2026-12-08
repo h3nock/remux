@@ -193,15 +193,16 @@ final class HerdrCorePaneTests: XCTestCase {
 
         var events: [String] = []
         while events.last != "copied", events.count < 6 {
-            switch await Self.next(pane.updates, changes: true) {
+            switch await Self.next(pane.updates, changes: true, pictured: true) {
             case .opened?: events.append("opened")
             case .terminal?: events.append("terminal")
+            case .pictured?: events.append("pictured")
             case .changed?: events.append("changed")
             case .copied?: events.append("copied")
             case let other: events.append(String(describing: other))
             }
         }
-        XCTAssertEqual(events, ["opened", "terminal", "changed", "copied"])
+        XCTAssertEqual(events, ["opened", "terminal", "pictured", "changed", "copied"])
         XCTAssertEqual(producers.fed, chunks.map { Array($0.utf8) })
     }
 
@@ -658,7 +659,156 @@ final class HerdrCorePaneTests: XCTestCase {
         XCTAssertFalse(pane.send(Data("x".utf8)))
     }
 
+    // MARK: - Loading earlier output
+
+    /// A load attaches the terminal again on the same connection with more history, at the grid core last heard from
+    /// the pane on screen, not `resumed` where that grid is core's. Its terminal is handed over with core's whole
+    /// picture, and until it takes over it says nothing on its stream: no size, no focus, no answer, no copy. Taking
+    /// over, it says the phone's grid once, so the size stays the phone's once the other leaves, and answers from then
+    /// on.
+    func testALoadSaysNothingUntilItTakesOverAndThenKeepsThePhonesSize() async throws {
+        let (transport, connection) = try await opened()
+        let shown = try await Self.shownPane(transport, connection)
+        let producers = CorePaneProducers()
+        let load = HerdrCorePane(
+            connection: connection, offersAutomaticInput: true, address: "t1", loadingFrom: shown, history: 5_000, copies: true,
+            makeProducer: producers.factory
+        )
+        let loading = Task { await load.run() }
+        defer { loading.cancel() }
+
+        let attach = try await Self.waitForTheAttach(transport, count: 2)
+        let params = try await Self.attachCalls(transport)[1]
+        XCTAssertEqual(params["terminal"] as? String, "t1")
+        XCTAssertEqual(params["cols"] as? Int, 50)
+        XCTAssertEqual(params["rows"] as? Int, 41)
+        XCTAssertEqual(params["history"] as? Int, 5_000)
+        XCTAssertNil(params["resumed"], "core's size is the phone's")
+        XCTAssertNil(params["observe"], "a typing viewer")
+        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 6, columns: 50, rows: 41))
+            + CoreTest.paint(6, "\u{18}earlier\r\n$ \u{1b}[?2048h") + CoreTest.frame(6, "\u{1b}[?6n\u{1b}]52;c;YQ==\u{07}"))
+        let handed = await Self.next(load.updates)
+        guard case .terminal(_, 50, 41) = handed else { return XCTFail("got \(String(describing: handed))") }
+        let pictured = await Self.next(load.updates, pictured: true)
+        guard case .pictured = pictured else { return XCTFail("got \(String(describing: pictured))") }
+        try await Self.waitUntil { producers.fed.count == 2 }
+        try await Task.sleep(for: .milliseconds(100))
+        let quiet = try await CoreTest.writtenFrames(transport).filter { $0.channel == 6 && $0.kind != .credit }
+        XCTAssertEqual(quiet, [], "a load spoke before it took over")
+        let copied = await Self.next(load.updates, within: .milliseconds(200))
+        XCTAssertNil(copied, "a load passed a copy on")
+
+        let shownHeard = await shown.heard()
+        let heard = try XCTUnwrap(shownHeard)
+        await load.takeOver(from: heard)
+        await transport.serve(CoreTest.frame(6, "\u{1b}[?6n"))
+        let written = try await CoreTest.waitForWritten(transport) { $0.contains { $0.channel == 6 && $0.kind == .automaticInput } }
+        XCTAssertEqual(written.filter { $0.channel == 6 && $0.kind != .credit }, [
+            .resize(6, columns: 50, rows: 41),
+            .automaticInput(6, Array("\u{1b}[?2;3;1R".utf8)),
+        ])
+        XCTAssertEqual(producers.sizes, [[50, 41]])
+    }
+
+    /// Where core's size is another viewer's, a load attaches `resumed`, so core takes no size from it, and its picture,
+    /// drawn at core's grid, goes into a terminal at that grid; taking over, it says no size either.
+    func testALoadOfATerminalAnotherViewerSizedAttachesResumedAtCoresGrid() async throws {
+        let (transport, connection) = try await opened()
+        let subscription = try await Self.subscribed(transport, connection)
+        let shown = try await Self.shownPane(transport, connection)
+        await transport.serve(CoreTest.frame(3, Self.sized(6, columns: 132, rows: 40)))
+        let resized = await Self.next(shown.updates)
+        guard case .resized(132, 40) = resized else { return XCTFail("got \(String(describing: resized))") }
+
+        let producers = CorePaneProducers()
+        let load = HerdrCorePane(
+            connection: connection, offersAutomaticInput: true, address: "t1", loadingFrom: shown, history: 10_000, copies: true,
+            makeProducer: producers.factory
+        )
+        let loading = Task { await load.run() }
+        defer { loading.cancel() }
+        let attach = try await Self.waitForTheAttach(transport, count: 2)
+        let params = try await Self.attachCalls(transport)[1]
+        XCTAssertEqual(params["cols"] as? Int, 50)
+        XCTAssertEqual(params["rows"] as? Int, 41)
+        XCTAssertEqual(params["history"] as? Int, 10_000)
+        XCTAssertEqual(params["resumed"] as? Bool, true)
+        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 6, columns: 132, rows: 40))
+            + CoreTest.paint(6, "\u{18}earlier\r\n$ "))
+        let handed = await Self.next(load.updates)
+        guard case .terminal(_, 132, 40) = handed else { return XCTFail("got \(String(describing: handed))") }
+
+        let shownHeard = await shown.heard()
+        let heard = try XCTUnwrap(shownHeard)
+        XCTAssertFalse(heard.leads)
+        await load.takeOver(from: heard)
+        try await Task.sleep(for: .milliseconds(100))
+        withExtendedLifetime(subscription) {}
+        let written = try await CoreTest.writtenFrames(transport)
+        XCTAssertEqual(written.filter { $0.channel == 6 && $0.kind != .credit }, [], "the load took the size")
+        XCTAssertEqual(producers.sizes, [[132, 40]])
+    }
+
+    /// A load whose picture core dropped, too big for its queue, gets the program's output first: where core marks its
+    /// pictures, as the pane on screen's picture shows, the load ends at once; where it doesn't, as 0.1.11 doesn't, it
+    /// waits for the picture. Either way its terminal is never handed over without it, past any limit.
+    func testALoadWhosePictureCoreDroppedIsNeverHandedOver() async throws {
+        for marked in [true, false] {
+            let (transport, connection) = try await opened()
+            let shown = try await Self.shownPane(transport, connection, picture: marked ? "\u{18}$ " : "$ ")
+            let load = HerdrCorePane(
+                connection: connection, offersAutomaticInput: true, address: "t1", loadingFrom: shown, history: 5_000, copies: true
+            )
+            let loading = Task { await load.run() }
+            defer { loading.cancel() }
+            let attach = try await Self.waitForTheAttach(transport, count: 2)
+            await transport.serve(CoreTest.reply(attach, Self.attached(channel: 6, columns: 50, rows: 41))
+                + CoreTest.frame(6, "output\r\n"))
+
+            let event = await Self.next(load.updates, within: HerdrCorePane.pictureLimit + .milliseconds(500))
+            if marked {
+                XCTAssertEqual(event.flatMap(Self.ending), .undrawable)
+            } else {
+                XCTAssertNil(event, "handed over without core's picture")
+            }
+        }
+    }
+
+    /// A load for a pane that has left asks core nothing.
+    func testALoadForAPaneThatLeftAsksNothing() async throws {
+        let (transport, connection) = try await opened()
+        let shown = try await Self.shownPane(transport, connection)
+        await shown.detach()
+        let load = HerdrCorePane(
+            connection: connection, offersAutomaticInput: true, address: "t1", loadingFrom: shown, history: 5_000, copies: true
+        )
+        let loading = Task { await load.run() }
+        defer { loading.cancel() }
+
+        let ended = await Self.next(load.updates)
+        XCTAssertEqual(ended.flatMap(Self.ending), .detached)
+        let attaches = try await Self.attachCalls(transport)
+        XCTAssertEqual(attaches.count, 1)
+    }
+
     // MARK: - Support
+
+    /// A pane on screen, attached on channel 4 at the phone's grid with `picture`, core's own since 0.1.22, with the
+    /// keys.
+    private static func shownPane(
+        _ transport: FakeBridgeTransport, _ connection: HerdrCoreConnection, picture: String = "\u{18}$ "
+    ) async throws -> HerdrCorePane {
+        let pane = HerdrCorePane(
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: phone, display: display, copies: true
+        )
+        Task { await pane.run() }
+        let attach = try await waitForTheAttach(transport)
+        await transport.serve(CoreTest.reply(attach, attached(channel: 4, columns: 50, rows: 41)) + CoreTest.paint(4, picture))
+        _ = await next(pane.updates)
+        pane.update(geometry: phone, display: display, focused: true)
+        _ = try await CoreTest.waitForWritten(transport) { $0.contains(.focus(4, focused: true)) }
+        return pane
+    }
 
     private func opened() async throws -> (FakeBridgeTransport, HerdrCoreConnection) {
         let transport = FakeBridgeTransport()
@@ -726,10 +876,10 @@ final class HerdrCorePaneTests: XCTestCase {
         return nil
     }
 
-    /// The stream's next event, within five seconds; past core's answer and the changes each chunk tells of unless
-    /// they're asked for.
+    /// The stream's next event, within `within`; past core's answer and the changes each chunk tells of, and past the
+    /// whole picture's arrival, unless they're asked for.
     private static func next(
-        _ updates: AsyncStream<HerdrCorePane.Event>, changes: Bool = false
+        _ updates: AsyncStream<HerdrCorePane.Event>, changes: Bool = false, pictured: Bool = false, within: Duration = .seconds(5)
     ) async -> HerdrCorePane.Event? {
         await withTaskGroup(of: HerdrCorePane.Event?.self) { group in
             group.addTask {
@@ -737,12 +887,13 @@ final class HerdrCorePaneTests: XCTestCase {
                 while let event = await iterator.next() {
                     if !changes, case .changed = event { continue }
                     if !changes, case .opened = event { continue }
+                    if !pictured, case .pictured = event { continue }
                     return event
                 }
                 return nil
             }
             group.addTask {
-                try? await Task.sleep(for: .seconds(5))
+                try? await Task.sleep(for: within)
                 return nil
             }
             let first = await group.next() ?? nil

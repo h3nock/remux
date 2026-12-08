@@ -84,12 +84,22 @@ struct HerdrCoreDisplay: Encodable, Equatable, Sendable {
 /// A program's copy (OSC 52) goes to its owner for the phone's clipboard while the person allows it, by the desktop's
 /// rule (`HerdrPaneProducer.copiedText`): the last one of each chunk, as the desktop writes its clipboard after each
 /// (app `terminal.rs` `ingest`). A program never reads the phone's clipboard.
+///
+/// A load of earlier output (`init(loadingFrom:)`) is a second attach of the terminal on screen, with more history, on
+/// the same connection while the first stays: core has no call for older rows alone. It attaches at the grid core
+/// last heard from the phone, `resumed` exactly when core's grid is another viewer's, so core takes no size from it,
+/// and its picture is drawn at core's grid. Until it takes over from the first (`takeOver`) it says nothing on its
+/// stream: no size, no focus, no answer to the program (the first answers), and no copy; and its terminal is handed
+/// to its owner only with core's whole picture in it, as a picture core dropped never comes.
 actor HerdrCorePane: HerdrRendererHost {
     enum Event: Sendable {
         /// Core answered the attach: the stream is open, and its picture is on the way.
         case opened
         /// The terminal, once core's picture is in it, at the grid it has then.
         case terminal(HerdrRetainedTerminal, columns: UInt16, rows: UInt16)
+        /// Core's whole picture is in the terminal: at once after `terminal`, or later for a terminal handed over at
+        /// `pictureLimit`.
+        case pictured
         /// The terminal took another grid core gave it, after its picture.
         case resized(columns: UInt16, rows: UInt16)
         /// A chunk is in the terminal, so what its program shows may have changed, as a full-screen program's start.
@@ -109,8 +119,24 @@ actor HerdrCorePane: HerdrRendererHost {
         case refused(HerdrCoreCallError)
         /// The connection ended, as it does when core doesn't answer the attach in time.
         case lost
-        /// The terminal couldn't be made or fed.
+        /// The terminal couldn't be made or fed; for a load, core sent no picture to feed it.
         case undrawable
+    }
+
+    /// What core last heard from the phone on a stream, and the grid core gives the terminal.
+    struct Heard: Sendable {
+        /// The phone's grid as core last heard it.
+        let told: Geometry
+        /// Core's grid, the terminal's.
+        let grid: Geometry
+        let display: HerdrCoreDisplay
+        let focused: Bool
+        /// The stream's picture began with CAN, as core's pictures do since 0.1.22 (`viewers.rs` `paint_state`), so
+        /// another of this core's pictures does too.
+        let marksPictures: Bool
+
+        /// Core's grid is the phone's: as far as the phone can tell, the size is its own.
+        var leads: Bool { grid.hasGrid(of: told) }
     }
 
     typealias ProducerFactory = @Sendable (_ columns: UInt16, _ rows: UInt16) throws -> any HerdrPaneProducing
@@ -157,7 +183,7 @@ actor HerdrCorePane: HerdrRendererHost {
     /// The trace flow each pane's milestones go to.
     static let flow = "herdrCore.pane"
 
-    /// The rows of history each attach asks core for, as the desktop asks (app `hc.rs` `attach`).
+    /// The rows of history an attach asks core for, as the desktop asks (app `hc.rs` `attach`); a load asks for more.
     static let historyRows = 2_000
 
     /// The most history the phone's terminal keeps, in bytes of its own pages, the desktop's limit (app `vt.rs`
@@ -205,10 +231,22 @@ actor HerdrCorePane: HerdrRendererHost {
     private var shown = true
     /// The terminal was handed to the owner.
     private var announced = false
+    /// Core's whole picture is in the terminal.
+    private var pictured = false
     private var paintEnd = HerdrCorePaintEnd()
     private let pictureLimit: Duration
+    /// The rows of history the attach asks for.
+    private let history: Int
+    /// For a load, the pane on screen it loads for (`init(loadingFrom:)`); nil for an ordinary attach.
+    private let source: HerdrCorePane?
+    /// For a load, what the pane on screen had told core as the load began.
+    private var loading: Heard?
+    /// A load that hasn't taken over: it says nothing on its stream.
+    private var isQuiet: Bool
     /// Bytes fed so far, for the trace.
     private var fed = 0
+    /// The first byte the stream brought.
+    private var firstByte: UInt8?
     private var ending: Ending?
 
     /// `offersAutomaticInput`: the connection's hello offers AUTOMATIC_INPUT frames. `copies`: the person allows
@@ -223,12 +261,52 @@ actor HerdrCorePane: HerdrRendererHost {
         pictureLimit: Duration = HerdrCorePane.pictureLimit,
         makeProducer: @escaping ProducerFactory = HerdrCorePane.defaultProducer
     ) {
+        self.init(
+            connection: connection, offersAutomaticInput: offersAutomaticInput, address: address,
+            wanted: Wanted(geometry: geometry, display: display), history: Self.historyRows, source: nil,
+            copies: copies, pictureLimit: pictureLimit, makeProducer: makeProducer
+        )
+    }
+
+    /// A load of `history` rows for the terminal `source`, a pane on the same connection, shows: it attaches with what
+    /// `source` has told core once it begins (`heard()`).
+    init(
+        connection: HerdrCoreConnection,
+        offersAutomaticInput: Bool,
+        address: String,
+        loadingFrom source: HerdrCorePane,
+        history: Int,
+        copies: Bool,
+        makeProducer: @escaping ProducerFactory = HerdrCorePane.defaultProducer
+    ) {
+        self.init(
+            connection: connection, offersAutomaticInput: offersAutomaticInput, address: address,
+            // What `source` told core, from the moment the load begins (`run`).
+            wanted: Wanted(geometry: Geometry(columns: 0, rows: 0, cell: .init(pixelWidth: 0, pixelHeight: 0, contentScale: 1)), display: HerdrCoreDisplay()),
+            history: history, source: source, copies: copies, pictureLimit: Self.pictureLimit, makeProducer: makeProducer
+        )
+    }
+
+    private init(
+        connection: HerdrCoreConnection,
+        offersAutomaticInput: Bool,
+        address: String,
+        wanted: Wanted,
+        history: Int,
+        source: HerdrCorePane?,
+        copies: Bool,
+        pictureLimit: Duration,
+        makeProducer: @escaping ProducerFactory
+    ) {
         self.connection = connection
         self.offersAutomaticInput = offersAutomaticInput
         self.address = address
-        wanted = Mutex(Wanted(geometry: geometry, display: display))
+        self.wanted = Mutex(wanted)
         self.copies = Atomic(copies)
-        self.display = display
+        display = wanted.display
+        self.history = history
+        self.source = source
+        isQuiet = source != nil
         self.pictureLimit = pictureLimit
         self.makeProducer = makeProducer
         (updates, continuation) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
@@ -236,11 +314,21 @@ actor HerdrCorePane: HerdrRendererHost {
 
     /// Attaches and feeds the stream until it ends; `updates` tells the rest.
     func run() async {
-        guard let (attachment, asked) = await attach() else { return }
+        if let source {
+            // The pane on screen left meanwhile: there is nothing to load for.
+            guard let heard = await source.heard() else { return end(.detached) }
+            loading = heard
+            wanted.withLock { $0 = Wanted(geometry: heard.told, display: heard.display, focused: heard.focused) }
+            focused = heard.focused
+        }
+        guard let (attachment, asked, resumed) = await attach() else { return }
         let reply = attachment.reply
         // An attach takes the size before core paints (`viewers.rs` `attach`), so the paint is drawn at the grid asked,
-        // as the desktop replays it (app `terminal.rs` `attached`).
-        let painted = asked.geometry
+        // as the desktop replays it (app `terminal.rs` `attached`). A resumed one takes none, so its paint is drawn at
+        // core's grid, which the record core read after the attach gives.
+        let painted = resumed
+            ? Geometry(columns: reply.terminal.columns, rows: reply.terminal.rows, cell: asked.geometry.cell)
+            : asked.geometry
         do {
             let producer = try makeProducer(painted.columns, painted.rows)
             guard resize(producer, to: painted) else {
@@ -256,17 +344,18 @@ actor HerdrCorePane: HerdrRendererHost {
         // As the desktop decides it for each attach (app `hc.rs` `attach`).
         answersAutomatically = offersAutomaticInput && reply.automaticInput == true
         grid = painted
-        told = painted
+        told = asked.geometry
         toldTouches = asked.touches
         route.withLock { $0 = reply.channel }
         // What changed while the attach was on its way goes now, the grid before any of the paint is read.
         apply()
         continuation.yield(.opened)
-        let limit = Task {
+        // A load is handed over with its whole picture or not at all.
+        let limit = source != nil ? nil : Task {
             do { try await Task.sleep(for: self.pictureLimit) } catch { return }
             self.announce(by: "limit")
         }
-        defer { limit.cancel() }
+        defer { limit?.cancel() }
         do {
             for try await event in attachment.events {
                 switch event {
@@ -289,13 +378,16 @@ actor HerdrCorePane: HerdrRendererHost {
     /// for the grid asked. A grid that moved while core answered goes as a RESIZE on the stream once it opens (`apply`),
     /// as any later change does, so the paint for the grid asked is shown while core draws for the new one; the desktop
     /// drops that stream and attaches again (app `terminal.rs` `attached`), which shows nothing for one round trip more.
-    private func attach() async -> (HerdrCoreAttachment<HerdrCoreAttached>, Wanted)? {
+    ///
+    /// A load asks at the grid core last heard from the phone, `resumed` when core's grid was another's then.
+    private func attach() async -> (HerdrCoreAttachment<HerdrCoreAttached>, Wanted, resumed: Bool)? {
         // Left before it began: nothing is asked of core.
         guard ending == nil else { return nil }
         let asked = wanted.withLock { $0 }
+        let resumed = loading.map { !$0.leads } ?? false
         display = asked.display
         GhosttyRuntimeTrace.flowEvent(Self.flow, event: "attach", fields: [
-            "terminal": address, "grid": Self.label(asked.geometry),
+            "terminal": address, "grid": Self.label(asked.geometry), "history": "\(history)", "resumed": "\(resumed)",
         ])
         let attachment: HerdrCoreAttachment<HerdrCoreAttached>
         do {
@@ -304,8 +396,9 @@ actor HerdrCorePane: HerdrRendererHost {
                     terminal: address,
                     cols: asked.geometry.columns,
                     rows: asked.geometry.rows,
-                    history: Self.historyRows,
-                    display: asked.display
+                    history: history,
+                    display: asked.display,
+                    resumed: resumed ? true : nil
                 ),
                 returning: HerdrCoreAttached.self
             )
@@ -327,7 +420,44 @@ actor HerdrCorePane: HerdrRendererHost {
             "terminal": address, "channel": "\(reply.channel)", "asked": Self.label(asked.geometry),
             "record": "\(reply.terminal.columns)x\(reply.terminal.rows)", "now": Self.label(wanted.withLock { $0.geometry }),
         ])
-        return (attachment, asked)
+        return (attachment, asked, resumed)
+    }
+
+    /// What core has heard from the phone on this stream, with what changed meanwhile told first; nil until the stream
+    /// opens and once the pane has ended.
+    func heard() -> Heard? {
+        apply()
+        guard ending == nil, let told, let grid else { return nil }
+        // The grid core heard at the phone's cell now, which a new cell alone doesn't tell core.
+        return Heard(
+            told: Geometry(columns: told.columns, rows: told.rows, cell: grid.cell), grid: grid, display: display,
+            focused: focused, marksPictures: firstByte == 0x18
+        )
+    }
+
+    /// A load takes over from the pane that showed its terminal, which had told core `heard` and leaves next: from now
+    /// on it says what any pane says, starting from what that one had told core. Where the size was the phone's, the
+    /// load says the phone's grid once, before the other leaves, so the size stays the phone's however core counted
+    /// the two meanwhile: a RESIZE at core's own grid, which changes nothing on core but which viewer it takes the size
+    /// from (`viewers.rs` `apply_size`).
+    func takeOver(from heard: Heard) {
+        guard isQuiet, ending == nil, let channel else { return }
+        isQuiet = false
+        toldTouches = wanted.withLock {
+            $0.geometry = heard.told
+            $0.display = heard.display
+            $0.focused = heard.focused
+            return $0.touches
+        }
+        told = heard.told
+        display = heard.display
+        focused = heard.focused
+        if heard.leads {
+            connection.send(.resize(channel, columns: heard.told.columns, rows: heard.told.rows))
+        }
+        GhosttyRuntimeTrace.flowEvent(Self.flow, event: "tookOver", fields: [
+            "terminal": address, "told": Self.label(heard.told), "core": Self.label(heard.grid), "resize": "\(heard.leads)",
+        ])
     }
 
     /// Queues typed bytes for the program behind everything queued before them, without waiting; false once the route
@@ -439,6 +569,14 @@ actor HerdrCorePane: HerdrRendererHost {
         answer(report)
     }
 
+    /// The picture a load waits for never comes: core sent something else first. Core's picture is the first thing on
+    /// an attach's stream, and starts with CAN where the core marks its pictures, as the pane on screen's picture tells
+    /// (`Heard.marksPictures`); core sends nothing for one its queue can't hold (`wire.rs` `Outbox::data`, 4 MiB), so
+    /// what comes first then is the program's output. Elsewhere the load waits for the picture until it gives up.
+    private func lacksPicture(_ bytes: [UInt8]) -> Bool {
+        loading?.marksPictures == true && fed == 0 && bytes.first.map { $0 != 0x18 } == true
+    }
+
     private func resize(_ producer: any HerdrPaneProducing, to geometry: Geometry) -> Bool {
         producer.resize(
             columns: geometry.columns,
@@ -484,16 +622,21 @@ actor HerdrCorePane: HerdrRendererHost {
 
     private func take(_ bytes: [UInt8]) {
         guard let producer, let channel else { return }
+        if lacksPicture(bytes) {
+            GhosttyRuntimeTrace.flowEvent(Self.flow, event: "noPicture", fields: ["terminal": address, "bytes": "\(bytes.count)"])
+            return end(.undrawable)
+        }
         producer.allowCopies(copies.load(ordering: .relaxed))
         guard producer.feed(bytes) == GHOSTTY_TERMINAL_PRODUCER_RESULT_OK else { return end(.undrawable) }
         // Credit once the bytes are in the terminal, not as they arrive, on screen or off.
         connection.credit(channel, bytes: bytes.count)
         answer(producer.takeReplies())
-        if let copy = producer.takeCopy() {
+        if let copy = producer.takeCopy(), !isQuiet {
             GhosttyRuntimeTrace.flowEvent(Self.flow, event: "copied", fields: ["terminal": address, "bytes": "\(copy.utf8.count)"])
             continuation.yield(.copied(copy))
         }
         if fed == 0 {
+            firstByte = bytes.first
             GhosttyRuntimeTrace.flowEvent(Self.flow, event: "firstBytes", fields: ["terminal": address, "bytes": "\(bytes.count)"])
         }
         fed += bytes.count
@@ -501,8 +644,12 @@ actor HerdrCorePane: HerdrRendererHost {
             GhosttyRuntimeTrace.observeInboundData(Data(bytes), source: "herdrCore")
         }
         wake()
-        guard announced || paintEnd.ends(in: bytes) else { return }
-        announce(by: "picture")
+        if !pictured, paintEnd.ends(in: bytes) {
+            pictured = true
+            announce(by: "picture")
+            continuation.yield(.pictured)
+        }
+        guard announced else { return }
         continuation.yield(.changed)
     }
 
@@ -519,8 +666,10 @@ actor HerdrCorePane: HerdrRendererHost {
     /// What the terminal wrote back goes to its program, behind everything queued before it: as AUTOMATIC_INPUT where
     /// core takes that, so it isn't typing, and as DATA otherwise, as the desktop sends it (app `hc.rs`
     /// `automatic_input`).
+    /// A load that hasn't taken over answers nothing: the pane on screen gets the same questions and answers them, and
+    /// on a core without AUTOMATIC_INPUT a second answer would be typing, which takes the size.
     private func answer(_ replies: [UInt8]) {
-        guard ending == nil, !replies.isEmpty, let channel else { return }
+        guard ending == nil, !isQuiet, !replies.isEmpty, let channel else { return }
         connection.send(answersAutomatically ? .automaticInput(channel, replies) : .data(channel, replies))
         GhosttyRuntimeTrace.flowEvent(Self.flow, event: "answer", fields: [
             "terminal": address, "bytes": "\(replies.count)", "as": answersAutomatically ? "automatic" : "data",
@@ -555,6 +704,8 @@ actor HerdrCorePane: HerdrRendererHost {
         let rows: UInt16
         let history: Int
         let display: HerdrCoreDisplay
+        /// Back after a dropped line, in core's words: sets the size only once active again. Left out when false.
+        let resumed: Bool?
     }
 }
 

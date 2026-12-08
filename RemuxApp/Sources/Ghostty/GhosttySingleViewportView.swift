@@ -1291,8 +1291,11 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     ) -> Bool {
         _ = gestureRecognizer
         guard let touchedView = touch.view else { return true }
+        // A tap on "Load Earlier Output" is the button's alone: as a tap on the terminal it would give core the
+        // phone's grid.
         return !touchedView.isDescendant(of: startSelectionHandle)
             && !touchedView.isDescendant(of: endSelectionHandle)
+            && !containersBySurfaceID.values.contains { $0.ownsEarlierOutputControl(touchedView) }
     }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {

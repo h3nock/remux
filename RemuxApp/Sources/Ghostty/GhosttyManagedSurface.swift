@@ -121,6 +121,23 @@ final class GhosttyManagedSurface {
     var onScrollToLiveRows: ((_ animated: Bool) -> Void)?
     var onLocalSelectionGeometryChange: (() -> Void)?
     var onRendererRecoveryChange: (() -> Void)?
+    /// Set by the scroll container showing the surface, to say where its screen is (`screenPlace`).
+    var onScreenPlace: (() -> GhosttyPaneScreenPlace?)?
+    /// Set by the surface's owner, to hear when a person's scroll of it comes to rest.
+    var onScrollRest: (() -> Void)?
+
+    /// The control at the top of the terminal's history that loads older output, set by the surface's owner; nil
+    /// where it offers none, as tmux and Herdr TUI panes, whose servers scroll their history.
+    var earlierOutput: GhosttyEarlierOutput? {
+        didSet {
+            guard earlierOutput != oldValue else { return }
+            onEarlierOutputChange?()
+        }
+    }
+    /// Set by the surface's owner: a person asked for older output.
+    var onLoadEarlierOutput: (() -> Void)?
+    /// Set by the scroll container showing the surface, which draws `earlierOutput`.
+    var onEarlierOutputChange: (() -> Void)?
 
     init(
         id: UUID,
@@ -208,10 +225,27 @@ final class GhosttyManagedSurface {
         onStopScrolling?()
     }
 
+    /// Where the screen showing the surface is in its history; nil while no scroll container shows it.
+    var screenPlace: GhosttyPaneScreenPlace? {
+        onScreenPlace?()
+    }
+
+    /// Said by the scroll container showing the surface: a person's scroll of it came to rest.
+    func scrollCameToRest() {
+        onScrollRest?()
+    }
+
+    /// A person tapped the control at the top of the history.
+    func loadEarlierOutput() {
+        onLoadEarlierOutput?()
+    }
+
     func prepareForPermanentRemoval() {
         onScrollStateChange = nil
         onStopScrolling = nil
         onScrollToLiveRows = nil
+        onScreenPlace = nil
+        onEarlierOutputChange = nil
         setFocused(false)
         setVisible(false)
         view.isHidden = true

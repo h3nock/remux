@@ -473,6 +473,20 @@ final class TerminalPaneRenderer {
         managedSurface?.refreshInteractionState()
     }
 
+    /// The rows of the terminal's viewport, as `GhosttyKitControlSurface.readViewportRows` reads them.
+    func viewportRows() -> [String]? {
+        guard lifecycle == .active else { return nil }
+        return renderer?.control.readViewportRows()
+    }
+
+    /// The rows of the terminal's viewport scrolled to `row`, read before the renderer's first frame, while where it
+    /// is scrolled shows nowhere yet; nil after it, and while the program is inside a synchronized update.
+    func viewportRows(at row: UInt64) -> [String]? {
+        guard lifecycle == .active, !hasPublishedFrame, let renderer else { return nil }
+        guard renderer.control.scrollToPosition(row: row, cellOffset: 0).offset == row else { return nil }
+        return renderer.control.readViewportRows()
+    }
+
     @discardableResult
     func updateDisplay(metrics: GhosttySurfaceDisplayMetrics) -> Bool {
         let resized = metrics != canonicalViewportMetrics
