@@ -759,8 +759,10 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         strip.view.isHidden = !shown
         let inset = shown ? earlierOutputStripHeight : 0
         if scrollView.contentInset.top != inset {
-            // A strip wholly in view at rest stays so as its height changes with the text size: the rows move instead.
-            let staysInView = scrollView.contentInset.top > 0 && inset > 0 && !isActiveViewportScrollInteraction
+            // A strip wholly in view at rest stays so as its height changes with the text size, and one whose room comes
+            // back at rest at the oldest row, as a full-screen program gives the screen back there, shows again: the
+            // rows move instead.
+            let staysInView = inset > 0 && !isActiveViewportScrollInteraction
                 && scrollView.contentOffset.y <= 0.5 - scrollView.contentInset.top
             scrollView.contentInset.top = inset
             if staysInView {

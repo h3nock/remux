@@ -959,6 +959,44 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(managed.earlierOutput, .failed)
     }
 
+    /// A program that takes the screen takes the strip's room, and gives it back as it ends: a reader it left at the
+    /// oldest row sees the strip again, its circle in view as before the program; one at the live rows stays there.
+    func testTheStripShowsAgainAtTheOldestRowAsAProgramGivesBackTheScreen() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
+        let refresh = try await hostViewport(harness)
+        let managed = try XCTUnwrap(shown.managedSurface)
+        try await Self.waitUntil("No load was offered") { managed.earlierOutput == .offered }
+        let (container, scrollView) = try Self.scroll(of: managed)
+        func program(_ code: String, _ route: GhosttySurfaceScrollRoute) async throws {
+            await harness.transport.serve(CoreTest.frame(4, code))
+            try await Self.waitUntil("the program didn't change the scroll's route") { managed.scrollRoute == route }
+            refresh()
+            container.layoutIfNeeded()
+        }
+        let live = scrollView.contentOffset.y
+        XCTAssertGreaterThan(live, 0)
+        try await program("\u{1b}[?1049h", .altScreenCursor)
+        try await program("\u{1b}[?1049l", .viewport)
+        XCTAssertEqual(scrollView.contentOffset.y, live, accuracy: 0.5, "the rows left the live rows")
+
+        container.scrollViewWillBeginDragging(scrollView)
+        scrollView.contentOffset.y = -scrollView.contentInset.top
+        container.scrollViewDidEndDragging(scrollView, willDecelerate: false)
+        XCTAssertEqual(managed.earlierOutput, .loading)
+        let load = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        let refusal = #"{"code":-32000,"data":{"hint":"try again","kind":"unavailable"},"message":"t1 is busy"}"#
+        await harness.transport.serve(CoreTest.frame(0, #"{"error":\#(refusal),"id":\#(load.id),"jsonrpc":"2.0"}"#))
+        try await Self.waitUntil("the refused load didn't fail") { managed.earlierOutput == .failed }
+        let strip = scrollView.contentInset.top
+        XCTAssertGreaterThan(strip, 0)
+        try await program("\u{1b}[?1049h", .altScreenCursor)
+        XCTAssertEqual(scrollView.contentInset.top, 0, "the program's screen kept the strip's room")
+        try await program("\u{1b}[?1049l", .viewport)
+        XCTAssertEqual(scrollView.contentInset.top, strip)
+        XCTAssertEqual(scrollView.contentOffset.y, -strip, accuracy: 0.5, "the strip came back out of view")
+    }
+
     /// The terminal's accessibility action loads earlier output, as a person asks for it, while the history offers a
     /// load and none is on its way.
     func testTheTerminalsAccessibilityActionLoadsEarlierOutput() async throws {
