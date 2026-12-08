@@ -270,7 +270,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
             }
             surface.onEarlierOutputChange = { [weak self, weak surface] in
                 guard let self, self.surface === surface else { return }
-                self.synchronizeEarlierOutput()
+                self.synchronizeEarlierOutput(animated: true)
             }
             synchronizeEarlierOutput()
             needsLayout = true
@@ -688,15 +688,26 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     // MARK: - Earlier output
 
     /// Shows the strip above the oldest row while the surface's history offers older output and scrolls on the phone,
-    /// and takes it away otherwise, the top inset with it.
-    private func synchronizeEarlierOutput() {
+    /// and takes it away otherwise, the top inset with it. Taken away from the surface on screen while it shows, as
+    /// when core held nothing older, it fades as the rows slide up into its place, rather than jump there.
+    private func synchronizeEarlierOutput(animated: Bool = false) {
         guard let surface, let state = surface.earlierOutput else {
             guard let strip = earlierOutputStrip else { return }
-            strip.view.removeFromSuperview()
             earlierOutputStrip = nil
             earlierOutputStripHeight = 0
-            scrollView.contentInset.top = 0
-            synchronizeFromSurface()
+            let collapse = {
+                strip.view.alpha = 0
+                self.scrollView.contentInset.top = 0
+                self.synchronizeFromSurface()
+            }
+            guard animated, scrollView.contentOffset.y < 0, !isActiveViewportScrollInteraction else {
+                strip.view.removeFromSuperview()
+                collapse()
+                return
+            }
+            UIView.animate(withDuration: 0.3, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState], animations: collapse) { _ in
+                strip.view.removeFromSuperview()
+            }
             return
         }
         let view = GhosttyEarlierOutputStrip(state: state) { [weak surface] in surface?.loadEarlierOutput() }

@@ -13,8 +13,9 @@ enum HerdrCoreEarlierOutput {
     static let steps = [5_000, 10_000]
 
     /// How long a load waits for core's whole picture once core answered. A picture core can't queue never comes
-    /// (`HerdrCorePane`), and output that never stops keeps a stream from going quiet, so the wait ends here.
-    static let pictureLimit = Duration.seconds(12)
+    /// (`HerdrCorePane`), and output that never stops keeps a stream from going quiet, so the wait ends here: past the
+    /// largest picture core sends (`wire.rs` `MAX_PENDING`, 4 MiB), which takes 11 s at 3 Mbit/s.
+    static let pictureLimit = Duration.seconds(20)
 
     /// The rows a load asks for, for a terminal holding `history` rows of history above `screenRows`: the first step
     /// more than a screen past what it holds, so a load always brings more than one screen; nil when no step is.

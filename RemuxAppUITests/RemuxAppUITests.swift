@@ -3100,6 +3100,36 @@ final class RemuxAppUITests: XCTestCase {
                     )
                     if let gap = step.seconds { RunLoop.current.run(until: Date().addingTimeInterval(gap)) }
                 }
+            case "to-oldest":
+                // Flings into the terminal's history until the control above its oldest row (`text`, "Load Earlier
+                // Output" by default) is on screen, up to `index` flings, then waits `seconds` for the scroll to rest.
+                // On screen, not hittable: the terminal's accessibility marker covers the terminal.
+                let screen = app.otherElements["terminal.screen"].firstMatch
+                XCTAssertTrue(screen.waitForExistence(timeout: 5))
+                let control = app.buttons[step.text ?? "Load Earlier Output"].firstMatch
+                func onScreen() -> Bool { control.exists && screen.frame.contains(control.frame) }
+                // Looked for after every fifth fling: a look at the screen's elements takes longer than a fling.
+                var flings = 0
+                while !onScreen(), flings < (step.index ?? 80) {
+                    for _ in 0..<5 {
+                        screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).press(
+                            forDuration: 0.01,
+                            thenDragTo: screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)),
+                            withVelocity: .fast,
+                            thenHoldForDuration: 0
+                        )
+                    }
+                    flings += 5
+                }
+                mark("flings=\(flings)")
+                RunLoop.current.run(until: Date().addingTimeInterval(step.seconds ?? 2))
+                XCTAssertTrue(onScreen(), "Never reached \(step.text ?? "Load Earlier Output")")
+            case "tap-control":
+                // A person's tap on the button `text` where it shows, whatever covers it for accessibility.
+                let control = app.buttons[step.text ?? ""].firstMatch
+                XCTAssertTrue(control.waitForExistence(timeout: step.seconds ?? 10), "No button \(step.text ?? "")")
+                mark("tap")
+                control.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             case "tap-screen":
                 // A tap on the terminal, a third of the way down its middle.
                 let screen = app.otherElements["terminal.screen"].firstMatch
