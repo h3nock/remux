@@ -1476,6 +1476,17 @@ final class RemuxRootModel: ObservableObject {
     /// otherwise. A link that names no saved server, or more than one, opens nothing, and neither does one
     /// that arrives while a connection is being set up, so it can't throw away what was typed there.
     func open(_ link: RemuxDeepLink) async {
+        GhosttyRuntimeTrace.flowEvent(
+            "deepLink",
+            event: "model.deepLink.open",
+            fields: [
+                "host": link.host,
+                "session": link.locator.name,
+                "state": String(describing: state),
+                "setup": String(connectionSetup != nil),
+                "server": link.server(in: library.servers)?.displayName ?? "none",
+            ]
+        )
         if state == .loading {
             pendingDeepLink = link
             return

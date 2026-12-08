@@ -66,6 +66,7 @@ private struct RemuxRootContentView: View {
             }
         }
         .onOpenURL { url in
+            GhosttyRuntimeTrace.flowEvent("deepLink", event: "view.openURL", fields: ["url": url.absoluteString])
             guard let link = RemuxDeepLink(url: url) else { return }
             Task { await model.open(link) }
         }

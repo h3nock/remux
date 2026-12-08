@@ -4,9 +4,9 @@ import Foundation
 ///
 ///     remux://open?host=build.example.test&user=builder&session=ops
 ///
-/// `host` and `session` are required; `user`, `port` and `backend` (`tmux`, the default, or `herdr`) narrow
-/// the match. A link names a server only by its address and carries no credentials, so it reaches only a
-/// server this phone already saved: it never adds one or connects anywhere new.
+/// `host` (the server's address, or the name it was saved under) and `session` are required; `user`, `port`
+/// and `backend` (`tmux`, the default, or `herdr`) narrow the match. A link names a server and carries no
+/// credentials, so it reaches only a server this phone already saved: it never adds one or connects anywhere new.
 struct RemuxDeepLink: Equatable, Sendable {
     static let scheme = "remux"
 
@@ -59,13 +59,19 @@ struct RemuxDeepLink: Equatable, Sendable {
     }
 
     /// The one saved server the link names, or nil when none or several match: an ambiguous link opens
-    /// nothing rather than guess.
+    /// nothing rather than guess. `host` is matched against each server's address, then, when no address
+    /// matches, against the name it was saved under, as the server list shows it.
     func server(in servers: [SavedServer]) -> SavedServer? {
-        let matches = servers.filter { server in
-            server.host.caseInsensitiveCompare(host) == .orderedSame
-                && (port.map { $0 == server.port } ?? true)
+        let narrowed = servers.filter { server in
+            (port.map { $0 == server.port } ?? true)
                 && (username.map { $0 == server.username } ?? true)
         }
-        return matches.count == 1 ? matches[0] : nil
+        for key in [\SavedServer.host, \SavedServer.displayName] {
+            let matches = narrowed.filter { $0[keyPath: key].caseInsensitiveCompare(host) == .orderedSame }
+            if !matches.isEmpty {
+                return matches.count == 1 ? matches[0] : nil
+            }
+        }
+        return nil
     }
 }

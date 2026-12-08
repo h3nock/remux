@@ -49,6 +49,21 @@ final class RemuxDeepLinkTests: XCTestCase {
         XCTAssertNil(link(host: "unknown.tail.test").server(in: servers), "a link never reaches an unsaved server")
     }
 
+    func testMatchesTheSavedNameWhenNoAddressDoes() {
+        let mac = SavedServer(displayName: "carbon", host: "carbon.tail.test", username: "me", identityID: UUID())
+        let named = SavedServer(displayName: "box.tail.test", host: "10.0.0.2", username: "me", identityID: UUID())
+        let box = SavedServer(displayName: "Box", host: "box.tail.test", username: "me", identityID: UUID())
+        let twins = [
+            SavedServer(displayName: "twin", host: "a.tail.test", username: "me", identityID: UUID()),
+            SavedServer(displayName: "Twin", host: "b.tail.test", username: "me", identityID: UUID()),
+        ]
+
+        XCTAssertEqual(link(host: "Carbon").server(in: [mac, box]), mac)
+        XCTAssertEqual(link(host: "box.tail.test").server(in: [named, box]), box, "an address wins over a name")
+        XCTAssertNil(link(host: "twin").server(in: twins), "two servers saved under one name is ambiguous")
+        XCTAssertNil(link(host: "carbon", user: "root").server(in: [mac]))
+    }
+
     private func link(host: String, user: String? = nil, port: Int? = nil) -> RemuxDeepLink {
         RemuxDeepLink(host: host, port: port, username: user, locator: SessionLocator(backend: .tmux, name: "ops"))
     }
