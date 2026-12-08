@@ -462,6 +462,36 @@ final class HerdrCorePaneTests: XCTestCase {
         ])
     }
 
+    /// The terminal clusters graphemes (mode 2027) from the start, as Herdr's desktop's does and core's from 0.1.17
+    /// (app `vt.rs`, core `ghostty-vt`: `OPT_MODE_DEFAULT`): each of these takes two cells there, so the cursor after
+    /// it is where core has it, through the paint's soft reset and in live output alike.
+    func testGraphemesTakeTheCellsTheyTakeInCore() async throws {
+        let (transport, connection) = try await opened()
+        let pane = HerdrCorePane(
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display, copies: true
+        )
+        let running = Task { await pane.run() }
+        defer { running.cancel() }
+        let attach = try await Self.waitForTheAttach(transport)
+        // Core's paint begins with a soft reset (ghostty-vt `paint`).
+        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 4, columns: 50, rows: 41))
+            + CoreTest.frame(4, "\u{1b}[!ppaint"))
+        _ = await Self.next(pane.updates)
+        // VS16, a ZWJ family, a flag, a skin tone.
+        let sequences = ["\u{270d}\u{fe0f}", "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}", "\u{1f1fa}\u{1f1f8}", "\u{1f44d}\u{1f3fd}"]
+        for sequence in sequences {
+            await transport.serve(CoreTest.frame(4, "\r\nx\(sequence)\u{1b}[6n"))
+        }
+
+        let written = try await CoreTest.waitForWritten(transport) {
+            $0.filter { $0.kind == .automaticInput }.count == sequences.count
+        }
+        XCTAssertEqual(
+            written.filter { $0.kind == .automaticInput },
+            (2...5).map { .automaticInput(4, Array("\u{1b}[\($0);4R".utf8)) }
+        )
+    }
+
     /// Answers go as DATA where the hello or the attach doesn't offer AUTOMATIC_INPUT, as core 0.1.11's don't: core
     /// ignores a kind it doesn't know (`schema/README.md`), and DATA is what it takes.
     func testAnswersGoAsDataWhereTheHelloOrTheAttachDoesNotOfferAutomaticInput() async throws {

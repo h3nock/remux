@@ -115,6 +115,21 @@ actor HerdrCorePane: HerdrRendererHost {
 
     typealias ProducerFactory = @Sendable (_ columns: UInt16, _ rows: UInt16) throws -> any HerdrPaneProducing
 
+    /// A pane's terminal clusters graphemes (mode 2027) from the start, as Herdr's desktop's does with any core and
+    /// core's does from 0.1.17 (app `vt.rs`, core `ghostty-vt`: `OPT_MODE_DEFAULT`), so an emoji sequence takes the
+    /// cells it takes in core. GhosttyKit's producer has no option for a mode's default, so the mode is set before
+    /// anything is fed: core's paint begins with a soft reset, which keeps it; a program's full reset (RIS) turns it off
+    /// until the next attach.
+    static let defaultProducer: ProducerFactory = { columns, rows in
+        let producer = try HerdrPaneProducer(
+            columns: columns, rows: rows, scrollbackBytes: HerdrCorePane.scrollbackBytes, images: false, answers: true,
+            copies: true
+        )
+        let result = producer.feed(Array("\u{1b}[?2027h".utf8))
+        guard result == GHOSTTY_TERMINAL_PRODUCER_RESULT_OK else { throw HerdrPaneProducer.Failure.create(result) }
+        return producer
+    }
+
     /// A grid and the cell, in pixels, its terminal has.
     struct Geometry: Equatable, Sendable {
         let columns: UInt16
@@ -206,12 +221,7 @@ actor HerdrCorePane: HerdrRendererHost {
         display: HerdrCoreDisplay,
         copies: Bool,
         pictureLimit: Duration = HerdrCorePane.pictureLimit,
-        makeProducer: @escaping ProducerFactory = {
-            try HerdrPaneProducer(
-                columns: $0, rows: $1, scrollbackBytes: HerdrCorePane.scrollbackBytes, images: false, answers: true,
-                copies: true
-            )
-        }
+        makeProducer: @escaping ProducerFactory = HerdrCorePane.defaultProducer
     ) {
         self.connection = connection
         self.offersAutomaticInput = offersAutomaticInput
