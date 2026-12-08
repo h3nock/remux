@@ -3146,6 +3146,23 @@ final class RemuxAppUITests: XCTestCase {
                 XCTAssertTrue(screen.waitForExistence(timeout: 5))
                 mark("tap")
                 screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+            case "nudge":
+                // A short drag toward the live rows, held at its end: "Latest Output" is offered while what was at the
+                // screen's top stays nearly where it was.
+                let screen = app.otherElements["terminal.screen"].firstMatch
+                XCTAssertTrue(screen.waitForExistence(timeout: 5))
+                screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)).press(
+                    forDuration: 0.05,
+                    thenDragTo: screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)),
+                    withVelocity: .slow,
+                    thenHoldForDuration: 0.3
+                )
+            case "hittable":
+                // Whether the accessibility hit test at the middle of the button `text` (an identifier or a label) finds
+                // it, as explore by touch would: marked, not asserted. The simulator has no VoiceOver.
+                let control = app.buttons[step.text ?? ""].firstMatch
+                let exists = control.waitForExistence(timeout: step.seconds ?? 5)
+                mark("hittable button=\(step.text ?? "") exists=\(exists) hittable=\(exists && control.isHittable) frame=\(exists ? "\(control.frame)" : "-")")
             case "drag-hold":
                 // A slow swipe toward `text` that holds still with the finger down for `seconds`, for a frame mid-way.
                 let screen = app.otherElements["terminal.screen"].firstMatch
