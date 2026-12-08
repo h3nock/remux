@@ -94,7 +94,7 @@ final class HerdrCoreEarlierOutputTests: XCTestCase {
             return top
         }, read: {
             Array(terminal[Int(top)..<Int(top) + 41].prefix { $0 != "row 99" })
-        })
+        }, isAlternate: { false })
         XCTAssertEqual(scrolls, [5, 46, 87])
         XCTAssertEqual(rows, Array(terminal[5..<99]) + [""])
     }
@@ -113,9 +113,27 @@ final class HerdrCoreEarlierOutputTests: XCTestCase {
         }, read: {
             defer { total = 41 }
             return Array(repeating: "text", count: 41)
-        })
+        }, isAlternate: { false })
         XCTAssertNil(rows)
         XCTAssertEqual(scrolls, 2)
+    }
+
+    /// A program that shows its alternate screen as a read begins, or by the time it ends, leaves rows that say nothing
+    /// of what the terminal holds, which has no history there: the read gives nothing, so a load waits for the screen
+    /// under it rather than take that screen's rows for all the terminal holds.
+    func testAReadThatBeginsOrEndsOnTheAlternateScreenGivesNothing() {
+        let screen = (0..<41).map { "row \($0)" }
+        for (atStart, atEnd) in [(true, true), (true, false), (false, true), (false, false)] {
+            var checks = 0
+            let rows = TerminalPaneRenderer.rows(
+                from: 0, total: 41, screenRows: 41, scroll: { _ in 0 }, read: { screen },
+                isAlternate: {
+                    checks += 1
+                    return checks == 1 ? atStart : atEnd
+                }
+            )
+            XCTAssertEqual(rows, atStart || atEnd ? nil : screen, "alternate as it begins: \(atStart), as it ends: \(atEnd)")
+        }
     }
 
     // MARK: - Support

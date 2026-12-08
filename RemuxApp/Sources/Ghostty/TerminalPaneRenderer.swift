@@ -480,14 +480,19 @@ final class TerminalPaneRenderer {
     }
 
     /// The terminal's rows from `row` to its last, read a screen at a time with the terminal scrolled to each, then put
-    /// back where it was; nil while the program is inside a synchronized update. A renderer drawing on screen is told
-    /// it isn't visible meanwhile, so the screen keeps its frame and shows none of it: the renderer takes that before
-    /// any wake from the scrolls (`renderer/Thread.zig` `wakeupCallback` drains its mailbox first, and a hidden surface
-    /// updates no frame). The native surface is told directly, as the read changes nothing of the pane's presentation.
+    /// back where it was; nil while the program is inside a synchronized update, or on its alternate screen as the read
+    /// begins or ends: that screen has no history, so its rows say nothing of what the terminal holds. A renderer
+    /// drawing on screen is told it isn't visible meanwhile, so the screen keeps its frame and shows none of it: the
+    /// renderer takes that before any wake from the scrolls (`renderer/Thread.zig` `wakeupCallback` drains its mailbox
+    /// first, and a hidden surface updates no frame). The native surface is told directly, as the read changes nothing
+    /// of the pane's presentation.
     func rows(from row: UInt64) -> [String]? {
         guard lifecycle == .active, let renderer else { return nil }
         let control = renderer.control
-        let shown = control.interactionState().scrollState
+        let state = control.interactionState()
+        // On the alternate screen the terminal isn't touched: nothing there is read.
+        guard !state.alternateScreen else { return nil }
+        let shown = state.scrollState
         // At its last row it goes back to following its output, which may have grown meanwhile: a row past the last is
         // the last as the terminal's scroll finds it.
         let back = shown.isScrolledBack ? shown.offset : .max
@@ -502,21 +507,25 @@ final class TerminalPaneRenderer {
             total: shown.total,
             screenRows: shown.len,
             scroll: { control.scrollToPosition(row: $0, cellOffset: 0).offset },
-            read: { control.readViewportRows() }
+            read: { control.readViewportRows() },
+            isAlternate: { control.interactionState().alternateScreen }
         )
     }
 
-    /// `rows(from:)`'s read of a terminal of `total` rows, `screenRows` at a time: `scroll` takes the screen to a row and
-    /// says the row its top reached, `read` gives the screen's rows. The terminal's output, fed off the main thread, can
-    /// shrink its rows meanwhile, as its program shows its alternate screen: a scroll that no longer reaches past the
-    /// rows read ends the read with nil, as a read that gives nothing does.
+    /// `rows(from:)`'s read of a terminal of `total` rows, `screenRows` at a time: `scroll` takes the screen to a row
+    /// and says the row its top reached, `read` gives the screen's rows, `isAlternate` whether the program shows its
+    /// alternate screen. The terminal's output, fed off the main thread, can change it meanwhile. A read that begins or
+    /// ends on the alternate screen gives nil, as one that reads nothing does; so does one whose rows shrink under it,
+    /// as they do when the program shows that screen, once a scroll no longer reaches past the rows read.
     nonisolated static func rows(
         from row: UInt64,
         total: UInt64,
         screenRows: UInt64,
         scroll: (UInt64) -> UInt64,
-        read: () -> [String]?
+        read: () -> [String]?,
+        isAlternate: () -> Bool
     ) -> [String]? {
+        guard !isAlternate() else { return nil }
         var rows: [String] = []
         var next = row
         while next < total {
@@ -528,7 +537,7 @@ final class TerminalPaneRenderer {
             rows += screen.dropFirst(Int(next - top))
             next = top + screenRows
         }
-        return rows
+        return isAlternate() ? nil : rows
     }
 
     @discardableResult

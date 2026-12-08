@@ -1710,14 +1710,11 @@ final class HerdrCoreScreenModel {
         from shown: HerdrCorePaneSurface,
         at place: GhosttyPaneScreenPlace
     ) {
-        guard let loadedScreen = made.renderer.interactionState, let readingScreen = shown.renderer.interactionState,
-              let reading = shown.renderer.managedSurface?.scrollState
-        else { return }
-        // A program on its alternate screen shows no history, so neither terminal's text says what it holds: the load
-        // waits for the screen under it, as long as `advanceLoad` waits.
-        guard !loadedScreen.alternateScreen, !readingScreen.alternateScreen else { return }
+        guard let reading = shown.renderer.managedSurface?.scrollState else { return }
         let began = GhosttyRuntimeTrace.nowNanos()
-        // Rows the program is drawing are read again after its next output.
+        // Neither terminal is read while its program draws, or shows its alternate screen, which has no history, so
+        // its text says nothing of what the terminal holds: the load waits for the screen under it, as long as
+        // `advanceLoad` waits, and the rows are read again after the program's next output.
         guard let heldRows = shown.renderer.rows(from: 0), let loadedRows = made.renderer.rows(from: 0) else { return }
         let held = HerdrCoreEarlierOutput.Text(heldRows), loaded = HerdrCoreEarlierOutput.Text(loadedRows)
         var fields = [
