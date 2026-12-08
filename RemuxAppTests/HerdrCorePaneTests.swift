@@ -782,6 +782,31 @@ final class HerdrCorePaneTests: XCTestCase {
         XCTAssertEqual(written.filter { $0.channel == 6 && $0.kind != .credit }, [.resize(6, columns: 50, rows: 41)])
     }
 
+    /// A load holds the pane it loads for only until it has what that pane told core: the pane, and its terminal, go
+    /// once nothing else holds them.
+    func testALoadLetsThePaneItLoadsForGoOnceItHasWhatThatPaneToldCore() async throws {
+        let (transport, connection) = try await opened()
+        weak var released: HerdrCorePane?
+        var load: HerdrCorePane?
+        var loading: Task<Void, Never>?
+        defer { loading?.cancel() }
+        do {
+            let shown = try await Self.shownPane(transport, connection)
+            released = shown
+            let made = HerdrCorePane(
+                connection: connection, offersAutomaticInput: true, address: "t1", loadingFrom: shown, history: 5_000,
+                copies: true
+            )
+            load = made
+            loading = Task { await made.run() }
+            try await Self.waitForTheAttach(transport, count: 2)
+            // As the screen leaves the pane on screen once the load took over.
+            await shown.detach()
+        }
+        try await Self.waitUntil { released == nil }
+        withExtendedLifetime(load) {}
+    }
+
     /// Where core's size is another viewer's, a load attaches `resumed`, so core takes no size from it, and its picture,
     /// drawn at core's grid, goes into a terminal at that grid; taking over, it says no size either.
     func testALoadOfATerminalAnotherViewerSizedAttachesResumedAtCoresGrid() async throws {

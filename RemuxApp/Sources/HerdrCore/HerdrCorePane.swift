@@ -239,8 +239,11 @@ actor HerdrCorePane: HerdrRendererHost {
     private let pictureLimit: Duration
     /// The rows of history the attach asks for.
     private let history: Int
-    /// For a load, the pane on screen it loads for (`init(loadingFrom:)`); nil for an ordinary attach.
-    private let source: HerdrCorePane?
+    /// A load (`init(loadingFrom:)`), not an ordinary attach.
+    private let isLoad: Bool
+    /// For a load, the pane on screen it loads for, until it has what that pane had told core (`run`): held no longer,
+    /// so that pane and its terminal go once the screen leaves them.
+    private var source: HerdrCorePane?
     /// For a load, what the pane on screen had told core as the load began.
     private var loading: Heard?
     /// A load that hasn't taken over: it says nothing on its stream.
@@ -308,6 +311,7 @@ actor HerdrCorePane: HerdrRendererHost {
         display = wanted.display
         self.history = history
         self.source = source
+        isLoad = source != nil
         isQuiet = source != nil
         self.pictureLimit = pictureLimit
         self.makeProducer = makeProducer
@@ -317,6 +321,7 @@ actor HerdrCorePane: HerdrRendererHost {
     /// Attaches and feeds the stream until it ends; `updates` tells the rest.
     func run() async {
         if let source {
+            self.source = nil
             // The pane on screen left meanwhile: there is nothing to load for.
             guard let heard = await source.heard() else { return end(.detached) }
             loading = heard
@@ -353,7 +358,7 @@ actor HerdrCorePane: HerdrRendererHost {
         apply()
         continuation.yield(.opened)
         // A load is handed over with its whole picture or not at all.
-        let limit = source != nil ? nil : Task {
+        let limit = isLoad ? nil : Task {
             do { try await Task.sleep(for: self.pictureLimit) } catch { return }
             self.announce(by: "limit")
         }
@@ -562,7 +567,7 @@ actor HerdrCorePane: HerdrRendererHost {
     /// picture drawn at another grid isn't the terminal on screen's, which took its own at that grid and then the new
     /// grid, so the reader's rows wouldn't be where they are on screen.
     private func follow(columns: UInt16, rows: UInt16) {
-        if source != nil, !pictured {
+        if isLoad, !pictured {
             heldGrid = (columns, rows)
             return
         }
