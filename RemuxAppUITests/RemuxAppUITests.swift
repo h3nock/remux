@@ -3161,7 +3161,9 @@ final class RemuxAppUITests: XCTestCase {
                     let now = try XCTUnwrap(offset(), "No history content on screen")
                     let held = step.text == "held"
                     let travel = held ? now + 250 : max(60, now - 150)
-                    let from: CGFloat = 0.05, to = min(0.95, from + travel / height)
+                    // 50 points or more below the window's top: a drag that starts nearer brings down the system's
+                    // Notification Center, as in landscape, where the terminal reaches the window's top.
+                    let from = max(0.05, (50 - screen.frame.minY) / height), to = min(0.95, from + travel / height)
                     mark("arrive \(step.text ?? "") offset=\(now) travel=\((to - from) * height)")
                     drag(from, to, held ? .slow : .fast, hold: held ? (step.seconds ?? 3) : 0)
                     mark("arrive lifted")
