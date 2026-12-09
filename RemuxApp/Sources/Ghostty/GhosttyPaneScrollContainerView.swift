@@ -801,8 +801,11 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     /// `count` rows were added above the surface's oldest row, whose rows keep their place in it
     /// (`GhosttyManagedSurface.rowsWereAddedAbove`): the content grows by them above, and the screen moves down by them
     /// so it shows the same rows at the same place. A drag or a fling goes on from there, as the plain offset setter
-    /// keeps it; a return to the live rows goes on to where they are now; at rest, the screen keeps the part of the
-    /// strip that showed, now the added rows.
+    /// keeps it, the surface following at the screen's next frame; a return to the live rows goes on to where they are
+    /// now; at rest, the screen keeps the part of the strip that showed, now the added rows. Rows landing as a scroll
+    /// ends, while UIKit still reports its touch, take the scroll's way, and the surface goes there at once: nothing of
+    /// the scroll is left to take it there, and the next step that takes the screen's place from the surface would put
+    /// the old oldest row at the top, the text jumping up by the part of the strip that showed.
     private func rowsWereAddedAbove(_ count: UInt64, belowTop top: UInt64, in surface: GhosttyManagedSurface) {
         let shift = CGFloat(count) * cellHeight(for: surface)
         let offset = scrollView.contentOffset.y
@@ -824,6 +827,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
             scrollView.setContentOffset(CGPoint(x: 0, y: bottom), animated: true)
         } else if isActiveViewportScrollInteraction {
             scrollView.contentOffset.y = offset + shift
+            if userViewportScroll == nil { flushPendingViewportScrollOffset() }
         } else if offset < 0, earlierOutputStrip != nil, let position = GhosttyPaneScrollGeometry.position(
             forContentOffsetY: offset + shift,
             cellHeight: cellHeight(for: surface),

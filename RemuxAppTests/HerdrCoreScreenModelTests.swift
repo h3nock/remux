@@ -2266,6 +2266,44 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         container.scrollViewDidEndDragging(scrollView, willDecelerate: false)
     }
 
+    /// Rows that waited on a pull land as the finger lifts without a fling, in the turn UIKit tells the drag ended,
+    /// still reporting the touch: the screen keeps the part of the strip that showed, now the added rows, and keeps it
+    /// through the first step after that takes the screen's place from the terminal, before the screen's next frame.
+    func testRowsLandingAsAPullEndsWithoutAFlingKeepTheStripsPartOnScreen() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
+        try await hostViewport(harness)
+        let managed = try XCTUnwrap(shown.managedSurface)
+        try await Self.waitUntil("no load was offered") { managed.earlierOutput == .offered }
+        let (container, scrollView) = try Self.scroll(of: managed)
+        let total = managed.scrollState.total
+        managed.loadEarlierOutput()
+        container.layoutIfNeeded()
+        container.scrollViewWillBeginDragging(scrollView)
+        let edge = -scrollView.contentInset.top
+        XCTAssertLessThan(edge, 0, "no room for the strip")
+        scrollView.contentOffset.y = edge
+        let load = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        await Self.answer(load, on: harness.transport, channel: 9, Self.rows(1_001...6_000))
+        _ = try await CoreTest.waitForWritten(harness.transport) { $0.contains(.close(9)) }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(managed.earlierOutput, .loading, "rows landed under the finger")
+        let height = scrollView.contentSize.height
+
+        let plain: AnyClass = try XCTUnwrap(object_getClass(scrollView))
+        XCTAssertTrue(plain == UIScrollView.self, "the scroll view isn't a plain one to stand in for")
+        object_setClass(scrollView, TouchReportingScrollView.self)
+        container.scrollViewDidEndDragging(scrollView, willDecelerate: false)
+        object_setClass(scrollView, plain)
+        XCTAssertEqual(managed.scrollState.total, total + 2_000, "the rows didn't land as the finger lifted")
+        let grown = scrollView.contentSize.height - height
+        XCTAssertGreaterThan(grown, 0)
+
+        container.setNeedsLayout()
+        container.layoutIfNeeded()
+        XCTAssertEqual(scrollView.contentOffset.y, edge + grown, accuracy: 1, "the text jumped by the strip's part")
+    }
+
     /// On a core whose pictures begin with CAN, a fetch whose stream doesn't, or whose picture core cut short, ends at
     /// the circle at once; a grid core gives the terminal during a load drops it without one.
     func testAFetchWithoutItsPictureFailsAtOnceAndANewGridDropsALoadQuietly() async throws {
@@ -2653,4 +2691,10 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTFail(what)
         throw Late()
     }
+}
+
+/// A scroll view reporting a touch, as UIKit's does while it tells its delegate a drag ended; a test has no touch. It
+/// stands in for a plain one for a moment (`object_setClass`), so it adds no stored properties.
+private final class TouchReportingScrollView: UIScrollView {
+    override var isTracking: Bool { true }
 }
