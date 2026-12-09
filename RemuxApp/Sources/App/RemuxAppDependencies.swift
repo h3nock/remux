@@ -157,14 +157,9 @@ struct RemuxAppDependencies: Sendable {
             _ target: SessionTarget,
             _ trustedHostStore: TrustedHostStore,
             _ sshRootService: RemuxSSHRootService
-        ) async throws -> any HerdrBridgeTransport = { target, trustedHostStore, sshRootService in
-            try await RemuxAppDependencies.liveHerdrCoreBridgeOpener(
-                target: target,
-                program: HerdrCoreLink.defaultProgram,
-                trustedHostStore: trustedHostStore,
-                sshRootService: sshRootService
-            )
-        },
+        ) async throws -> any HerdrBridgeTransport = RemuxAppDependencies.liveHerdrCoreBridgeOpener(
+            program: HerdrCoreLink.defaultProgram
+        ),
         debugConnectionSeeder: @escaping @Sendable (
             _ profileRepository: any ConnectionProfileRepository,
             _ credentialStore: any SSHCredentialStore
@@ -261,14 +256,7 @@ struct RemuxAppDependencies: Sendable {
                 trustedHostStore: trustedHostStore
             ),
             herdrOwnedZoomStore: FileBackedHerdrOwnedZoomStore(rootURL: root),
-            herdrCoreBridgeOpener: { target, trustedHostStore, sshRootService in
-                try await liveHerdrCoreBridgeOpener(
-                    target: target,
-                    program: herdrCoreProgram,
-                    trustedHostStore: trustedHostStore,
-                    sshRootService: sshRootService
-                )
-            }
+            herdrCoreBridgeOpener: liveHerdrCoreBridgeOpener(program: herdrCoreProgram)
         )
     }
 
@@ -565,18 +553,17 @@ struct RemuxAppDependencies: Sendable {
     /// `herdr-core connect` for the server's default core, on the pooled SSH connection as a Herdr session's
     /// bridge. `program` is where herdr-core is, or its name to look for.
     static func liveHerdrCoreBridgeOpener(
-        target: SessionTarget,
-        program: String,
-        trustedHostStore: TrustedHostStore,
-        sshRootService: RemuxSSHRootService
-    ) async throws -> any HerdrBridgeTransport {
-        try await openPooledBridge(
-            for: target,
-            command: HerdrCoreLink.command(program: program),
-            trace: RemuxTransportStartupTrace(flowID: "herdrCore.open.\(target.server.id.uuidString)"),
-            trustedHostStore: trustedHostStore,
-            sshRootService: sshRootService
-        )
+        program: String
+    ) -> @Sendable (SessionTarget, TrustedHostStore, RemuxSSHRootService) async throws -> any HerdrBridgeTransport {
+        { target, trustedHostStore, sshRootService in
+            try await openPooledBridge(
+                for: target,
+                command: HerdrCoreLink.command(program: program),
+                trace: RemuxTransportStartupTrace(flowID: "herdrCore.open.\(target.server.id.uuidString)"),
+                trustedHostStore: trustedHostStore,
+                sshRootService: sshRootService
+            )
+        }
     }
 
     /// Claims the server's pooled SSH connection, as a tmux session does, and runs `command` on it as a

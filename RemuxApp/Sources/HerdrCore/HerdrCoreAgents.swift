@@ -172,17 +172,14 @@ enum HerdrCoreLabel {
     /// Sets `labels` on `terminal`, behind everything queued before it; an empty value removes one. Throws core's
     /// refusal, `HerdrCoreNoReply`, or what ended the connection.
     static func write(_ labels: [String: String], on terminal: String, over connection: HerdrCoreConnection) async throws {
-        _ = try await connection.call("terminal.label", Params(terminal: terminal, labels: labels), returning: Answer.self).value
+        // The terminal's record, which nothing reads: the labels come back as an event.
+        _ = try await connection.call("terminal.label", Params(terminal: terminal, labels: labels), returning: HerdrCoreUnreadResult.self)
+            .value
     }
 
     private struct Params: Encodable, Sendable {
         let terminal: String
         let labels: [String: String]
-    }
-
-    /// The terminal's record, which nothing reads: the labels come back as an event.
-    private struct Answer: Decodable, Sendable {
-        init(from decoder: Decoder) {}
     }
 }
 

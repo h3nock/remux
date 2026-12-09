@@ -327,12 +327,7 @@ final class HerdrCoreAgentsLiveTests: XCTestCase {
         let trustedHostStore = TrustedHostStore(rootURL: trustedHostRoot)
         let roots = roots!
         let link = HerdrCoreLink {
-            try await RemuxAppDependencies.liveHerdrCoreBridgeOpener(
-                target: target,
-                program: program,
-                trustedHostStore: trustedHostStore,
-                sshRootService: roots
-            )
+            try await RemuxAppDependencies.liveHerdrCoreBridgeOpener(program: program)(target, trustedHostStore, roots)
         }
         link.onAlert = { [weak self, weak link] alerts in
             guard let self else { return }

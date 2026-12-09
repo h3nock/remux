@@ -163,17 +163,14 @@ final class HerdrCoreLayoutDocumentTests: XCTestCase {
                        Self.stored.replacingOccurrences(of: #""id":"s2","tabs":[]}"#, with: #""id":"s2","tabs":[],"name":"logs"}"#))
         XCTAssertEqual(try Self.text(document.applying(.renameTab(id: "u", name: "x"))),
                        Self.stored.replacingOccurrences(of: #""type":"column"}}"#, with: #""type":"column"},"name":"x"}"#))
+        // The order a document's own writer gave its members stays, sorted or not, as in the desktop's.
+        let unsorted = try Self.read(#"{"value":\#(Self.desktopDocument),"version":7}"#)
+        XCTAssertEqual(try Self.text(unsorted.applying(.renameSpace(id: "s", name: "mine"))),
+                       Self.desktopDocument.replacingOccurrences(of: #""name":"work""#, with: #""name":"mine""#))
 
         let edited = try HerdrCoreLayoutDocument(value: try XCTUnwrap(document.applying(.renameTab(id: "t", name: "build"))), version: 7)
         XCTAssertEqual(edited.spaces.first?.tabs.map(\.name), ["build", ""])
         XCTAssertEqual(edited.spaces.first?.tabs.first?.root, document.spaces.first?.tabs.first?.root)
-    }
-
-    /// The order a document's own writer gave its members stays, sorted or not.
-    func testARenameKeepsTheMembersOrder() throws {
-        let document = try Self.read(#"{"value":{"spaces":[{"tabs":[],"name":"a","id":"s"}],"b":1,"a":2.50},"version":1}"#)
-        XCTAssertEqual(try Self.text(document.applying(.renameSpace(id: "s", name: "z"))),
-                       #"{"spaces":[{"tabs":[],"name":"z","id":"s"}],"b":1,"a":2.50}"#)
     }
 
     /// Trimmed as the desktop's `space.rename` and `tab.rename` trim, so an empty name gives the automatic one back.

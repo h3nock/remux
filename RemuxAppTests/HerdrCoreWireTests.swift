@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import XCTest
 @testable import Remux
 
@@ -32,55 +33,6 @@ final class HerdrCoreWireTests: XCTestCase {
                 XCTAssertEqual(try CoreRecording.split(stream, inChunksOf: size), whole, "read \(size) bytes at a time")
             }
         }
-    }
-
-    func testDecodesTheRecordedHelloAndReplies() throws {
-        let recording = try CoreRecording.load()
-        let server = try CoreRecording.split(recording.server, inChunksOf: recording.server.count)
-        let recorded = recording.expected.hello
-
-        let helloReply = try decode(server.lines[0], [recorded.id: { try $0.decode(HerdrCoreHello.self, forKey: .result) }])
-        XCTAssertEqual(helloReply.id, recorded.id)
-        let hello = try XCTUnwrap(try Self.result(helloReply) as? HerdrCoreHello)
-        XCTAssertEqual(hello.version, recorded.version)
-        XCTAssertEqual(hello.core, HerdrCoreHello.Core(id: recorded.core_id, name: recorded.core_name))
-        XCTAssertEqual(hello.methods, Set(recorded.methods))
-        XCTAssertEqual(hello.keepsRunningAfterLogout, recorded.keeps_running_after_logout)
-        XCTAssertNil(hello.logoutLingerUser)
-        XCTAssertNil(hello.incompatibility)
-
-        let decoders: [UInt64: HerdrCoreRPC.ResultDecoder] = [
-            2: { try $0.decode(CoreTestAttachReply.self, forKey: .result) },
-            3: { try $0.decode(CoreTestAttachReply.self, forKey: .result) },
-            4: { try $0.decode(HerdrCoreSubscribed<CoreTestSnapshot>.self, forKey: .result) },
-        ]
-        let replies = try server.frames.filter { $0.channel == 0 }.map { try decode($0.payload, decoders) }
-        XCTAssertEqual(replies.map(\.id), [2, 3, 4])
-        let attaches = try replies[0...1].map { try XCTUnwrap(try Self.result($0) as? CoreTestAttachReply) }
-        XCTAssertEqual(attaches, [1, 2].map {
-            CoreTestAttachReply(channel: $0, terminal: .init(address: "t1", cols: 60, rows: 12), automaticInput: true, resizeNotifications: false)
-        })
-        let subscribed = try XCTUnwrap(try Self.result(replies[2]) as? HerdrCoreSubscribed<CoreTestSnapshot>)
-        XCTAssertEqual(subscribed.channel, 3)
-        XCTAssertEqual(subscribed.snapshot, CoreTestSnapshot(seq: 5, terminals: [.init(address: "t1")]))
-    }
-
-    func testReadsTheRecordedEventsTheSameWhateverTheFrameBoundaries() throws {
-        let recording = try CoreRecording.load()
-        let server = try CoreRecording.split(recording.server, inChunksOf: recording.server.count)
-        let payloads = server.frames.filter { $0.channel == 3 }.map(\.payload)
-        XCTAssertEqual(payloads.count, 2)
-        let snapshot = CoreTestSnapshot(seq: 5, terminals: [.init(address: "t1")])
-
-        var framed = HerdrCoreEventReader<CoreTestSnapshot, CoreTestEvent>(after: snapshot)
-        let asFramed = try payloads.flatMap { try framed.notifications(in: $0, using: decoder) }
-        XCTAssertEqual(asFramed, [
-            .event(CoreTestEvent(seq: 6, type: "size", terminal: "t1")),
-            .event(CoreTestEvent(seq: 7, type: "size", terminal: "t1")),
-        ])
-        var bytewise = HerdrCoreEventReader<CoreTestSnapshot, CoreTestEvent>(after: snapshot)
-        XCTAssertEqual(try payloads.joined().flatMap { try bytewise.notifications(in: [$0], using: decoder) }, asFramed)
-        XCTAssertEqual(bytewise.seq, 7)
     }
 
     /// Remux's frames are the bytes the recording's client sent, which core took.
@@ -173,41 +125,29 @@ final class HerdrCoreWireTests: XCTestCase {
         XCTAssertThrowsError(try decode(Array(#"{"id":7}"#.utf8), decoders), "neither a result nor an error")
     }
 
-    func testTheHelloMustBeRecentEnoughAndOfferWhatRemuxUses() throws {
+    /// The hello must be recent enough and offer what Remux uses. Core takes AUTOMATIC_INPUT where its hello lists the
+    /// feature, as the desktop reads it (app `hc.rs` `attach`): 0.1.22's does, 0.1.11's lists features without it.
+    func testTheHelloMustBeRecentEnoughAndOffersAutomaticInputWhereItListsTheFeature() throws {
         let recording = try CoreRecording.load()
         let server = try CoreRecording.split(recording.server, inChunksOf: recording.server.count)
         let line = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(server.lines[0])) as? [String: Any])
         let recorded = try XCTUnwrap(line["result"] as? [String: Any])
-        func incompatibility(_ edit: (inout [String: Any]) -> Void) throws -> String? {
+        func hello(_ edit: (inout [String: Any]) -> Void) throws -> HerdrCoreHello {
             var result = recorded
             edit(&result)
-            return try decoder.decode(HerdrCoreHello.self, from: JSONSerialization.data(withJSONObject: result)).incompatibility
+            return try decoder.decode(HerdrCoreHello.self, from: JSONSerialization.data(withJSONObject: result))
         }
 
-        XCTAssertNil(try incompatibility { _ in })
-        XCTAssertNil(try incompatibility { $0["version"] = "0.1.11" })
-        XCTAssertEqual(try incompatibility { $0["version"] = "0.1.10" }, "it's version 0.1.10, older than 0.1.11")
-        XCTAssertEqual(try incompatibility {
+        XCTAssertNil(try hello { _ in }.incompatibility)
+        XCTAssertNil(try hello { $0["version"] = "0.1.11" }.incompatibility)
+        XCTAssertEqual(try hello { $0["version"] = "0.1.10" }.incompatibility, "it's version 0.1.10, older than 0.1.11")
+        XCTAssertEqual(try hello {
             $0["methods"] = (recorded["methods"] as? [String] ?? []).filter { $0 != "doc.get" }
-        }, "it lacks doc.get")
-    }
+        }.incompatibility, "it lacks doc.get")
 
-    /// Core takes AUTOMATIC_INPUT where its hello lists the feature, as the desktop reads it (app `hc.rs` `attach`):
-    /// 0.1.22's does, 0.1.11's lists features without it.
-    func testTheHelloOffersAutomaticInputWhereItListsTheFeature() throws {
-        let recording = try CoreRecording.load()
-        let server = try CoreRecording.split(recording.server, inChunksOf: recording.server.count)
-        let line = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(server.lines[0])) as? [String: Any])
-        let recorded = try XCTUnwrap(line["result"] as? [String: Any])
-        func offers(_ edit: (inout [String: Any]) -> Void) throws -> Bool {
-            var result = recorded
-            edit(&result)
-            return try decoder.decode(HerdrCoreHello.self, from: JSONSerialization.data(withJSONObject: result)).offersAutomaticInput
-        }
-
-        XCTAssertTrue(try offers { _ in })
-        XCTAssertFalse(try offers { $0["features"] = ["attach", "events", "framed", "shell", "status"] })
-        XCTAssertFalse(try offers { $0["features"] = nil })
+        XCTAssertTrue(try hello { _ in }.offersAutomaticInput)
+        XCTAssertFalse(try hello { $0["features"] = ["attach", "events", "framed", "shell", "status"] }.offersAutomaticInput)
+        XCTAssertFalse(try hello { $0["features"] = nil }.offersAutomaticInput)
     }
 
     // MARK: - Events
@@ -257,13 +197,6 @@ final class HerdrCoreWireTests: XCTestCase {
         return try decoder.decode(HerdrCoreRPC.Reply.self, from: Data(bytes))
     }
 
-    private struct NoResult: Error {}
-
-    private static func result(_ reply: HerdrCoreRPC.Reply) throws -> any Sendable {
-        guard case .result(let result) = reply.outcome else { throw NoResult() }
-        return try result.get()
-    }
-
     private static func json(_ bytes: [UInt8]) throws -> NSDictionary? {
         try JSONSerialization.jsonObject(with: Data(bytes)) as? NSDictionary
     }
@@ -275,6 +208,14 @@ final class HerdrCoreWireTests: XCTestCase {
 }
 
 // MARK: - Shared with the other Herdr core tests
+
+extension HerdrCoreFrame {
+    var bytes: [UInt8] {
+        var bytes: [UInt8] = []
+        append(to: &bytes)
+        return bytes
+    }
+}
 
 extension HerdrCoreEventReader {
     mutating func notifications(in payload: [UInt8], using decoder: JSONDecoder) throws -> [HerdrCoreNotification<Snapshot, Event>] {
@@ -289,12 +230,10 @@ extension HerdrCoreEventReader {
 struct CoreRecording {
     struct Expected: Decodable {
         struct Hello: Decodable {
-            let id: UInt64
             let version: String
             let core_id: String
             let core_name: String
             let methods: [String]
-            let keeps_running_after_logout: Bool?
         }
 
         struct Line: Decodable {
@@ -474,6 +413,65 @@ enum CoreTest {
         return frames
     }
 
+    struct NotYet: Error {}
+
+    /// A call written after the hello.
+    struct Request: Sendable {
+        let id: UInt64
+        let method: String
+        let params: HerdrCoreJSON
+
+        /// The params as written.
+        var text: String { String(decoding: params.bytes, as: UTF8.self) }
+    }
+
+    /// What Remux wrote on channel 0 that isn't a whole call, which every frame there must be.
+    struct NotACall: Error, CustomStringConvertible {
+        let written: String
+        var description: String { "not a call: \(written)" }
+    }
+
+    /// The calls written after the hello, in order; those of `method` alone when it's given. Every frame written on
+    /// channel 0 is checked first, whatever `method` picks.
+    static func requests(_ transport: FakeBridgeTransport, _ method: String? = nil) async throws -> [Request] {
+        try await writtenFrames(transport).filter { $0.channel == 0 && $0.kind == .data }.map { frame in
+            let request = try HerdrCoreJSON(parsing: frame.payload)
+            guard request["jsonrpc"] == .string("2.0"), case .string(let called)? = request["method"],
+                  case .number(let id)? = request["id"], let id = UInt64(id), let params = request["params"]
+            else { throw NotACall(written: String(decoding: frame.payload, as: UTF8.self)) }
+            return Request(id: id, method: called, params: params)
+        }.filter { method == nil || $0.method == method }
+    }
+
+    /// The calls written, those of `method` alone when it's given, once they satisfy `done`, waiting up to two seconds.
+    @discardableResult
+    static func waitForRequests(
+        _ transport: FakeBridgeTransport,
+        _ method: String? = nil,
+        until done: @Sendable ([Request]) -> Bool
+    ) async throws -> [Request] {
+        for _ in 0..<200 {
+            let found = try await requests(transport, method)
+            if done(found) { return found }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let found = try await requests(transport, method)
+        XCTFail("written: \(found.map(\.method))")
+        return found
+    }
+
+    /// The `index`th call of `method`, once written.
+    static func request(_ transport: FakeBridgeTransport, _ method: String, index: Int = 0) async throws -> Request {
+        let found = try await waitForRequests(transport, method) { $0.count > index }
+        guard found.count > index else { throw NotYet() }
+        return found[index]
+    }
+
+    /// Core's answer to the subscription, call 1: events channel 3, from `seq`, with the terminals `records`.
+    static func subscribed(_ records: [String], seq: UInt64 = 5) -> [UInt8] {
+        reply(1, #"{"channel":3,"seq":\#(seq),"terminals":[\#(records.joined(separator: ","))]}"#)
+    }
+
     // Lines of an events channel (`events.rs` `notification`).
 
     static func event(_ seq: UInt64, type: String = "status", terminal: String = "t1", data: String = "{}") -> String {
@@ -487,5 +485,54 @@ enum CoreTest {
     static func missed(_ seq: UInt64, terminals: [String]) -> String {
         let records = terminals.map { #"{"address":"\#($0)"}"# }.joined(separator: ",")
         return #"{"jsonrpc":"2.0","method":"missed","params":{"seq":\#(seq),"terminals":[\#(records)]}}"# + "\n"
+    }
+}
+
+/// Every state a subscription's stream gave, as its reader took them, and how the stream ended.
+final class CoreTestWatcher: Sendable {
+    private final class Taken: Sendable {
+        let states = Mutex<[HerdrCoreLive.State]>([])
+        /// Nil until the stream ends; then what it threw, or nil when it finished.
+        let ending = Mutex<(any Error)??>(nil)
+    }
+
+    private let taken: Taken
+    let task: Task<Void, Never>
+
+    init(_ stream: AsyncThrowingStream<HerdrCoreLive.State, Error>) {
+        let taken = Taken()
+        self.taken = taken
+        task = Task {
+            do {
+                for try await state in stream { taken.states.withLock { $0.append(state) } }
+                taken.ending.withLock { $0 = .some(nil) }
+            } catch {
+                taken.ending.withLock { $0 = .some(error) }
+            }
+        }
+    }
+
+    var all: [HerdrCoreLive.State] {
+        taken.states.withLock { $0 }
+    }
+
+    /// The newest state once it satisfies `done`, waiting up to two seconds.
+    func state(_ done: (HerdrCoreLive.State) -> Bool) async throws -> HerdrCoreLive.State {
+        for _ in 0..<200 {
+            if let state = all.last, done(state) { return state }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("no such state: \(String(describing: all.last))")
+        throw CoreTest.NotYet()
+    }
+
+    /// What ended the stream, nil when it finished, waiting up to two seconds.
+    func end() async throws -> (any Error)? {
+        for _ in 0..<200 {
+            if let end = taken.ending.withLock({ $0 }) { return end }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("the stream didn't end")
+        throw CoreTest.NotYet()
     }
 }

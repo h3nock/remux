@@ -8,9 +8,9 @@ import GhosttyKit
 /// tab draws one pane and maps the rest. The phone's terminal is a whole terminal as tmux's panes are, so typing,
 /// pastes, the mouse, the selection and links go to it, and it encodes them for the program as Herdr's desktop does.
 /// A pick in the sheet or the map, or a swipe, moves the screen there, a tab's row renames it, New Tab starts a
-/// terminal in a new tab of the space, and a tab or a pane closes, after the question every close asks
-/// (`HerdrCoreScreenModel.askToClose`); splitting, renaming a pane and zooming come later, and the sheets leave them
-/// out until then.
+/// terminal in a new tab of the space, a split starts one in a new pane beside the one on screen, and a tab or a pane
+/// closes, after the question every close asks (`HerdrCoreScreenModel.askToClose`); renaming a pane and zooming come
+/// later, and the sheets leave them out until then.
 @MainActor
 final class HerdrCoreTerminalScreenAdapter: ObservableObject {
     private weak var model: HerdrCoreScreenModel?
@@ -404,9 +404,7 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
 
     /// A tab's row: the terminal it shows, its most recent one.
     func focusTopLevel(_ id: UUID) -> GhosttyTerminalActionOutcome {
-        guard let model, let tab = model.view.tabs.first(where: { topLevelID(for: $0) == id }),
-              let address = model.view.focused(in: tab)
-        else { return .missingTarget(.topLevel(id)) }
+        guard let model, let tab = tab(id), let address = model.view.focused(in: tab) else { return .missingTarget(.topLevel(id)) }
         model.show(address, by: .sheet)
         return .queued
     }
@@ -429,8 +427,6 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
     var canCreateTopLevel: Bool { model?.makesTabs ?? false }
     var canSplitPane: Bool { model?.makesTabs ?? false }
     var canZoomPane: Bool { false }
-    var canCloseTopLevel: Bool { model != nil }
-    var canClosePane: Bool { model != nil }
 
     /// New Tab: a terminal in a new tab of the space (`HerdrCoreScreenModel.newTab`).
     func createTopLevel(inGroup group: UUID?) -> GhosttyTerminalActionOutcome {

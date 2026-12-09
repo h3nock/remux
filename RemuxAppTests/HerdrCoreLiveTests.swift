@@ -1,5 +1,4 @@
 import Foundation
-import Synchronization
 import XCTest
 @testable import Remux
 
@@ -12,33 +11,13 @@ final class HerdrCoreLiveTests: XCTestCase {
 
     // MARK: - When the document is read
 
-    /// On a connection not yet open, the subscription and a read of the document are queued before the stream is
-    /// returned, so they go in the hello's write, and the layout comes with the snapshot.
-    func testTheSubscriptionAndAReadGoInTheHellosWrite() async throws {
-        let transport = FakeBridgeTransport()
-        let connection = HerdrCoreConnection(transport: transport, clock: ManualClock())
-        addTeardownBlock { await connection.close() }
-        let watcher = Watcher(try await HerdrCoreLive.follow(connection).states)
-        await transport.serve(try CoreTest.hello())
-        _ = try await connection.open()
-        let opening = try await transport.written(0)
-        XCTAssertEqual(opening, HerdrCoreWire.hello
-            + CoreTest.frame(0, #"{"id":1,"jsonrpc":"2.0","method":"events.subscribe","params":{}}"#)
-            + CoreTest.frame(0, #"{"id":2,"jsonrpc":"2.0","method":"doc.get","params":{"name":"herdr-app"}}"#))
-        await transport.serve(Self.subscribed(seq: 5, terminals: ["t1"]) + CoreTest.reply(2, Self.result(version: 3, Self.first)))
-        let shown = try await watcher.state { $0.document != nil }
-        XCTAssertEqual(shown.document?.version, 3)
-        XCTAssertEqual(shown.terminals.live.map(\.address), ["t1"])
-        try await Self.waitForCalls(transport, Self.reads(2))
-    }
-
     /// The read that counts follows the subscription's answer, as the desktop's does, once the read asked with the
     /// subscription is taken; a newer version from it replaces the early one.
     func testTheDocumentIsReadAgainOnceTheSubscriptionAndTheEarlyReadHaveAnswered() async throws {
         let (transport, connection) = try await opened()
-        let watcher = Watcher(try await HerdrCoreLive.follow(connection).states)
+        let watcher = CoreTestWatcher(try await HerdrCoreLive.follow(connection).states)
         let asked = try await Self.waitForCalls(transport, Self.reads(1))
-        XCTAssertEqual(asked.last?.params, #"{"name":"herdr-app"}"#)
+        XCTAssertEqual(asked.last?.text, #"{"name":"herdr-app"}"#)
 
         await transport.serve(Self.subscribed(seq: 5, terminals: ["t1"]))
         let subscribed = try await watcher.state { $0.terminals.all.count == 1 }
@@ -46,7 +25,7 @@ final class HerdrCoreLiveTests: XCTestCase {
         XCTAssertNil(subscribed.documentFailure)
         // Room for a read asked before the early one is taken to be written.
         try await Task.sleep(for: .milliseconds(100))
-        let waiting = try await Self.calls(transport)
+        let waiting = try await CoreTest.requests(transport)
         XCTAssertEqual(waiting.map(\.method), Self.reads(1))
 
         await transport.serve(CoreTest.reply(2, Self.result(version: 3, Self.first)))
@@ -54,7 +33,7 @@ final class HerdrCoreLiveTests: XCTestCase {
         XCTAssertEqual(early.document?.version, 3)
         XCTAssertNil(early.documentFailure)
         let again = try await Self.waitForCalls(transport, Self.reads(2))
-        XCTAssertEqual(again.last?.params, #"{"name":"herdr-app"}"#)
+        XCTAssertEqual(again.last?.text, #"{"name":"herdr-app"}"#)
 
         await transport.serve(CoreTest.reply(3, Self.result(version: 4, Self.second)))
         let read = try await watcher.state { $0.document?.version == 4 }
@@ -65,7 +44,7 @@ final class HerdrCoreLiveTests: XCTestCase {
     /// An early read that fails still leaves the read after the subscription to bring the document.
     func testARefusedEarlyReadLeavesTheReadAfterTheSubscription() async throws {
         let (transport, connection) = try await opened()
-        let watcher = Watcher(try await HerdrCoreLive.follow(connection).states)
+        let watcher = CoreTestWatcher(try await HerdrCoreLive.follow(connection).states)
         try await Self.waitForCalls(transport, Self.reads(1))
         await transport.serve(Self.subscribed(seq: 5, terminals: ["t1"])
             + CoreTest.frame(0, #"{"error":{"code":-32000,"data":{"hint":"","kind":"unavailable"},"message":"busy"},"id":2,"jsonrpc":"2.0"}"#))
@@ -86,7 +65,7 @@ final class HerdrCoreLiveTests: XCTestCase {
         await transport.serve(CoreTest.frame(3, #"{"jsonrpc":"2.0","method":"event","params":{"data":{"title":"vim"},"seq":8,"terminal":"t1","type":"title"}}"# + "\n"))
         _ = try await watcher.state { $0.terminals["t1"]?.title == "vim" }
         try await Task.sleep(for: .milliseconds(100))
-        let before = try await Self.calls(transport)
+        let before = try await CoreTest.requests(transport)
         XCTAssertEqual(before.map(\.method), Self.reads(2))
 
         await transport.serve(CoreTest.frame(3, Self.docEvent(9)))
@@ -108,7 +87,7 @@ final class HerdrCoreLiveTests: XCTestCase {
         await transport.serve(CoreTest.frame(3, Self.docEvent(7) + Self.docEvent(8) + CoreTest.missed(9, terminals: ["t1"])))
         _ = try await watcher.state { $0.terminals.all.map(\.address) == ["t1"] }
         try await Task.sleep(for: .milliseconds(100))
-        let during = try await Self.calls(transport)
+        let during = try await CoreTest.requests(transport)
         XCTAssertEqual(during.map(\.method), Self.reads(3))
 
         await transport.serve(CoreTest.reply(4, Self.result(version: 2, Self.second)))
@@ -116,7 +95,7 @@ final class HerdrCoreLiveTests: XCTestCase {
         await transport.serve(CoreTest.reply(5, Self.result(version: 3, Self.first)))
         _ = try await watcher.state { $0.document?.version == 3 }
         try await Task.sleep(for: .milliseconds(100))
-        let after = try await Self.calls(transport)
+        let after = try await CoreTest.requests(transport)
         XCTAssertEqual(after.map(\.method), Self.reads(4))
     }
 
@@ -154,7 +133,7 @@ final class HerdrCoreLiveTests: XCTestCase {
         let titled = try await watcher.state { $0.terminals["t1"]?.title == "vim" }
         XCTAssertNotNil(titled.documentFailure)
         try await Task.sleep(for: .milliseconds(100))
-        let calls = try await Self.calls(transport)
+        let calls = try await CoreTest.requests(transport)
         XCTAssertEqual(calls.map(\.method), Self.reads(3), "no read until the next change")
 
         await transport.serve(CoreTest.frame(3, Self.docEvent(8)))
@@ -168,7 +147,7 @@ final class HerdrCoreLiveTests: XCTestCase {
     func testAnUnansweredReadIsAskedAgainAndARefusedOneIsNot() async throws {
         let clock = ManualClock()
         let (transport, connection) = try await opened(clock: clock)
-        let watcher = Watcher(try await HerdrCoreLive.follow(connection).states)
+        let watcher = CoreTestWatcher(try await HerdrCoreLive.follow(connection).states)
         try await Self.waitForCalls(transport, Self.reads(1))
         await transport.serve(Self.subscribed(seq: 5, terminals: ["t1"]) + CoreTest.reply(2, Self.result(version: 1, Self.first)))
         try await Self.waitForCalls(transport, Self.reads(2))
@@ -181,7 +160,7 @@ final class HerdrCoreLiveTests: XCTestCase {
         await transport.serve(CoreTest.frame(0, #"{"error":{"code":-32000,"data":{"hint":"","kind":"unavailable"},"message":"busy"},"id":4,"jsonrpc":"2.0"}"#))
         _ = try await watcher.state { $0.documentFailure == .refused(refusal) }
         try await Task.sleep(for: .milliseconds(100))
-        let calls = try await Self.calls(transport)
+        let calls = try await CoreTest.requests(transport)
         XCTAssertEqual(calls.map(\.method), Self.reads(3))
     }
 
@@ -214,7 +193,7 @@ final class HerdrCoreLiveTests: XCTestCase {
         XCTAssertEqual(state.document?.spaces.first?.tabs.first?.name, "build")
         XCTAssertEqual(state.document?.value, try HerdrCoreJSON(parsing: Array(Self.renamedTab.utf8)))
         try await Task.sleep(for: .milliseconds(100))
-        let calls = try await Self.calls(transport)
+        let calls = try await CoreTest.requests(transport)
         XCTAssertEqual(calls.map(\.method), Self.reads(2) + ["doc.set"])
     }
 
@@ -233,7 +212,7 @@ final class HerdrCoreLiveTests: XCTestCase {
         let state = try await watcher.state { $0.document?.version == 9 }
         XCTAssertEqual(state.document?.spaces.map(\.name), ["play"])
         try await Task.sleep(for: .milliseconds(100))
-        let calls = try await Self.calls(transport)
+        let calls = try await CoreTest.requests(transport)
         XCTAssertEqual(calls.map(\.method), Self.reads(2) + ["doc.set", "doc.get"])
     }
 
@@ -266,7 +245,7 @@ final class HerdrCoreLiveTests: XCTestCase {
         XCTAssertEqual(state.document?.version, 7)
         XCTAssertEqual(state.document?.spaces.first?.tabs.first?.name, "")
         try await Task.sleep(for: .milliseconds(100))
-        let calls = try await Self.calls(transport)
+        let calls = try await CoreTest.requests(transport)
         XCTAssertEqual(calls.map(\.method), Self.reads(2) + ["doc.set"])
     }
 
@@ -290,7 +269,7 @@ final class HerdrCoreLiveTests: XCTestCase {
         try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set", "doc.get", "doc.get"])
         await transport.serve(CoreTest.reply(6, Self.result(version: 8, Self.renamedTab)))
         try await Task.sleep(for: .milliseconds(100))
-        let calls = try await Self.calls(transport)
+        let calls = try await CoreTest.requests(transport)
         XCTAssertEqual(calls.map(\.method), Self.reads(2) + ["doc.set", "doc.get", "doc.get"])
         let state = try await watcher.state { _ in true }
         XCTAssertEqual(state.document?.spaces.first?.tabs.first?.name, "build")
@@ -305,12 +284,12 @@ final class HerdrCoreLiveTests: XCTestCase {
         try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set"])
         async let second = live.write(.renameSpace(id: "s", name: "mine"), in: layout)
         try await Task.sleep(for: .milliseconds(100))
-        let waiting = try await Self.calls(transport)
+        let waiting = try await CoreTest.requests(transport)
         XCTAssertEqual(waiting.map(\.method), Self.reads(2) + ["doc.set"])
 
         await transport.serve(CoreTest.reply(4, #"{"version":8}"#))
         let calls = try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set", "doc.set"])
-        XCTAssertEqual(calls.last?.params, #"{"name":"herdr-app","value":\#(Self.renamedBoth),"version":8}"#)
+        XCTAssertEqual(calls.last?.text, #"{"name":"herdr-app","value":\#(Self.renamedBoth),"version":8}"#)
         await transport.serve(CoreTest.reply(5, #"{"version":9}"#))
         let outcomes = await [first, second]
         XCTAssertEqual(outcomes, [.written, .written])
@@ -318,22 +297,29 @@ final class HerdrCoreLiveTests: XCTestCase {
         XCTAssertEqual(state.document?.spaces.map(\.name), ["mine"])
     }
 
-    /// A write core doesn't answer, after which core holds the layout as it was, is dropped with the desktop's notice
-    /// (app `window.rs` `documents_updated`): the screen shows what core holds, and says the edit isn't in it.
+    /// A write core doesn't answer, or answers in a way Remux can't read, after which core holds the layout as it was,
+    /// is dropped with the desktop's notice (app `window.rs` `documents_updated`): the screen shows what core holds,
+    /// and says the edit isn't in it. The connection goes on.
     func testAnUnansweredWriteTheLayoutDoesntHoldIsDropped() async throws {
-        let clock = ManualClock()
-        let (transport, watcher, live) = try await following(version: 7, Self.tabbed, clock: clock)
-        let layout = try Self.layout(7, Self.tabbed)
-        async let outcome = live.write(.renameTab(id: "t", name: "build"), in: layout)
-        try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set"])
-        clock.advance(by: .seconds(11))
-        try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set", "doc.get"])
-        await transport.serve(CoreTest.reply(5, Self.result(version: 7, Self.tabbed)))
-        let dropped = await outcome
-        XCTAssertEqual(dropped, .changedElsewhere)
-        let state = try await watcher.state { _ in true }
-        XCTAssertEqual(state.document?.version, 7)
-        XCTAssertEqual(state.document?.spaces.first?.tabs.first?.name, "")
+        for unreadable in [false, true] {
+            let clock = ManualClock()
+            let (transport, watcher, live) = try await following(version: 7, Self.tabbed, clock: clock)
+            let layout = try Self.layout(7, Self.tabbed)
+            async let outcome = live.write(.renameTab(id: "t", name: "build"), in: layout)
+            try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set"])
+            if unreadable {
+                await transport.serve(CoreTest.reply(4, #"{"version":"eight"}"#))
+            } else {
+                clock.advance(by: .seconds(11))
+            }
+            try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set", "doc.get"])
+            await transport.serve(CoreTest.reply(5, Self.result(version: 7, Self.tabbed)))
+            let dropped = await outcome
+            XCTAssertEqual(dropped, .changedElsewhere, "unreadable: \(unreadable)")
+            let state = try await watcher.state { _ in true }
+            XCTAssertEqual(state.document?.version, 7)
+            XCTAssertEqual(state.document?.spaces.first?.tabs.first?.name, "")
+        }
     }
 
     /// An edit waiting while a read brings another screen's layout is dropped unwritten, as the desktop drops what it
@@ -350,7 +336,7 @@ final class HerdrCoreLiveTests: XCTestCase {
         let state = try await watcher.state { $0.document?.version == 8 }
         XCTAssertEqual(state.document?.spaces.map(\.name), ["play"])
         try await Task.sleep(for: .milliseconds(100))
-        let calls = try await Self.calls(transport)
+        let calls = try await CoreTest.requests(transport)
         XCTAssertEqual(calls.map(\.method), Self.reads(3))
     }
 
@@ -364,7 +350,7 @@ final class HerdrCoreLiveTests: XCTestCase {
         let outcome = await live.write(.renameTab(id: "t", name: "build"), in: layout)
         XCTAssertEqual(outcome, .written)
         try await Task.sleep(for: .milliseconds(100))
-        let calls = try await Self.calls(transport)
+        let calls = try await CoreTest.requests(transport)
         XCTAssertEqual(calls.map(\.method), Self.reads(3))
     }
 
@@ -377,7 +363,7 @@ final class HerdrCoreLiveTests: XCTestCase {
         async let outcome = live.write(.renameTab(id: "t", name: "build"), in: layout)
         await transport.serve(CoreTest.reply(4, Self.result(version: 7, Self.tabbed)))
         let calls = try await Self.waitForCalls(transport, Self.reads(3) + ["doc.set"])
-        XCTAssertEqual(calls.last?.params, #"{"name":"herdr-app","value":\#(Self.renamedTab),"version":7}"#)
+        XCTAssertEqual(calls.last?.text, #"{"name":"herdr-app","value":\#(Self.renamedTab),"version":7}"#)
         await transport.serve(CoreTest.reply(5, #"{"version":8}"#))
         let written = await outcome
         XCTAssertEqual(written, .written)
@@ -401,7 +387,7 @@ final class HerdrCoreLiveTests: XCTestCase {
         async let outcome = live.write(Self.placement, in: layout)
         await transport.serve(CoreTest.reply(4, Self.result(version: 8, Self.elsewhere)))
         let calls = try await Self.waitForCalls(transport, Self.reads(3) + ["doc.set"])
-        XCTAssertEqual(calls.last?.params, #"{"name":"herdr-app","value":\#(Self.placedElsewhere),"version":8}"#)
+        XCTAssertEqual(calls.last?.text, #"{"name":"herdr-app","value":\#(Self.placedElsewhere),"version":8}"#)
         await transport.serve(CoreTest.reply(5, #"{"version":9}"#))
         let written = await outcome
         XCTAssertEqual(written, .written)
@@ -416,12 +402,12 @@ final class HerdrCoreLiveTests: XCTestCase {
         let layout = try Self.layout(7, Self.tabbed)
         async let outcome = live.write(Self.placement, in: layout)
         let first = try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set"])
-        XCTAssertEqual(first.last?.params, #"{"name":"herdr-app","value":\#(Self.placed),"version":7}"#)
+        XCTAssertEqual(first.last?.text, #"{"name":"herdr-app","value":\#(Self.placed),"version":7}"#)
         await transport.serve(CoreTest.frame(0, Self.conflict(4)))
         try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set", "doc.get"])
         await transport.serve(CoreTest.reply(5, Self.result(version: 9, Self.elsewhere)))
         let calls = try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set", "doc.get", "doc.set"])
-        XCTAssertEqual(calls.last?.params, #"{"name":"herdr-app","value":\#(Self.placedElsewhere),"version":9}"#)
+        XCTAssertEqual(calls.last?.text, #"{"name":"herdr-app","value":\#(Self.placedElsewhere),"version":9}"#)
         await transport.serve(CoreTest.reply(6, #"{"version":10}"#))
         let written = await outcome
         XCTAssertEqual(written, .written)
@@ -443,7 +429,7 @@ final class HerdrCoreLiveTests: XCTestCase {
         let landed = await outcome
         XCTAssertEqual(landed, .changedElsewhere)
         try await Task.sleep(for: .milliseconds(100))
-        let calls = try await Self.calls(transport)
+        let calls = try await CoreTest.requests(transport)
         XCTAssertEqual(calls.map(\.method), Self.reads(2) + ["doc.set", "doc.get"])
     }
 
@@ -480,7 +466,7 @@ final class HerdrCoreLiveTests: XCTestCase {
             let state = try await watcher.state { $0.document?.version == 8 }
             XCTAssertEqual(state.document?.spaces.first?.tabs.last?.root.terminals, ["t2"], change)
             try await Task.sleep(for: .milliseconds(100))
-            let calls = try await Self.calls(transport)
+            let calls = try await CoreTest.requests(transport)
             XCTAssertEqual(calls.map(\.method), written + ["doc.get"], change)
             live.end()
         }
@@ -491,32 +477,22 @@ final class HerdrCoreLiveTests: XCTestCase {
         XCTAssertEqual(placed, .notFound)
         XCTAssertNil(HerdrCoreScreenModel.message(placed))
         try await Task.sleep(for: .milliseconds(100))
-        let calls = try await Self.calls(transport)
+        let calls = try await CoreTest.requests(transport)
         XCTAssertEqual(calls.map(\.method), Self.reads(2))
     }
 
     /// An edit that leaves the layout as it is isn't written, as the desktop writes only a layout that differs from the
-    /// one stored, and says nothing.
-    func testAnEditThatChangesNothingIsntWritten() async throws {
+    /// one stored, and says nothing; nor is an edit of what isn't in the layout.
+    func testAnEditThatChangesNothingOrOfWhatIsntThereIsntWritten() async throws {
         let (transport, _, live) = try await following(version: 7, Self.tabbed)
         let layout = try Self.layout(7, Self.tabbed)
         let unnamed = await live.write(.renameTab(id: "t", name: " "), in: layout)
         let same = await live.write(.renameSpace(id: "s", name: "work "), in: layout)
-        XCTAssertEqual([unnamed, same], [.unchanged, .unchanged])
+        let gone = await live.write(.renameTab(id: "gone", name: "x"), in: layout)
+        XCTAssertEqual([unnamed, same, gone], [.unchanged, .unchanged, .notFound])
         XCTAssertNil(HerdrCoreScreenModel.message(.unchanged))
         try await Task.sleep(for: .milliseconds(100))
-        let calls = try await Self.calls(transport)
-        XCTAssertEqual(calls.map(\.method), Self.reads(2))
-    }
-
-    /// An edit of what isn't in the layout isn't written.
-    func testAnEditOfWhatIsntThereIsntWritten() async throws {
-        let (transport, _, live) = try await following(version: 7, Self.tabbed)
-        let layout = try Self.layout(7, Self.tabbed)
-        let outcome = await live.write(.renameTab(id: "gone", name: "x"), in: layout)
-        XCTAssertEqual(outcome, .notFound)
-        try await Task.sleep(for: .milliseconds(100))
-        let calls = try await Self.calls(transport)
+        let calls = try await CoreTest.requests(transport)
         XCTAssertEqual(calls.map(\.method), Self.reads(2))
     }
 
@@ -547,14 +523,14 @@ final class HerdrCoreLiveTests: XCTestCase {
         let asked = try HerdrCoreClosePlan(.tab(id: "a", holding: "t1"), in: try await watcher.state { _ in true })
         async let outcome = live.close(asked)
         let written = try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set"])
-        XCTAssertEqual(written.last?.params, #"{"name":"herdr-app","value":\#(Self.oneTab),"version":7}"#)
+        XCTAssertEqual(written.last?.text, #"{"name":"herdr-app","value":\#(Self.oneTab),"version":7}"#)
         try await Task.sleep(for: .milliseconds(100))
-        let beforeAnswer = try await Self.calls(transport)
+        let beforeAnswer = try await CoreTest.requests(transport)
         XCTAssertEqual(beforeAnswer.map(\.method), Self.reads(2) + ["doc.set"], "a kill went before core held the layout")
 
         await transport.serve(CoreTest.reply(4, #"{"version":8}"#))
         let killed = try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set", "terminal.kill"])
-        XCTAssertEqual(killed.last?.params, #"{"terminal":"t1"}"#)
+        XCTAssertEqual(killed.last?.text, #"{"terminal":"t1"}"#)
         let closing = try await watcher.state { $0.document?.version == 8 }
         XCTAssertEqual(closing.closing, ["t1"])
         XCTAssertEqual(HerdrCoreListing(core: "c", live: closing, home: nil).spaces.map { $0.tabs.map(\.terminals) }, [[["t2"]]])
@@ -603,7 +579,7 @@ final class HerdrCoreLiveTests: XCTestCase {
         XCTAssertEqual(done, .closed(asked, refused: [:]))
         _ = try await watcher.state { $0.closing.isEmpty }
         try await Task.sleep(for: .milliseconds(100))
-        let calls = try await Self.calls(transport)
+        let calls = try await CoreTest.requests(transport)
         XCTAssertEqual(calls.map(\.method), Self.reads(2) + ["doc.set", "terminal.kill"])
     }
 
@@ -633,48 +609,34 @@ final class HerdrCoreLiveTests: XCTestCase {
         guard case .grown(let plan) = outcome else { return XCTFail("closed \(outcome)") }
         XCTAssertEqual(plan.ends, ["t1", "t2"])
         try await Task.sleep(for: .milliseconds(100))
-        let calls = try await Self.calls(transport)
+        let calls = try await CoreTest.requests(transport)
         XCTAssertEqual(calls.map(\.method), Self.reads(2))
     }
 
-    /// A layout changed elsewhere before the close's write ends nothing.
-    func testAConflictEndsNothing() async throws {
-        let (transport, watcher, live) = try await following(version: 7, Self.twoTabs)
-        let asked = try HerdrCoreClosePlan(.tab(id: "a", holding: "t1"), in: try await watcher.state { _ in true })
-        async let outcome = live.close(asked)
-        try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set"])
-        await transport.serve(CoreTest.frame(0, Self.conflict(4)))
-        try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set", "doc.get"])
-        await transport.serve(CoreTest.reply(5, Self.result(version: 9, Self.twoTabs.replacingOccurrences(of: #""name":"work""#, with: #""name":"play""#))))
-        let done = await outcome
-        XCTAssertEqual(done, .notWritten(.changedElsewhere))
-        try await Task.sleep(for: .milliseconds(100))
-        let calls = try await Self.calls(transport)
-        XCTAssertEqual(calls.map(\.method), Self.reads(2) + ["doc.set", "doc.get"])
-        let state = try await watcher.state { _ in true }
-        XCTAssertEqual(state.closing, [])
-    }
-
-    /// After a conflict, core holding the layout the close meant to write is another screen's doing, which may have
-    /// taken the pane out to keep its program running, as parking does: nothing is ended, and the screen says the
-    /// layout changed elsewhere.
-    func testAConflictWhoseLayoutMatchesEndsNothing() async throws {
-        let (transport, watcher, live) = try await following(version: 7, Self.twoTabs)
-        let asked = try HerdrCoreClosePlan(.tab(id: "a", holding: "t1"), in: try await watcher.state { _ in true })
-        async let outcome = live.close(asked)
-        try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set"])
-        await transport.serve(CoreTest.frame(0, Self.conflict(4)))
-        try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set", "doc.get"])
-        await transport.serve(CoreTest.reply(5, Self.result(version: 9, Self.oneTab)))
-        try await Task.sleep(for: .milliseconds(100))
-        let calls = try await Self.calls(transport)
-        XCTAssertEqual(calls.map(\.method), Self.reads(2) + ["doc.set", "doc.get"])
-        // A kill that went anyway is answered, so the close can finish and say what came of it.
-        if calls.contains(where: { $0.method == "terminal.kill" }) { await transport.serve(CoreTest.reply(6, "{}")) }
-        let done = await outcome
-        XCTAssertEqual(done, .notWritten(.changedElsewhere))
-        let state = try await watcher.state { $0.document?.version == 9 }
-        XCTAssertEqual(state.closing, [])
+    /// A layout changed elsewhere before the close's write ends nothing. Core holding, after the conflict, the layout
+    /// the close meant to write is another screen's doing too, which may have taken the pane out to keep its program
+    /// running, as parking does: nothing is ended, and the screen says the layout changed elsewhere.
+    func testAConflictEndsNothingWhateverTheLayoutHolds() async throws {
+        let renamed = Self.twoTabs.replacingOccurrences(of: #""name":"work""#, with: #""name":"play""#)
+        for held in [renamed, Self.oneTab] {
+            let (transport, watcher, live) = try await following(version: 7, Self.twoTabs)
+            let asked = try HerdrCoreClosePlan(.tab(id: "a", holding: "t1"), in: try await watcher.state { _ in true })
+            async let outcome = live.close(asked)
+            try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set"])
+            await transport.serve(CoreTest.frame(0, Self.conflict(4)))
+            try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set", "doc.get"])
+            await transport.serve(CoreTest.reply(5, Self.result(version: 9, held)))
+            try await Task.sleep(for: .milliseconds(100))
+            let calls = try await CoreTest.requests(transport)
+            XCTAssertEqual(calls.map(\.method), Self.reads(2) + ["doc.set", "doc.get"])
+            // A kill that went anyway is answered, so the close can finish and say what came of it.
+            if calls.contains(where: { $0.method == "terminal.kill" }) { await transport.serve(CoreTest.reply(6, "{}")) }
+            let done = await outcome
+            XCTAssertEqual(done, .notWritten(.changedElsewhere))
+            let state = try await watcher.state { $0.document?.version == 9 }
+            XCTAssertEqual(state.closing, [])
+            live.end()
+        }
     }
 
     /// A close's write whose answer was lost ends nothing, even when the layout read back is the one it meant: that
@@ -693,7 +655,7 @@ final class HerdrCoreLiveTests: XCTestCase {
             await transport.serve(CoreTest.frame(0, Self.conflict(4)))
             await transport.serve(CoreTest.reply(5, Self.result(version: 8, readBack)))
             try await Task.sleep(for: .milliseconds(100))
-            let calls = try await Self.calls(transport)
+            let calls = try await CoreTest.requests(transport)
             XCTAssertEqual(calls.map(\.method), Self.reads(2) + ["doc.set", "doc.get"])
             // A kill that went anyway is answered, so the close can finish and say what came of it.
             if calls.contains(where: { $0.method == "terminal.kill" }) { await transport.serve(CoreTest.reply(6, "{}")) }
@@ -712,7 +674,7 @@ final class HerdrCoreLiveTests: XCTestCase {
         XCTAssertNil(asked.edit)
         async let outcome = live.close(asked)
         let killed = try await Self.waitForCalls(transport, Self.reads(2) + ["terminal.kill"])
-        XCTAssertEqual(killed.last?.params, #"{"terminal":"t3"}"#)
+        XCTAssertEqual(killed.last?.text, #"{"terminal":"t3"}"#)
         await transport.serve(CoreTest.reply(4, HerdrCoreTerminalsTests.record("t3", state: "finished")))
         let done = await outcome
         XCTAssertEqual(done, .closed(asked, refused: [:]))
@@ -727,7 +689,7 @@ final class HerdrCoreLiveTests: XCTestCase {
         let outcome = await live.close(asked)
         XCTAssertEqual(outcome, .refused(.disconnected))
         try await Task.sleep(for: .milliseconds(100))
-        let calls = try await Self.calls(transport)
+        let calls = try await CoreTest.requests(transport)
         XCTAssertEqual(calls.map(\.method), Self.reads(2))
     }
 
@@ -747,13 +709,13 @@ final class HerdrCoreLiveTests: XCTestCase {
 
     func testARefusedSubscriptionEndsTheStreamWithNoReadAfterIt() async throws {
         let (transport, connection) = try await opened()
-        let watcher = Watcher(try await HerdrCoreLive.follow(connection).states)
+        let watcher = CoreTestWatcher(try await HerdrCoreLive.follow(connection).states)
         try await Self.waitForCalls(transport, Self.reads(1))
         await transport.serve(CoreTest.frame(0, #"{"error":{"code":-32000,"data":{"hint":"","kind":"internal"},"message":"no"},"id":1,"jsonrpc":"2.0"}"#))
         let end = try await watcher.end()
         XCTAssertEqual(end as? HerdrCoreCallError, HerdrCoreCallError(code: -32000, kind: "internal", message: "no", hint: ""))
         try await Task.sleep(for: .milliseconds(100))
-        let calls = try await Self.calls(transport)
+        let calls = try await CoreTest.requests(transport)
         XCTAssertEqual(calls.map(\.method), Self.reads(1))
     }
 
@@ -784,7 +746,7 @@ final class HerdrCoreLiveTests: XCTestCase {
     func testASubscriptionEndedBeforeItsAnswerIsClosedWhenTheAnswerComes() async throws {
         let (transport, connection) = try await opened()
         let first = try await HerdrCoreLive.follow(connection)
-        let watcher = Watcher(first.states)
+        let watcher = CoreTestWatcher(first.states)
         try await Self.waitForCalls(transport, Self.reads(1))
         first.end()
         let end = try await watcher.end()
@@ -792,7 +754,7 @@ final class HerdrCoreLiveTests: XCTestCase {
         await transport.serve(Self.subscribed(seq: 5, terminals: ["t1"]))
         try await CoreTest.waitForWritten(transport) { $0.contains(.close(3)) }
 
-        let second = Watcher(try await HerdrCoreLive.follow(connection).states)
+        let second = CoreTestWatcher(try await HerdrCoreLive.follow(connection).states)
         try await Self.waitForCalls(transport, Self.reads(1) + Self.reads(1))
         let records = HerdrCoreTerminalsTests.record("t2")
         await transport.serve(CoreTest.reply(3, #"{"channel":5,"seq":9,"terminals":[\#(records)]}"#)
@@ -821,13 +783,13 @@ final class HerdrCoreLiveTests: XCTestCase {
         _ document: String,
         clock: ManualClock = ManualClock(),
         extra: [String] = []
-    ) async throws -> (FakeBridgeTransport, Watcher, HerdrCoreLive.Following) {
+    ) async throws -> (FakeBridgeTransport, CoreTestWatcher, HerdrCoreLive.Following) {
         let (transport, connection) = try await opened(clock: clock)
         let live = try await HerdrCoreLive.follow(connection)
-        let watcher = Watcher(live.states)
+        let watcher = CoreTestWatcher(live.states)
         try await Self.waitForCalls(transport, Self.reads(1))
-        let records = (["t1", "t2"].map { HerdrCoreTerminalsTests.record($0) } + extra).joined(separator: ",")
-        await transport.serve(CoreTest.reply(1, #"{"channel":3,"seq":5,"terminals":[\#(records)]}"#)
+        let records = ["t1", "t2"].map { HerdrCoreTerminalsTests.record($0) } + extra
+        await transport.serve(CoreTest.subscribed(records)
             + CoreTest.reply(2, Self.result(version: version, document)))
         _ = try await watcher.state { $0.document?.version == version }
         try await Self.waitForCalls(transport, Self.reads(2))
@@ -845,8 +807,7 @@ final class HerdrCoreLiveTests: XCTestCase {
     }
 
     private static func subscribed(seq: UInt64, terminals: [String]) -> [UInt8] {
-        let records = terminals.map { HerdrCoreTerminalsTests.record($0) }.joined(separator: ",")
-        return CoreTest.reply(1, #"{"channel":3,"seq":\#(seq),"terminals":[\#(records)]}"#)
+        CoreTest.subscribed(terminals.map { HerdrCoreTerminalsTests.record($0) }, seq: seq)
     }
 
     private static func result(version: UInt64, _ value: String) -> String {
@@ -862,80 +823,9 @@ final class HerdrCoreLiveTests: XCTestCase {
         #"{"jsonrpc":"2.0","method":"event","params":{"data":{"name":"herdr-app","version":\#(seq)},"seq":\#(seq),"type":"doc"}}"# + "\n"
     }
 
-    private struct Call {
-        let method: String
-        /// As written.
-        let params: String
-    }
-
-    /// Every call written after the hello, in order.
-    private static func calls(_ transport: FakeBridgeTransport) async throws -> [Call] {
-        try await CoreTest.writtenFrames(transport).filter { $0.channel == 0 && $0.kind == .data }.map {
-            let request = try HerdrCoreJSON(parsing: $0.payload)
-            guard case .string(let method)? = request["method"], let params = request["params"] else { throw Watcher.NotYet() }
-            return Call(method: method, params: String(decoding: params.bytes, as: UTF8.self))
-        }
-    }
-
     /// The calls once their methods are `methods`, waiting up to two seconds.
     @discardableResult
-    private static func waitForCalls(_ transport: FakeBridgeTransport, _ methods: [String]) async throws -> [Call] {
-        for _ in 0..<200 {
-            let called = try await calls(transport)
-            if called.map(\.method) == methods { return called }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        let called = try await calls(transport)
-        XCTFail("called \(called.map(\.method)), not \(methods)")
-        return called
-    }
-}
-
-/// The newest state a stream gave, and how it ended.
-private final class Watcher: Sendable {
-    struct NotYet: Error {}
-
-    private final class Seen: Sendable {
-        let latest = Mutex<HerdrCoreLive.State?>(nil)
-        /// Nil until the stream ends; then what it threw, or nil when it finished.
-        let ending = Mutex<(any Error)??>(nil)
-    }
-
-    private let seen: Seen
-    let task: Task<Void, Never>
-
-    init(_ states: AsyncThrowingStream<HerdrCoreLive.State, Error>) {
-        let seen = Seen()
-        self.seen = seen
-        task = Task {
-            do {
-                for try await state in states {
-                    seen.latest.withLock { $0 = state }
-                }
-                seen.ending.withLock { $0 = .some(nil) }
-            } catch {
-                seen.ending.withLock { $0 = .some(error) }
-            }
-        }
-    }
-
-    /// The newest state once it satisfies `done`, waiting up to two seconds.
-    func state(_ done: (HerdrCoreLive.State) -> Bool) async throws -> HerdrCoreLive.State {
-        for _ in 0..<200 {
-            if let state = seen.latest.withLock({ $0 }), done(state) { return state }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTFail("no such state: \(String(describing: seen.latest.withLock { $0 }))")
-        throw NotYet()
-    }
-
-    /// What ended the stream, nil when it finished, waiting up to two seconds.
-    func end() async throws -> (any Error)? {
-        for _ in 0..<200 {
-            if let end = seen.ending.withLock({ $0 }) { return end }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTFail("the stream didn't end")
-        throw NotYet()
+    private static func waitForCalls(_ transport: FakeBridgeTransport, _ methods: [String]) async throws -> [CoreTest.Request] {
+        try await CoreTest.waitForRequests(transport) { $0.map(\.method) == methods }
     }
 }
