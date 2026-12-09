@@ -137,7 +137,8 @@ final class GhosttyKitRuntimeTests: XCTestCase {
         }
         func scroll(to row: UInt64) async throws {
             var state = ghostty_terminal_surface_interaction_state_s()
-            try await awaitPublication(on: layer) {
+            let expected = GhosttyIOSurfaceFrame.Place(top: top(), row: row, rowOffset: 0)
+            try await awaitPublishedPlace(on: layer, where: { $0 == expected }) {
                 XCTAssertEqual(
                     ghostty_terminal_surface_scroll_to_position(surface, row, 0, &state), GHOSTTY_TERMINAL_SURFACE_RESULT_OK
                 )
@@ -149,10 +150,6 @@ final class GhosttyKitRuntimeTests: XCTestCase {
         }
         try await scroll(to: 5)
         let before = top()
-        XCTAssertEqual(
-            GhosttyIOSurfaceFrame.publishedRows(in: layer)?.place,
-            GhosttyIOSurfaceFrame.Place(top: before, row: 5, rowOffset: 0)
-        )
 
         let older = try HerdrCorePane.defaultProducer(80, 24)
         XCTAssertEqual(
@@ -167,17 +164,14 @@ final class GhosttyKitRuntimeTests: XCTestCase {
         XCTAssertEqual(out.rows, 20)
         let after = top()
         XCTAssertNotEqual(after, before)
-        // The next picture shows the same rows, 25 below the new top, counted from either top.
-        try await awaitPublication(on: layer) { try fixture.requestFrame() }
-        let shown = try XCTUnwrap(GhosttyIOSurfaceFrame.publishedRows(in: layer)?.place)
-        XCTAssertTrue(shown.top == before || shown.top == after)
-        XCTAssertEqual(shown.top == before ? shown.row + 20 : shown.row, 25)
-
-        try await scroll(to: 3)
+        // The first picture drawn after counts the same rows, 25 below the new top, from the new.
+        try await awaitPublishedPlace(on: layer, where: { $0?.top == after }) { try fixture.requestFrame() }
         XCTAssertEqual(
             GhosttyIOSurfaceFrame.publishedRows(in: layer)?.place,
-            GhosttyIOSurfaceFrame.Place(top: after, row: 3, rowOffset: 0)
+            GhosttyIOSurfaceFrame.Place(top: after, row: 25, rowOffset: 0)
         )
+
+        try await scroll(to: 3)
     }
 
     func testPublishedRowsReadTheSecondLayoutOnly() throws {
@@ -363,6 +357,23 @@ final class GhosttyKitRuntimeTests: XCTestCase {
         // pipeline compilation, which can queue behind the renderer warmup
         // `ghostty_app_new` starts and take over 2 s.
         await fulfillment(of: [publication], timeout: 10)
+    }
+
+    /// Waits, after `perform`, for the layer to publish a picture whose place in the history `isExpected` takes; a
+    /// picture drawn before `perform` may publish first.
+    private func awaitPublishedPlace(
+        on layer: CALayer,
+        where isExpected: @escaping (GhosttyIOSurfaceFrame.Place?) -> Bool,
+        perform: () throws -> Void
+    ) async throws {
+        let publication = expectation(description: "renderer publishes the expected place")
+        publication.assertForOverFulfill = false
+        let observer = GhosttyFrameRowsObserver(layer: layer, following: .place) { rows in
+            if isExpected(rows?.place) { publication.fulfill() }
+        }
+        try perform()
+        await fulfillment(of: [publication], timeout: 10)
+        withExtendedLifetime(observer) {}
     }
 
     private func viewRendererLayer(_ view: UIView) -> CALayer? {
