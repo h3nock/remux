@@ -24,6 +24,8 @@ final class HerdrCoreLink {
         let hello: HerdrCoreHello
         /// Goes up with each new connection, so whatever was tied to an older one can tell.
         let generation: UInt64
+        /// The home folder asked in the hello's write, once core answers; nil when it didn't say.
+        let home: Task<String?, Never>
     }
 
     enum State {
@@ -45,8 +47,8 @@ final class HerdrCoreLink {
     private(set) var agents = HerdrCoreAgents()
     /// The home folder of the computer core runs on, as core's own environment has it, which core starts a terminal in
     /// for a caller from afar (core `exec.rs` `folder`) and the desktop takes as its own (app `window.rs` `home`): asked
-    /// in each connection's hello write, and when a new space needs it and doesn't have it. Nil until core said; it
-    /// stays while the link reaches that core.
+    /// in each connection's hello write, and again when a new space needs it and that ask didn't say it. Nil until core
+    /// said; it stays while the link reaches that core.
     private(set) var home: String?
 
     /// Called after `state` or `live` changes, for an owner that keeps something of them elsewhere.
@@ -253,7 +255,8 @@ final class HerdrCoreLink {
     /// it started in, with that one tab (`place`). A start core refused for good in the followed folder, as it refuses a
     /// folder that is gone, goes once more in the home folder, as the desktop's does (`run_following_folder`); each start
     /// goes once, and one core may yet start is unanswered. Nothing is asked, then or later, while the link isn't
-    /// connected and listed, or where it needs the home folder and core doesn't say it.
+    /// connected and listed, or where it needs the home folder and core doesn't say it. A home folder core hasn't said
+    /// yet is waited for from the hello's ask, and asked again only when that one didn't say it.
     func newSpace(
         named name: String,
         in folder: String?,
@@ -332,9 +335,11 @@ final class HerdrCoreLink {
         "Terminal failed to start (exit code \(code))"
     }
 
-    /// `home`, asked of core on `connected` when the link doesn't know it for that core.
+    /// `home` for the core on `connected`: as the link knows it, else core's answer to the hello's ask, once it comes;
+    /// asked again only when that one didn't say it.
     private func homeFolder(on connected: Connected) async -> String? {
         if homeCoreID == connected.hello.core.id, let home { return home }
+        if let home = await connected.home.value { return home }
         guard let asked = try? await Self.askHome(on: connected.connection) else { return nil }
         let home = await Self.home(from: asked)
         took(home, from: connected.hello.core.id)
@@ -474,11 +479,12 @@ final class HerdrCoreLink {
             let askedHome = try await Self.askHome(on: connection)
             let hello = try await connection.open()
             if isCurrent(attempt) {
-                connected(Connected(connection: connection, hello: hello, generation: attempt))
-                Task { [weak self] in
+                let home = Task { [weak self] in
                     let home = await Self.home(from: askedHome)
                     self?.took(home, from: hello.core.id)
+                    return home
                 }
+                connected(Connected(connection: connection, hello: hello, generation: attempt, home: home))
             }
             while isCurrent(attempt) {
                 if let followed { try await take(followed, from: hello, attempt) }
