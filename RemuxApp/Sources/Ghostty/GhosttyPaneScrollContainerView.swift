@@ -18,25 +18,6 @@ struct GhosttyPaneScrollPosition: Equatable {
     }
 }
 
-/// Where a scroll container's screen is in the surface it shows (`GhosttyManagedSurface.screenPlace`).
-struct GhosttyPaneScreenPlace: Equatable {
-    /// The surface's position at the screen's top edge.
-    let position: GhosttyPaneScrollPosition
-    /// The screen is at the surface's live rows, which move with its output.
-    let isAtLiveRows: Bool
-    /// Rows of the strip above the oldest row showing at the screen's top (`GhosttyEarlierOutputStrip`), the surface's
-    /// rows below them; 0 while the strip is out of view.
-    let rowsAbove: Double
-    /// A person's scroll of it is moving: a drag, a fling, or a return to the live rows.
-    let isMoving: Bool
-
-    /// The same rows at the same place on screen, wherever its live rows have moved.
-    func isSamePlace(as other: GhosttyPaneScreenPlace) -> Bool {
-        if isAtLiveRows || other.isAtLiveRows { return isAtLiveRows == other.isAtLiveRows }
-        return position.approximatelyEquals(other.position) && abs(rowsAbove - other.rowsAbove) < 0.000_001
-    }
-}
-
 enum GhosttyPaneScrollGeometry {
     static func position(for state: GhosttySurfaceScrollState) -> GhosttyPaneScrollPosition {
         let row = min(state.offset, state.maxRow)
@@ -187,14 +168,13 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     private var lastRemoteLinesFromBottom: UInt64?
     private static let remoteScrollIndicatorWindow: TimeInterval = 1
 
-    /// The strip above the oldest row, while the surface's history offers older output (`GhosttyEarlierOutputStrip`).
-    /// It sits in the scroll view's top inset, so it scrolls with the text and comes into view past the oldest row;
-    /// the surface's view stays at the top of the content meanwhile, its own rows not drawn there twice.
+    /// The strip above the oldest row, while a load of older output is on its way or one failed
+    /// (`GhosttyEarlierOutputStrip`). It sits in the scroll view's top inset, so it scrolls with the text and comes into
+    /// view past the oldest row; the surface's view stays at the top of the content meanwhile, its own rows not drawn
+    /// there twice.
     private var earlierOutputStrip: UIHostingController<GhosttyEarlierOutputStrip>?
     /// The strip's height, which the scroll view's top inset makes room for.
     private var earlierOutputStripHeight: CGFloat = 0
-    /// Some of the strip showed at the last scroll (`loadEarlierOutputOnArrival`).
-    private var isEarlierOutputInView = false
     /// While set, the strip's control gives way to what the screen shows over it, the strip keeping its room.
     var hidesEarlierOutput = false {
         didSet {
@@ -246,7 +226,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
             self.surface?.onStopScrolling = nil
             self.surface?.onScrollToLiveRows = nil
             self.surface?.onRendererRecoveryChange = nil
-            self.surface?.onScreenPlace = nil
+            self.surface?.onRowsAddedAbove = nil
             self.surface?.onEarlierOutputChange = nil
             resetViewportScrollInteractionState()
             self.surface = surface
@@ -273,9 +253,9 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
                 guard let self, self.surface === surface else { return }
                 self.synchronizeRendererRecovery()
             }
-            surface.onScreenPlace = { [weak self, weak surface] in
-                guard let self, let surface, self.surface === surface else { return nil }
-                return self.screenPlace(of: surface)
+            surface.onRowsAddedAbove = { [weak self, weak surface] count in
+                guard let self, let surface, self.surface === surface else { return }
+                self.rowsWereAddedAbove(count, in: surface)
             }
             surface.onEarlierOutputChange = { [weak self, weak surface] in
                 guard let self, self.surface === surface else { return }
@@ -324,7 +304,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         surface.onStopScrolling = nil
         surface.onScrollToLiveRows = nil
         surface.onRendererRecoveryChange = nil
-        surface.onScreenPlace = nil
+        surface.onRowsAddedAbove = nil
         surface.onEarlierOutputChange = nil
         self.surface = nil
         synchronizeEarlierOutput()
@@ -348,7 +328,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         }
 
         pinSurfaceToVisibleBounds()
-        loadEarlierOutputOnArrival()
+        loadEarlierOutputNearTop()
         guard !isApplyingProgrammaticUpdate else { return }
         guard surface?.scrollRoute == .viewport else { return }
 
@@ -373,12 +353,15 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
 
     func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
         guard scrollView === self.scrollView, isReturningToLiveRows else { return }
+        finishReturnToLiveRows()
+    }
+
+    private func finishReturnToLiveRows() {
         isReturningToLiveRows = false
         flushPendingViewportScrollOffset()
         // Output that came during the animation moved the live rows past where it ended.
         surface?.scrollViewportToBottom()
         synchronizeFromSurface()
-        surface?.scrollCameToRest()
     }
 
     /// Takes the pane to its live rows: with the scroll view's own animation, which a touch takes over as it does any
@@ -551,12 +534,11 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
                 cellHeight: cellHeight,
                 maxContentOffsetY: maxOffsetY
             )
-            // At the oldest row, the screen stays where the person left it in the strip above it as output comes while
-            // the strip shows the spinner or the circle: the surface's position can't say how much of the strip shows.
-            // An offered strip is empty, and its room stays above the screen at rest.
+            // At the oldest row, the screen stays where the person left it in the strip above it as output comes: the
+            // surface's position can't say how much of the strip shows.
             let current = scrollView.contentOffset.y
             if offsetY == 0, current < 0, current >= -scrollView.contentInset.top, surface.scrollState.offset == 0,
-               earlierOutputHoldsControl {
+               earlierOutputStrip != nil {
                 offsetY = current
             }
             applyProgrammaticContentOffset(CGPoint(x: 0, y: offsetY))
@@ -683,37 +665,22 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         isUserViewportScrolling = false
         isReturningToLiveRows = false
         synchronizeFromSurface()
-        surface?.scrollCameToRest()
     }
 
     private func finishUserViewportScroll() {
         flushPendingViewportScrollOffset()
         isUserViewportScrolling = false
         synchronizeFromSurface()
-        surface?.scrollCameToRest()
-    }
-
-    /// Where the screen is in `surface`, the one shown.
-    private func screenPlace(of surface: GhosttyManagedSurface) -> GhosttyPaneScreenPlace {
-        let cellHeight = cellHeight(for: surface)
-        let lead = max(0, -scrollView.contentOffset.y)
-        return GhosttyPaneScreenPlace(
-            position: GhosttyPaneScrollGeometry.position(for: surface.scrollState),
-            isAtLiveRows: !surface.scrollState.isScrolledBack && lead == 0,
-            rowsAbove: cellHeight > 0 && earlierOutputStrip != nil ? Double(lead / cellHeight) : 0,
-            // A finger resting on the screen without moving it isn't a scroll: the rows stay where they are.
-            isMoving: surface.scrollRoute == .viewport
-                && (isUserViewportScrolling || isReturningToLiveRows || scrollView.isDragging || scrollView.isDecelerating)
-        )
     }
 
     // MARK: - Earlier output
 
-    /// Shows the strip above the oldest row while the surface's history offers older output and scrolls on the phone,
-    /// and takes it away otherwise, the top inset with it. Taken away from the surface on screen while it shows, as
-    /// when core held nothing older, it fades as the rows slide up into its place, rather than jump there.
+    /// Shows the strip above the oldest row while a load of older output is on its way or one failed, over history
+    /// that scrolls on the phone, and takes it away otherwise, the top inset with it. Taken away from the surface on
+    /// screen while it shows, as when core held nothing older, it fades as the rows slide up into its place, rather than
+    /// jump there.
     private func synchronizeEarlierOutput(animated: Bool = false) {
-        guard let surface, let state = surface.earlierOutput else {
+        guard let surface, let state = surface.earlierOutput, state != .offered else {
             guard let strip = earlierOutputStrip else { return }
             earlierOutputStrip = nil
             earlierOutputStripHeight = 0
@@ -761,10 +728,10 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         strip.view.isHidden = !shown
         let inset = shown ? earlierOutputStripHeight : 0
         if scrollView.contentInset.top != inset {
-            // A strip showing the spinner or the circle wholly in view at rest stays so as its height changes with the
-            // text size, and shows again as its room comes back at rest at the oldest row, as a full-screen program
-            // gives the screen back there: the rows move instead.
-            let staysInView = inset > 0 && earlierOutputHoldsControl && !isActiveViewportScrollInteraction
+            // A strip wholly in view at rest stays so as its height changes with the text size, and shows again as its
+            // room comes back at rest at the oldest row, as a full-screen program gives the screen back there: the rows
+            // move instead.
+            let staysInView = inset > 0 && !isActiveViewportScrollInteraction
                 && scrollView.contentOffset.y <= 0.5 - scrollView.contentInset.top
             scrollView.contentInset.top = inset
             if staysInView {
@@ -773,26 +740,57 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         }
     }
 
-    /// The strip shows the spinner or the circle; offered, it is empty until a scroll brings it in and starts a load.
-    private var earlierOutputHoldsControl: Bool {
-        surface?.earlierOutput == .loading || surface?.earlierOutput == .failed
-    }
-
     /// Whether `view` is part of the strip's control, whose taps are its own, not the terminal's.
     func ownsEarlierOutputControl(_ view: UIView) -> Bool {
         earlierOutputStrip.map { view.isDescendant(of: $0.view) } ?? false
     }
 
-    /// A person's scroll starts a load of earlier output as it brings the strip above the oldest row into view: once per
-    /// arrival, since the strip then shows the load, and while the history offers one. Not the scroll view's own moves,
-    /// as the inset's at the terminal's first picture, nor a scroll within the strip already in view.
-    private func loadEarlierOutputOnArrival() {
-        let wasInView = isEarlierOutputInView
-        isEarlierOutputInView = earlierOutputStrip != nil && scrollView.contentOffset.y < -0.5
-        guard isEarlierOutputInView, !wasInView, isUserViewportScrolling, !isApplyingProgrammaticUpdate, let surface,
-              surface.scrollRoute == .viewport, surface.earlierOutput == .offered
+    /// A person's scroll that moves the screen nearer the top of the history than `GhosttyEarlierOutput.lead` starts a
+    /// load of older output while the history offers one, so it is in before the reader gets there. Not the scroll
+    /// view's own moves.
+    private func loadEarlierOutputNearTop() {
+        guard isUserViewportScrolling, !isApplyingProgrammaticUpdate, let surface, surface.scrollRoute == .viewport,
+              surface.earlierOutput == .offered
         else { return }
+        let cellHeight = cellHeight(for: surface)
+        guard cellHeight > 0, scrollView.contentOffset.y < CGFloat(GhosttyEarlierOutput.lead) * cellHeight else { return }
         surface.loadEarlierOutput()
+    }
+
+    /// `count` rows were added above the surface's oldest row, whose rows keep their place in it
+    /// (`GhosttyManagedSurface.rowsWereAddedAbove`): the content grows by them above, and the screen moves down by them
+    /// so it shows the same rows at the same place. A drag or a fling goes on from there, as the plain offset setter
+    /// keeps it; a return to the live rows goes on to where they are now; at rest, the screen keeps the part of the
+    /// strip that showed, now the added rows.
+    private func rowsWereAddedAbove(_ count: UInt64, in surface: GhosttyManagedSurface) {
+        let shift = CGFloat(count) * cellHeight(for: surface)
+        let offset = scrollView.contentOffset.y
+        lastSentViewportScrollPosition = lastSentViewportScrollPosition.map {
+            GhosttyPaneScrollPosition(row: $0.row + count, cellOffset: $0.cellOffset)
+        }
+        pendingContentOffset = pendingContentOffset.map { CGPoint(x: $0.x, y: $0.y + shift) }
+        // While a scroll moves, this grows the content alone.
+        surface.refreshInteractionState()
+        if isReturningToLiveRows {
+            withProgrammaticScrollSynchronization {
+                scrollView.setContentOffset(CGPoint(x: 0, y: offset + shift), animated: false)
+            }
+            let bottom = max(0, scrollView.contentSize.height - max(bounds.height, 1))
+            guard abs(scrollView.contentOffset.y - bottom) >= 1 else { return finishReturnToLiveRows() }
+            // The animation stopped above ends only once the one to the live rows now does.
+            isReturningToLiveRows = true
+            scrollView.setContentOffset(CGPoint(x: 0, y: bottom), animated: true)
+        } else if isActiveViewportScrollInteraction {
+            scrollView.contentOffset.y = offset + shift
+        } else if offset < 0, earlierOutputStrip != nil, let position = GhosttyPaneScrollGeometry.position(
+            forContentOffsetY: offset + shift,
+            cellHeight: cellHeight(for: surface),
+            displayScale: displayScale,
+            state: surface.scrollState,
+            maxContentOffsetY: max(0, scrollView.contentSize.height - max(bounds.height, 1))
+        ) {
+            surface.scrollToPosition(row: position.row, cellOffset: position.cellOffset)
+        }
     }
 
     @objc

@@ -121,10 +121,9 @@ final class GhosttyManagedSurface {
     var onScrollToLiveRows: ((_ animated: Bool) -> Void)?
     var onLocalSelectionGeometryChange: (() -> Void)?
     var onRendererRecoveryChange: (() -> Void)?
-    /// Set by the scroll container showing the surface, to say where its screen is (`screenPlace`).
-    var onScreenPlace: (() -> GhosttyPaneScreenPlace?)?
-    /// Set by the surface's owner, to hear when a person's scroll of it comes to rest.
-    var onScrollRest: (() -> Void)?
+    /// Set by the scroll container showing the surface, to keep the rows on screen where they are as rows are added
+    /// above the oldest (`rowsWereAddedAbove`).
+    var onRowsAddedAbove: ((_ count: UInt64) -> Void)?
 
     /// What the top of the terminal's history offers of older output, set by the surface's owner; nil where it offers
     /// none, as tmux and Herdr TUI panes, whose servers scroll their history.
@@ -225,27 +224,25 @@ final class GhosttyManagedSurface {
         onStopScrolling?()
     }
 
-    /// Where the screen showing the surface is in its history; nil while no scroll container shows it.
-    var screenPlace: GhosttyPaneScreenPlace? {
-        onScreenPlace?()
-    }
-
-    /// Said by the scroll container showing the surface: a person's scroll of it came to rest.
-    func scrollCameToRest() {
-        onScrollRest?()
-    }
-
-    /// A person's scroll reached the top of the history (`GhosttyPaneScrollContainerView`), or a person asked for older
+    /// A person's scroll came near the top of the history (`GhosttyPaneScrollContainerView`), or a person asked for older
     /// output.
     func loadEarlierOutput() {
         onLoadEarlierOutput?()
+    }
+
+    /// The terminal took `count` rows above its oldest, keeping the rows it showed on its rows: the scroll container
+    /// showing it moves with them, so they stay where they are on screen, and takes the terminal's new state.
+    func rowsWereAddedAbove(_ count: UInt64) {
+        guard count > 0 else { return }
+        guard let onRowsAddedAbove else { return refreshInteractionState() }
+        onRowsAddedAbove(count)
     }
 
     func prepareForPermanentRemoval() {
         onScrollStateChange = nil
         onStopScrolling = nil
         onScrollToLiveRows = nil
-        onScreenPlace = nil
+        onRowsAddedAbove = nil
         onEarlierOutputChange = nil
         setFocused(false)
         setVisible(false)

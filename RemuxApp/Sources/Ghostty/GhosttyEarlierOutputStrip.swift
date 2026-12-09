@@ -2,18 +2,22 @@ import SwiftUI
 
 /// What the top of a terminal's history offers (`GhosttyManagedSurface.earlierOutput`).
 enum GhosttyEarlierOutput: Equatable {
-    /// Older output may be loaded: a person's scroll that brings the strip above the oldest row into view starts a load.
+    /// Older output may be loaded: a person's scroll nearer the top than `lead` starts a load.
     case offered
     /// A load is on its way.
     case loading
-    /// A load didn't take the screen: none starts by itself until the terminal is attached again.
+    /// A load couldn't be done: none starts by itself until the terminal is attached again.
     case failed
+
+    /// How near the top of the history, in rows, a person's scroll starts a load, so the rows are in before the reader
+    /// gets there.
+    static let lead: UInt64 = 1_000
 }
 
-/// The strip above a terminal's oldest row, which scrolls with its text (`GhosttyPaneScrollContainerView`): the system's
-/// spinner at its middle while a load is on its way; after one failed, a small glass circle, as "Latest Output"'s, that
-/// asks for it again; nothing otherwise. It keeps its height as these come and go, so the rows below don't move. It
-/// gives way while a notice shows at the screen's top, where it would draw under it.
+/// The strip above a terminal's oldest row while a load is on its way or one failed, which scrolls with its text
+/// (`GhosttyPaneScrollContainerView`): the system's spinner at its middle while a load is on its way; after one failed,
+/// a small glass circle, as "Latest Output"'s, that asks for it again. It keeps its height as these come and go, so the
+/// rows below don't move. It gives way while a notice shows at the screen's top, where it would draw under it.
 struct GhosttyEarlierOutputStrip: View {
     let state: GhosttyEarlierOutput
     let isShown: Bool

@@ -317,13 +317,10 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     /// Called when the user scrolls a pane or the popup back, toward older content.
     var onScrollBack: (() -> Void)?
     /// Called when the way to the input surface's live rows is offered or withdrawn: offered as the reader scrolls its
-    /// own history toward them, withdrawn as they scroll back again, reach them, or another pane or the popup takes the
-    /// input.
+    /// own history toward them, withdrawn as they scroll back again, reach them, or another surface takes the input.
     var onLiveRowsOffer: ((Bool) -> Void)?
     private var offersLiveRows = false
-    /// The pane or popup the offer was made in, by its surface ID rather than its surface: a new surface showing the
-    /// same terminal there, as a load of earlier output's at the reader's place, keeps the offer.
-    private var liveRowsOfferSurfaceID: UUID?
+    private weak var liveRowsOfferSurface: GhosttyManagedSurface?
     /// While set, every pane's strip at the top of its history gives way to what the screen shows over it.
     var hidesEarlierOutput = false {
         didSet {
@@ -628,21 +625,21 @@ private final class GhosttyCompositeViewportContainerView: UIView,
 
     /// Offers the way to the input surface's live rows, or withdraws it, telling `onLiveRowsOffer` of a change.
     private func offerLiveRows(_ offered: Bool) {
-        let surfaceID = offered ? inputSurface?.id : nil
-        guard offered != offersLiveRows || surfaceID != liveRowsOfferSurfaceID else { return }
+        let surface = offered ? inputSurface : nil
+        guard offered != offersLiveRows || surface !== liveRowsOfferSurface else { return }
         offersLiveRows = offered
-        liveRowsOfferSurfaceID = surfaceID
+        liveRowsOfferSurface = surface
         onLiveRowsOffer?(offered)
     }
 
-    /// An offer outlasts neither the pane or popup it was made in taking the input nor the history showing there:
-    /// withdrawn after the update that moved either, since the screen's state can't change inside the update.
+    /// An offer outlasts neither the surface it was made for taking the input nor that surface's history: withdrawn
+    /// after the update that moved either, since the screen's state can't change inside the update.
     private func withdrawStaleLiveRowsOffer() {
         guard offersLiveRows else { return }
         let input = inputSurface
-        guard input?.id != liveRowsOfferSurfaceID || input?.scrollState.isScrolledBack != true else { return }
+        guard input !== liveRowsOfferSurface || input?.scrollState.isScrolledBack != true else { return }
         offersLiveRows = false
-        liveRowsOfferSurfaceID = nil
+        liveRowsOfferSurface = nil
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.offersLiveRows else { return }
             self.onLiveRowsOffer?(false)
