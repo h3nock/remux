@@ -107,7 +107,8 @@ enum TerminalRuntime {
         }
     }
 
-    /// Whether an ended session can be started again by its name: Remux makes no Herdr core space.
+    /// Whether an ended session can be started again by its name: a Herdr core session is one of core's spaces, saved
+    /// by its ids, which end with it.
     var canRestart: Bool {
         switch self {
         case .tmux, .herdr: true
@@ -1433,7 +1434,7 @@ final class RemuxRootModel: ObservableObject {
                 guard isCurrentSetupAction(action) else { return }
                 updateLibrary(reloadedLibrary)
                 finishSetupSession(action.setupID)
-                try activate(
+                activate(
                     server: server,
                     workspace: workspace,
                     sshAuth: updatedSSHAuth
@@ -1549,7 +1550,7 @@ final class RemuxRootModel: ObservableObject {
                 let sshAuth = try await resolveSSHAuth(for: server)
 
                 finishSetupSession(action.setupID)
-                try activate(
+                activate(
                     server: server,
                     workspace: submission.workspace,
                     sshAuth: sshAuth,
@@ -1763,12 +1764,7 @@ final class RemuxRootModel: ObservableObject {
         let flow = sessionOpenFlowID(workspace.id)
         var openedWorkspace = workspace
         openedWorkspace.lastOpenedAt = Date()
-        do {
-            try activate(server: server, workspace: openedWorkspace, sshAuth: sshAuth)
-        } catch {
-            GhosttyRuntimeTrace.flowEnd(flow, event: "model.connect.refused", fields: ["error": error.localizedDescription])
-            return
-        }
+        activate(server: server, workspace: openedWorkspace, sshAuth: sshAuth)
 
         do {
             try await dependencies.profileRepository.saveProfile(server: server, workspace: openedWorkspace)
@@ -2558,14 +2554,12 @@ final class RemuxRootModel: ObservableObject {
         )
     }
 
-    /// Every way into a session meets here, so a kind Remux doesn't open is refused here, before anything of it
-    /// starts.
     private func activate(
         server: SavedServer,
         workspace: SavedWorkspace,
         sshAuth: ResolvedSSHAuth,
         opening: SessionOpening = .attach
-    ) throws {
+    ) {
         let flow = sessionOpenFlowID(workspace.id)
         GhosttyRuntimeTrace.flowEvent(
             flow,
