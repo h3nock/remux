@@ -163,6 +163,10 @@ final class HerdrCoreLayoutDocumentTests: XCTestCase {
                        Self.stored.replacingOccurrences(of: #""id":"s2","tabs":[]}"#, with: #""id":"s2","tabs":[],"name":"logs"}"#))
         XCTAssertEqual(try Self.text(document.applying(.renameTab(id: "u", name: "x"))),
                        Self.stored.replacingOccurrences(of: #""type":"column"}}"#, with: #""type":"column"},"name":"x"}"#))
+        // The order a document's own writer gave its members stays, sorted or not, as in the desktop's.
+        let unsorted = try Self.read(#"{"value":\#(Self.desktopDocument),"version":7}"#)
+        XCTAssertEqual(try Self.text(unsorted.applying(.renameSpace(id: "s", name: "mine"))),
+                       Self.desktopDocument.replacingOccurrences(of: #""name":"work""#, with: #""name":"mine""#))
 
         let edited = try HerdrCoreLayoutDocument(value: try XCTUnwrap(document.applying(.renameTab(id: "t", name: "build"))), version: 7)
         XCTAssertEqual(edited.spaces.first?.tabs.map(\.name), ["build", ""])

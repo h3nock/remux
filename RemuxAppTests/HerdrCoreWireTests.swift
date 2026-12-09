@@ -230,7 +230,6 @@ extension HerdrCoreEventReader {
 struct CoreRecording {
     struct Expected: Decodable {
         struct Hello: Decodable {
-            let id: UInt64
             let version: String
             let core_id: String
             let core_name: String
@@ -426,15 +425,22 @@ enum CoreTest {
         var text: String { String(decoding: params.bytes, as: UTF8.self) }
     }
 
-    /// The calls written after the hello, in order; those of `method` alone when it's given.
+    /// What Remux wrote on channel 0 that isn't a whole call, which every frame there must be.
+    struct NotACall: Error, CustomStringConvertible {
+        let written: String
+        var description: String { "not a call: \(written)" }
+    }
+
+    /// The calls written after the hello, in order; those of `method` alone when it's given. Every frame written on
+    /// channel 0 is checked first, whatever `method` picks.
     static func requests(_ transport: FakeBridgeTransport, _ method: String? = nil) async throws -> [Request] {
-        try await writtenFrames(transport).filter { $0.channel == 0 && $0.kind == .data }.compactMap { frame in
+        try await writtenFrames(transport).filter { $0.channel == 0 && $0.kind == .data }.map { frame in
             let request = try HerdrCoreJSON(parsing: frame.payload)
-            guard case .string(let called)? = request["method"], method == nil || called == method,
-                  case .number(let id)? = request["id"], let id = UInt64(id)
-            else { return nil }
-            return Request(id: id, method: called, params: request["params"] ?? .null)
-        }
+            guard request["jsonrpc"] == .string("2.0"), case .string(let called)? = request["method"],
+                  case .number(let id)? = request["id"], let id = UInt64(id), let params = request["params"]
+            else { throw NotACall(written: String(decoding: frame.payload, as: UTF8.self)) }
+            return Request(id: id, method: called, params: params)
+        }.filter { method == nil || $0.method == method }
     }
 
     /// The calls written, those of `method` alone when it's given, once they satisfy `done`, waiting up to two seconds.
