@@ -642,8 +642,6 @@ final class RemuxRootModel: ObservableObject {
     )
     /// The terminal each Herdr core session showed last, which it shows again when it next opens.
     private var herdrCoreShownTerminals: [HerdrCoreSessionID: String] = [:]
-    /// The terminal area a session New Session made opens with (`herdrCoreStartSize()`), until its screen is made.
-    private var herdrCoreStartViewports: [HerdrCoreSessionID: (size: CGSize, scale: CGFloat)] = [:]
     /// The area a terminal has on screen now, whether one is shown or not (`updateTerminalArea`).
     private var terminalArea: (size: CGSize, scale: CGFloat)?
     // Keep the user's order across library reloads, including reads started before a move.
@@ -1593,9 +1591,7 @@ final class RemuxRootModel: ObservableObject {
                 let name = named.isEmpty ? HerdrCoreListing.folderName(folder, home: herdrCoreLinks.link(serverID)?.home) : named
                 let workspace = SavedWorkspace(serverID: serverID, backend: .herdrCore, sessionName: name, core: session)
                 guard let sshAuth = await signIn(server, for: workspace.id, by: { try await signing.value }) else { return }
-                herdrCoreStartViewports[session] = start?.viewport
-                await open(server: server, workspace: workspace, sshAuth: sshAuth)
-                herdrCoreStartViewports[session] = nil
+                await open(server: server, workspace: workspace, sshAuth: sshAuth, startViewport: start?.viewport)
                 // Once the session is saved, so that it is forgotten after, not saved again.
                 herdrCoreModel(of: workspace.id)?.made(with: terminal) { [weak self] in
                     self?.forgetClosedSpace(workspace.id)
@@ -1759,12 +1755,18 @@ final class RemuxRootModel: ObservableObject {
 
     /// Activates the session, then saves it as opened now. Activated before the bookkeeping so the screen builds while
     /// lastOpenedAt is saved and the library reloads. The awaits stay sequential in this call so a later delete or edit
-    /// cannot interleave with a dangling save and resurrect a removed profile.
-    private func open(server: SavedServer, workspace: SavedWorkspace, sshAuth: ResolvedSSHAuth) async {
+    /// cannot interleave with a dangling save and resurrect a removed profile. `startViewport` is the terminal area a
+    /// Herdr core session New Session made was started for (`herdrCoreStartSize()`).
+    private func open(
+        server: SavedServer,
+        workspace: SavedWorkspace,
+        sshAuth: ResolvedSSHAuth,
+        startViewport: (size: CGSize, scale: CGFloat)? = nil
+    ) async {
         let flow = sessionOpenFlowID(workspace.id)
         var openedWorkspace = workspace
         openedWorkspace.lastOpenedAt = Date()
-        activate(server: server, workspace: openedWorkspace, sshAuth: sshAuth)
+        activate(server: server, workspace: openedWorkspace, sshAuth: sshAuth, startViewport: startViewport)
 
         do {
             try await dependencies.profileRepository.saveProfile(server: server, workspace: openedWorkspace)
@@ -2558,7 +2560,8 @@ final class RemuxRootModel: ObservableObject {
         server: SavedServer,
         workspace: SavedWorkspace,
         sshAuth: ResolvedSSHAuth,
-        opening: SessionOpening = .attach
+        opening: SessionOpening = .attach,
+        startViewport: (size: CGSize, scale: CGFloat)? = nil
     ) {
         let flow = sessionOpenFlowID(workspace.id)
         GhosttyRuntimeTrace.flowEvent(
@@ -2576,7 +2579,7 @@ final class RemuxRootModel: ObservableObject {
         target.opening = opening
         let activeSession = ActiveTerminalSession(target: target)
         prepareTmuxTransport(for: target, reason: .activation)
-        replaceTerminalRuntime(for: activeSession)
+        replaceTerminalRuntime(for: activeSession, startViewport: startViewport)
         RemuxActiveSessionCollection.upsertActivatedSession(
             activeSession,
             in: &activeSessions
@@ -3192,7 +3195,8 @@ final class RemuxRootModel: ObservableObject {
     /// instead of retrying.
     private func replaceTerminalRuntime(
         for session: ActiveTerminalSession,
-        continuingHerdrRecovery: Bool = false
+        continuingHerdrRecovery: Bool = false,
+        startViewport: (size: CGSize, scale: CGFloat)? = nil
     ) {
         let previous = terminalRuntimes.first(where: {
             $0.key.workspaceID == session.id
@@ -3267,8 +3271,7 @@ final class RemuxRootModel: ObservableObject {
             )
             // As a Herdr replacement does: its screen reports a size only when the size changes. A session New Session
             // made starts at the area it was started for, so it attaches before its view measures.
-            let started = herdrCoreStartViewports.removeValue(forKey: core)
-            if let viewport = previousModel?.lastViewport ?? started {
+            if let viewport = previousModel?.lastViewport ?? startViewport {
                 model.prepareViewport(size: viewport.size, scale: viewport.scale)
             }
             runtime = .herdrCore(model)
