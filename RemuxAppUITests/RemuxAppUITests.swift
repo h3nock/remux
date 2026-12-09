@@ -3118,8 +3118,8 @@ final class RemuxAppUITests: XCTestCase {
                 // screen's top, without reaching it: bursts of fast flings past 20,000 points, single flings past
                 // 3,000, then short drags held at their end. `id`, a number: the bursts' speed in pixels a second (a
                 // long history's way to its top takes minutes at the fast speed's 750).
-                // where: marks the offset. approach: flings into the history at `id` pixels a second (40,000 by
-                // default), `seconds` apart, until the oldest row is `index` points (0, the top, by default) or less
+                // where: marks the offset. approach: flings into the history at `id` pixels a second (8,000 by
+                // default; much faster moves nothing), `seconds` apart, until the oldest row is `index` points (0, the top, by default) or less
                 // above the screen's top: a reader's quick way up, each fling waiting only for the last to settle.
                 // arrive: to the top from there. `text` "fling": a fast drag
                 // whose finger lifts 150 points before the oldest row reaches the screen's top, the rest coasting;
@@ -3148,7 +3148,7 @@ final class RemuxAppUITests: XCTestCase {
                     mark("where offset=\(offset().map { "\($0)" } ?? "-")")
                 } else if step.action == "approach" {
                     let target = CGFloat(step.index ?? 0)
-                    let fling = XCUIGestureVelocity(rawValue: CGFloat(step.id.flatMap(Double.init) ?? 40_000))
+                    let fling = XCUIGestureVelocity(rawValue: CGFloat(step.id.flatMap(Double.init) ?? 8_000))
                     var moves = 0
                     while let now = offset(), now > target, moves < 30 {
                         mark("approach offset=\(now)")
