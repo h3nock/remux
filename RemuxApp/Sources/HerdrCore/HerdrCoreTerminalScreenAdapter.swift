@@ -305,6 +305,10 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
     /// The terminal keeps its history on the phone (`HerdrCorePane.scrollbackBytes`), so reading it offers the way back.
     var offersLatestOutput: Bool { true }
 
+    /// Another client, as the desktop with a pane taller than the phone's screen, can hold the terminal at a grid with
+    /// more rows than the screen has; its prompt and newest rows stay on screen.
+    var slidesTallerGrid: Bool { true }
+
     func scrollFocusedPaneToLiveRows(animated: Bool) {
         managedSurface?.scrollToLiveRows(animated: animated)
     }
