@@ -152,8 +152,6 @@ final class HerdrCoreScreenModel {
         let attempt: Attempt
         /// The rows the terminal on screen held at the tap, its history and screen.
         let heldAtTap: UInt64
-        /// A person asked for it, rather than reached the top: its failure is said.
-        let isAsked: Bool
         /// Gives the load up if core's whole picture hasn't come `HerdrCoreEarlierOutput.pictureLimit` after core
         /// answered, and once it has, if the load hasn't taken over `HerdrCoreEarlierOutput.screenLimit` after the
         /// screen came to rest (`advanceLoad`).
@@ -168,17 +166,15 @@ final class HerdrCoreScreenModel {
         /// It has asked to take over from the attach on screen, or did.
         var isTakingOver = false
 
-        init(base: Attempt, attempt: Attempt, heldAtTap: UInt64, isAsked: Bool) {
+        init(base: Attempt, attempt: Attempt, heldAtTap: UInt64) {
             self.base = base
             self.attempt = attempt
             self.heldAtTap = heldAtTap
-            self.isAsked = isAsked
         }
     }
 
-    /// Why a load of earlier output didn't take the screen, for the trace, and for the notice of one a person asked for.
+    /// Why a load of earlier output didn't take the screen, for the trace.
     enum LoadFailure: Equatable {
-        case notConnected
         case connectionLost
         case refused(String)
         /// Core's whole picture didn't come: it dropped it, cut it short, or took too long.
@@ -1577,21 +1573,19 @@ final class HerdrCoreScreenModel {
         // output changes too, as a program leaves its alternate screen.
         if managed.earlierOutput != offer { terminalScreenAdapter.objectWillChange.send() }
         managed.earlierOutput = offer
-        managed.onLoadEarlierOutput = { [weak self] in self?.loadEarlierOutput(asked: $0) }
+        managed.onLoadEarlierOutput = { [weak self] in self?.loadEarlierOutput() }
         managed.onScrollRest = load == nil ? nil : { [weak self] in self?.advanceLoad(rested: true) }
     }
 
     /// A load of earlier output: a second attach of the terminal on screen asks core for the next step's rows of history
-    /// (`Load`). Nothing is asked while the terminal isn't live on the link: for a load a person asked for, the screen
-    /// says so; for one a scroll to the top started, the link's own state on screen says enough.
-    func loadEarlierOutput(asked: Bool = false) {
+    /// (`Load`). Nothing is asked while the terminal isn't live on the link, whose own state on screen says enough.
+    func loadEarlierOutput() {
         guard !stopped, load == nil, let attempt, let surface, attempt.terminal === surface.terminal,
               let state = surface.renderer.interactionState?.scrollState
         else { return }
         guard isInputAvailable, case .connected(let connected)? = link?.state, connected.generation == attempt.generation
         else {
             GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "load", fields: ["asked": "false"])
-            if asked { terminalScreenAdapter.presentFailure(Self.message(.notConnected)) }
             return
         }
         guard let step = HerdrCoreEarlierOutput.step(holding: state.total - state.len, screenRows: state.len) else {
@@ -1614,10 +1608,10 @@ final class HerdrCoreScreenModel {
             grid: attempt.grid,
             history: step
         )
-        let load = Load(base: attempt, attempt: loading, heldAtTap: state.total, isAsked: asked)
+        let load = Load(base: attempt, attempt: loading, heldAtTap: state.total)
         self.load = load
         GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "load", fields: [
-            "terminal": attempt.address, "history": "\(step)", "held": "\(state.total - state.len)", "requested": "\(asked)",
+            "terminal": attempt.address, "history": "\(step)", "held": "\(state.total - state.len)",
         ])
         Task { [weak self] in
             async let run: Void = pane.run()
@@ -1843,8 +1837,8 @@ final class HerdrCoreScreenModel {
         }
     }
 
-    /// The load didn't take the screen: nothing on screen changes, and the screen says why only for a load a person asked
-    /// for; none starts by itself again until the terminal is attached again (`Attempt.loadFailed`).
+    /// The load didn't take the screen: nothing on screen changes but the strip, whose circle asks for it again, whatever
+    /// started it; none starts by itself again until the terminal is attached again (`Attempt.loadFailed`).
     private func failLoad(_ load: Load, _ failure: LoadFailure) {
         guard self.load === load else { return }
         GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "loadFailed", fields: [
@@ -1853,21 +1847,7 @@ final class HerdrCoreScreenModel {
         self.load = nil
         load.base.loadFailed = true
         abandon(load)
-        if load.isAsked { terminalScreenAdapter.presentFailure(Self.message(failure)) }
         didChange()
-    }
-
-    /// What the screen says of a load a person asked for that didn't take the screen.
-    nonisolated static func message(_ failure: LoadFailure) -> String {
-        switch failure {
-        case .notConnected: "Earlier output wasn't loaded: not connected to Herdr core."
-        case .connectionLost: "Earlier output wasn't loaded: the connection to Herdr core dropped."
-        case .refused(let message): "Earlier output wasn't loaded: \(message)"
-        case .noPicture: "Earlier output wasn't loaded: Herdr core didn't send it."
-        case .placeNotFound: "Earlier output wasn't loaded: the rows on screen weren't found in it."
-        case .unreadable: "Earlier output wasn't loaded: the rows on screen couldn't be read."
-        case .renderer: "Earlier output wasn't loaded."
-        }
     }
 
     /// The load ends without a word: the attach it was for ended, or left it.

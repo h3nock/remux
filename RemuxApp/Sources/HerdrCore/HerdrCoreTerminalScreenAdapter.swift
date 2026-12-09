@@ -311,7 +311,7 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
 
     var loadFocusedPaneEarlierOutput: (() -> Void)? {
         guard let model, model.earlierOutput == .offered || model.earlierOutput == .failed else { return nil }
-        return { [weak model] in model?.loadEarlierOutput(asked: true) }
+        return { [weak model] in model?.loadEarlierOutput() }
     }
 
     func sendPasteToFocusedSurface(_ text: String) -> FocusedTerminalInputSubmissionResult {

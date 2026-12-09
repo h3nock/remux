@@ -733,7 +733,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
             return
         }
         let view = GhosttyEarlierOutputStrip(state: state, isShown: !hidesEarlierOutput) { [weak surface] in
-            surface?.loadEarlierOutput(asked: true)
+            surface?.loadEarlierOutput()
         }
         if let strip = earlierOutputStrip {
             strip.rootView = view

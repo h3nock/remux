@@ -932,9 +932,9 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(attaches.count, 3, "a load started by itself after one failed")
     }
 
-    /// After a load that started by itself failed, one a person asks for still starts, and its failure is said, as the
-    /// first's wasn't.
-    func testALoadAskedForAfterAFailureSaysWhyItFailed() async throws {
+    /// After a load that started by itself failed, one a person asks for from the circle still starts, and fails as the
+    /// first did: the circle again, without a word.
+    func testALoadAskedForAfterAFailureFailsWithTheCircleAlone() async throws {
         let harness = try await makeHarness()
         let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
         try await hostViewport(harness)
@@ -947,15 +947,13 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         try await Self.waitUntil("the refused load didn't fail") { managed.earlierOutput == .failed }
         XCTAssertNil(Self.failureNotice(harness))
 
-        harness.model.loadEarlierOutput(asked: true)
+        managed.loadEarlierOutput()
         XCTAssertEqual(managed.earlierOutput, .loading)
         let asked = try await Self.call(harness.transport, "terminal.attach", index: 2)
         XCTAssertEqual(asked.params["history"] as? Int, 5_000)
         await harness.transport.serve(CoreTest.frame(0, #"{"error":\#(refusal),"id":\#(asked.id),"jsonrpc":"2.0"}"#))
-        try await Self.waitUntil("the asked load's failure wasn't said") {
-            Self.failureNotice(harness) == "Earlier output wasn't loaded: t1 is busy"
-        }
-        XCTAssertEqual(managed.earlierOutput, .failed)
+        try await Self.waitUntil("the asked load didn't fail") { managed.earlierOutput == .failed }
+        XCTAssertNil(Self.failureNotice(harness), "the asked load's failure was said")
     }
 
     /// A program that takes the screen takes the strip's room, and gives it back as it ends: a reader it left at the
@@ -1084,9 +1082,8 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(load.params["history"] as? Int, 5_000)
         let refusal = #"{"code":-32000,"data":{"hint":"try again","kind":"unavailable"},"message":"t1 is busy"}"#
         await harness.transport.serve(CoreTest.frame(0, #"{"error":\#(refusal),"id":\#(load.id),"jsonrpc":"2.0"}"#))
-        try await Self.waitUntil("the asked load's failure wasn't said") {
-            Self.failureNotice(harness) == "Earlier output wasn't loaded: t1 is busy"
-        }
+        try await Self.waitUntil("the asked load didn't fail") { managed.earlierOutput == .failed }
+        XCTAssertNil(Self.failureNotice(harness), "the asked load's failure was said")
         XCTAssertNotNil(adapter.loadFocusedPaneEarlierOutput, "no action after a load failed")
     }
 
@@ -1195,8 +1192,8 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(offers, [true, false])
     }
 
-    /// A load that fails changes nothing on screen and says nothing, as a load nobody asked for: the top of the history
-    /// then starts none by itself until the terminal is attached again. One that brings nothing older than the terminal
+    /// A load that fails changes nothing on screen and says nothing: the top of the history then starts none by itself
+    /// until the terminal is attached again. One that brings nothing older than the terminal
     /// on screen holds takes the strip away.
     func testALoadThatFailsOrBringsNothingOlderLeavesTheScreenAsItWas() async throws {
         let harness = try await makeHarness()
@@ -1213,7 +1210,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         let refusal = #"{"code":-32000,"data":{"hint":"try again","kind":"unavailable"},"message":"t1 is busy"}"#
         await harness.transport.serve(CoreTest.frame(0, #"{"error":\#(refusal),"id":\#(refused.id),"jsonrpc":"2.0"}"#))
         try await Self.waitUntil("the refused load didn't fail") { managed.earlierOutput == .failed }
-        XCTAssertNil(Self.failureNotice(harness), "a load nobody asked for was said to fail")
+        XCTAssertNil(Self.failureNotice(harness), "a failed load was said")
 
         managed.loadEarlierOutput()
         let elsewhere = try await Self.call(harness.transport, "terminal.attach", index: 2)
@@ -1257,7 +1254,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
             + CoreTest.paint(9, "\u{18}\u{1b}[H\u{1b}[2Jrow 6000\r\n$ "))
         try await Self.waitUntil("the load whose picture was cut short didn't fail") { managed.earlierOutput == .failed }
         try await CoreTest.waitForWritten(harness.transport) { $0.contains(.close(9)) }
-        XCTAssertNil(Self.failureNotice(harness), "a load nobody asked for was said to fail")
+        XCTAssertNil(Self.failureNotice(harness), "a failed load was said")
         XCTAssertTrue(harness.model.surface?.renderer === renderer, "the terminal on screen went")
         XCTAssertEqual(renderer.viewportRows(), reading, "the rows on screen moved")
     }
