@@ -141,6 +141,13 @@ protocol GhosttyTerminalInputModeling: ObservableObject {
     /// Brings the focused pane back from its history to its live rows, as typing into it would.
     func returnFocusedPaneToLiveRows()
 
+    /// Whether the screen offers "Latest Output", the way back to the focused pane's live rows, as the person reads its
+    /// history on the phone toward them.
+    var offersLatestOutput: Bool { get }
+
+    /// Takes the focused pane to its live rows, as "Latest Output" does: with a scroll's animation, or at once.
+    func scrollFocusedPaneToLiveRows(animated: Bool)
+
     @discardableResult
     func sendPasteToFocusedSurface(_ text: String) -> FocusedTerminalInputSubmissionResult
 
@@ -202,6 +209,12 @@ protocol GhosttyTerminalInputModeling: ObservableObject {
 extension GhosttyTerminalInputModeling {
     func selectedText(in surfaceID: UUID) async -> String? {
         await selectedText(in: surfaceID, reportResult: true)
+    }
+
+    var offersLatestOutput: Bool { false }
+
+    func scrollFocusedPaneToLiveRows(animated: Bool) {
+        returnFocusedPaneToLiveRows()
     }
 }
 

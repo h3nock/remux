@@ -1,4 +1,5 @@
 import GhosttyKit
+import SwiftUI
 import UIKit
 import XCTest
 @testable import Remux
@@ -206,6 +207,31 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertFalse(harness.log.states[reported...].contains(.reconnecting(.transportLoss)), "said it reconnects")
     }
 
+    /// A return core answered soon, whose picture takes longer than the cue's time to come on a slow link, says nothing
+    /// on the way either: the connection is there, and the last picture stays without input until the new one is in.
+    func testAReturnWhosePictureComesSlowlyNeverSaysReconnecting() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4)
+        Self.appLeaves(harness)
+        let reported = harness.log.states.count
+
+        Self.appReturns(harness)
+        let attach = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        let columns = try XCTUnwrap(attach.params["cols"] as? Int), rows = try XCTUnwrap(attach.params["rows"] as? Int)
+        let attached = #"{"automatic_input":true,"channel":9,"resize_notifications":false,"terminal":{"address":"t1","cols":\#(columns),"rows":\#(rows)}}"#
+        await harness.transport.serve(CoreTest.reply(attach.id, attached) + CoreTest.frame(9, "\u{18}1\r\n2\r\n"))
+        try await Task.sleep(for: HerdrCoreScreenModel.cueDelay + .milliseconds(200))
+        XCTAssertFalse(harness.model.isReconnecting)
+        XCTAssertFalse(harness.model.isInputAvailable, "the last picture took input")
+        XCTAssertTrue(harness.model.surface?.renderer === shown, "the picture showed before it was in")
+
+        await harness.transport.serve(CoreTest.paint(9, "$ back"))
+        try await Self.waitUntil("the terminal didn't come back") {
+            harness.model.isInputAvailable && harness.model.surface?.renderer !== shown
+        }
+        XCTAssertFalse(harness.log.states[reported...].contains(.reconnecting(.transportLoss)), "said it reconnects")
+    }
+
     /// A terminal that went while the app was away is refused on return, and once the link lists again the screen
     /// moves to its neighbour, as it does when one goes between being listed and being attached.
     func testATerminalThatWentWhileAwayGivesWayToItsNeighbourOnReturn() async throws {
@@ -410,7 +436,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         // Its first chunk makes its renderer, which draws only in a window: on screen, not drawn yet.
         let columns = try XCTUnwrap(again.params["cols"] as? Int), rows = try XCTUnwrap(again.params["rows"] as? Int)
         let attached = #"{"automatic_input":true,"channel":7,"resize_notifications":false,"terminal":{"address":"t1","cols":\#(columns),"rows":\#(rows)}}"#
-        await harness.transport.serve(CoreTest.reply(again.id, attached) + CoreTest.frame(7, "$ "))
+        await harness.transport.serve(CoreTest.reply(again.id, attached) + CoreTest.paint(7, "$ "))
         try await Self.waitUntil("no renderer") { harness.model.surface != nil }
         XCTAssertNotEqual(harness.model.presentation, .ready)
         XCTAssertTrue(Self.navigation(adapter).isTabsEnabled, "the Tabs went before the terminal drew")
@@ -435,7 +461,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         // Its first chunk makes its renderer, which draws only in a window: on screen, not drawn yet.
         let columns = try XCTUnwrap(attach.params["cols"] as? Int), rows = try XCTUnwrap(attach.params["rows"] as? Int)
         let attached = #"{"automatic_input":true,"channel":4,"resize_notifications":false,"terminal":{"address":"t1","cols":\#(columns),"rows":\#(rows)}}"#
-        await harness.transport.serve(CoreTest.reply(attach.id, attached) + CoreTest.frame(4, "$ "))
+        await harness.transport.serve(CoreTest.reply(attach.id, attached) + CoreTest.paint(4, "$ "))
         try await Self.waitUntil("no renderer") { harness.model.surface != nil }
         XCTAssertNotEqual(harness.model.presentation, .ready)
         XCTAssertFalse(Self.navigation(adapter).isTabsEnabled, "the Tabs came before the first frame")
@@ -544,6 +570,116 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(after.count, 1, "the phone answered core's size")
     }
 
+    // MARK: - Scrolling
+
+    /// The terminal's scroll follows its output with no touch between, as a tmux pane's does: rows that scroll off are
+    /// history to scroll through, a program that takes the screen takes a scroll as the cursor's, and one that takes
+    /// the mouse takes it as the wheel.
+    func testTheTerminalsScrollFollowsItsOutput() async throws {
+        let harness = try await makeHarness()
+        let renderer = try await shownTerminal(harness, "t1", channel: 4)
+        let surface = try XCTUnwrap(renderer.managedSurface)
+        XCTAssertEqual(surface.scrollState.maxRow, 0)
+
+        await harness.transport.serve(CoreTest.frame(4, (1...200).map { "\($0)\r\n" }.joined()))
+        try await Self.waitUntil("no history to scroll") { surface.scrollState.maxRow > 100 }
+        XCTAssertEqual(surface.scrollRoute, .viewport)
+        await harness.transport.serve(CoreTest.frame(4, "\u{1b}[?1049h"))
+        try await Self.waitUntil("the program didn't take the scroll") { surface.scrollRoute == .altScreenCursor }
+        await harness.transport.serve(CoreTest.frame(4, "\u{1b}[?1000h"))
+        try await Self.waitUntil("the program didn't take the wheel") { surface.scrollRoute == .mouseReport }
+    }
+
+    /// "Latest Output" is offered as the reader scrolls the terminal's history back down toward its live rows, and
+    /// withdrawn as they scroll back up again or reach the live rows, whether they scroll there or take it there; taken,
+    /// it brings them there with the scroll's animation, or at once.
+    func testLatestOutputIsOfferedWhileTheReaderScrollsTowardTheLiveRows() async throws {
+        let harness = try await makeHarness()
+        let renderer = try await shownTerminal(harness, "t1", channel: 4)
+        let surface = try XCTUnwrap(renderer.managedSurface)
+        let adapter = harness.model.terminalScreenAdapter
+        XCTAssertTrue(adapter.offersLatestOutput)
+        await harness.transport.serve(CoreTest.frame(4, (1...200).map { "\($0)\r\n" }.joined()))
+        try await Self.waitUntil("no history to scroll") { surface.scrollState.maxRow > 100 }
+        var offers: [Bool] = []
+        let host = UIHostingController(rootView: GhosttyCompositeViewportView(
+            surfaceLookup: adapter.terminalManagedSurfaceLookup,
+            projection: adapter.terminalScreenPresentationProjection.viewport,
+            onLiveRowsOffer: { offers.append($0) },
+            terminalTheme: TerminalTheme.allCases[0],
+            trackpadDriver: GhosttyKeyboardCursorTrackpadDriver(),
+            onSurfaceTap: nil,
+            onPreviewSelection: nil,
+            onWindowSwipe: nil,
+            sendKeyEventToSurface: { _, _ in false },
+            isMouseCaptured: { _ in false },
+            submitMouseButton: nil,
+            submitMousePosition: nil,
+            submitMouseScroll: nil,
+            selectionSource: nil
+        ))
+        host.safeAreaRegions = []
+        let window = UIWindow(frame: CGRect(origin: .zero, size: Self.screen))
+        window.rootViewController = host
+        window.isHidden = false
+        windows.append(window)
+        try await Task.sleep(for: .milliseconds(100))
+        host.view.layoutIfNeeded()
+        var ancestor = surface.view.superview
+        while let view = ancestor, !(view is GhosttyPaneScrollContainerView) { ancestor = view.superview }
+        let container = try XCTUnwrap(ancestor as? GhosttyPaneScrollContainerView, "the area doesn't show the terminal")
+        let scrollView = try XCTUnwrap(
+            container.subviews.compactMap { $0 as? UIScrollView }.first { !($0 is GhosttyScrollPhysicsView) }
+        )
+        func drag(_ points: CGFloat) {
+            container.scrollViewWillBeginDragging(scrollView)
+            scrollView.contentOffset.y += points
+            container.scrollViewDidEndDragging(scrollView, willDecelerate: false)
+        }
+
+        drag(-600)
+        XCTAssertTrue(surface.scrollState.isScrolledBack)
+        XCTAssertEqual(offers, [], "offered scrolling back")
+        drag(200)
+        XCTAssertEqual(offers, [true])
+        drag(100)
+        XCTAssertEqual(offers, [true], "offered again")
+        drag(-50)
+        XCTAssertEqual(offers, [true, false])
+        drag(50)
+        XCTAssertEqual(offers, [true, false, true])
+        adapter.scrollFocusedPaneToLiveRows(animated: false)
+        XCTAssertFalse(surface.scrollState.isScrolledBack)
+        XCTAssertEqual(offers, [true, false, true, false])
+
+        drag(-600)
+        drag(300)
+        XCTAssertEqual(offers.last, true)
+        adapter.scrollFocusedPaneToLiveRows(animated: true)
+        XCTAssertTrue(surface.scrollState.isScrolledBack, "the animation jumped")
+        try await Self.waitUntil("the animation didn't reach the live rows") { !surface.scrollState.isScrolledBack }
+        XCTAssertEqual(offers.last, false)
+        drag(scrollView.contentSize.height)
+        XCTAssertEqual(offers.last, false, "offered at the live rows")
+
+        // Taken while a fling still coasts toward the live rows, it stops the fling, as input does, so the coasting
+        // doesn't carry the pane back into history.
+        drag(-600)
+        container.scrollViewWillBeginDragging(scrollView)
+        scrollView.contentOffset.y += 200
+        container.scrollViewDidEndDragging(scrollView, willDecelerate: true)
+        // The display link takes the scroll to the terminal.
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(offers.last, true)
+        scrollView.contentOffset.y += 40
+        adapter.scrollFocusedPaneToLiveRows(animated: true)
+        try await Self.waitUntil("the animation didn't reach the live rows") { !surface.scrollState.isScrolledBack }
+        container.scrollViewDidEndDecelerating(scrollView)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(surface.scrollState.isScrolledBack, "the fling carried the pane back into history")
+        XCTAssertEqual(offers.last, false)
+    }
+
     // MARK: - A program's copy
 
     /// A program's copy in the terminal on screen goes on the iPhone clipboard, as on the desktop, without a notice.
@@ -605,7 +741,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(harness.log.states.last, .reconnecting(.transportLoss))
 
         let attached = #"{"automatic_input":true,"channel":9,"resize_notifications":false,"terminal":{"address":"t1","cols":\#(phone.columns),"rows":\#(phone.rows)}}"#
-        await second.serve(CoreTest.reply(attach.id, attached) + CoreTest.frame(9, "$ again"))
+        await second.serve(CoreTest.reply(attach.id, attached) + CoreTest.paint(9, "$ again"))
         try await Self.waitUntil("the terminal didn't come back") {
             harness.model.isInputAvailable && harness.model.surface?.renderer !== shown
         }
@@ -644,7 +780,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         let attach = try await Self.call(third, "terminal.attach")
         XCTAssertEqual(attach.params["terminal"] as? String, "t1")
         let attached = #"{"automatic_input":true,"channel":9,"resize_notifications":false,"terminal":{"address":"t1","cols":\#(phone.columns),"rows":\#(phone.rows)}}"#
-        await third.serve(CoreTest.reply(attach.id, attached) + CoreTest.frame(9, "$ back"))
+        await third.serve(CoreTest.reply(attach.id, attached) + CoreTest.paint(9, "$ back"))
         try await Self.waitUntil("the terminal didn't come back") {
             harness.model.isInputAvailable && harness.model.surface?.renderer !== shown
         }
@@ -671,7 +807,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(adapter.sendInputToFocusedSurface("c"), .transportUnavailable, "typed before the attach drew")
 
         let attached = #"{"automatic_input":true,"channel":9,"resize_notifications":false,"terminal":{"address":"t1","cols":\#(phone.columns),"rows":\#(phone.rows)}}"#
-        await second.serve(CoreTest.reply(attach.id, attached) + CoreTest.frame(9, "$ "))
+        await second.serve(CoreTest.reply(attach.id, attached) + CoreTest.paint(9, "$ "))
         try await Self.waitUntil("the terminal didn't come back") { harness.model.isInputAvailable }
         try await Self.assertNoInput(second)
         try await Self.assertNoInput(harness.transport)
@@ -1819,7 +1955,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(attach.params["terminal"] as? String, address)
         let columns = try XCTUnwrap(attach.params["cols"] as? Int), rows = try XCTUnwrap(attach.params["rows"] as? Int)
         let attached = #"{"automatic_input":true,"channel":\#(channel),"resize_notifications":false,"terminal":{"address":"\#(address)","cols":\#(columns),"rows":\#(rows)}}"#
-        await harness.transport.serve(CoreTest.reply(attach.id, attached) + CoreTest.frame(channel, "$ "))
+        await harness.transport.serve(CoreTest.reply(attach.id, attached) + CoreTest.paint(channel, "$ "))
         try await Self.waitUntil("no renderer") { harness.model.surface != nil }
         let renderer = try XCTUnwrap(harness.model.surface?.renderer)
         let window = UIWindow(frame: CGRect(origin: .zero, size: Self.screen))
@@ -1886,7 +2022,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
     private static func answer(_ attach: Call, on transport: FakeBridgeTransport, channel: UInt32, _ text: String) async {
         let columns = attach.params["cols"] as? Int ?? 0, rows = attach.params["rows"] as? Int ?? 0
         let attached = #"{"automatic_input":true,"channel":\#(channel),"resize_notifications":false,"terminal":{"address":"t1","cols":\#(columns),"rows":\#(rows)}}"#
-        await transport.serve(CoreTest.reply(attach.id, attached) + CoreTest.frame(channel, text))
+        await transport.serve(CoreTest.reply(attach.id, attached) + CoreTest.paint(channel, text))
     }
 
     /// Answers the read of the layout a connection makes once its subscription has answered, with the layout of the

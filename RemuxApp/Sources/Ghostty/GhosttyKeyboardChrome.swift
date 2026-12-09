@@ -921,6 +921,38 @@ private struct GhosttyChromeDockButtonStyle: ButtonStyle {
     }
 }
 
+/// "Latest Output": over a terminal whose history a person reads toward its live rows, the way back to them, centred
+/// above the toolbar. The system's own round button, glass from iOS 26 and bordered on a material before it, showing
+/// only its arrow; its name is what VoiceOver reads.
+struct GhosttyLatestOutputButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button("Latest Output", systemImage: "arrow.down", action: action)
+            .labelStyle(.iconOnly)
+            .buttonBorderShape(.circle)
+            // Regular is smaller than a 44 pt touch target at the default text size.
+            .controlSize(.large)
+            .modifier(SystemStyle())
+            .accessibilityIdentifier("terminal.latestOutput")
+    }
+
+    private struct SystemStyle: ViewModifier {
+        @ViewBuilder
+        func body(content: Content) -> some View {
+            if #available(iOS 26.0, *) {
+                content.buttonStyle(.glass)
+            } else {
+                // As floating controls were before Liquid Glass: on the regular material, its arrow in the label colour.
+                content
+                    .buttonStyle(.bordered)
+                    .tint(.primary)
+                    .background(.regularMaterial, in: Circle())
+            }
+        }
+    }
+}
+
 extension View {
     /// The toolbar's glass: tinted Liquid Glass with its hairline and shadow, or a solid fill before iOS 26.
     /// `isInteractive` lets the glass answer touches, as the toolbar's buttons do.

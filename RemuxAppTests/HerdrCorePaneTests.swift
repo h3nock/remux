@@ -1,4 +1,5 @@
 import GhosttyKit
+import UIKit
 import Synchronization
 import XCTest
 @testable import Remux
@@ -16,7 +17,7 @@ final class HerdrCorePaneTests: XCTestCase {
         _ = try GhosttyKitRuntime()
     }
 
-    func testAttachesAsATypingViewerAtTheScreensSizeWithItsDisplayAndNoHistory() async throws {
+    func testAttachesAsATypingViewerAtTheScreensSizeWithItsDisplayAndTheDesktopsHistory() async throws {
         let (transport, connection) = try await opened()
         let pane = HerdrCorePane(
             connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display, copies: true
@@ -31,7 +32,7 @@ final class HerdrCorePaneTests: XCTestCase {
         XCTAssertEqual(params["terminal"] as? String, "t1")
         XCTAssertEqual(params["cols"] as? Int, 50)
         XCTAssertEqual(params["rows"] as? Int, 41)
-        XCTAssertEqual(params["history"] as? Int, 0)
+        XCTAssertEqual(params["history"] as? Int, 2_000)
         XCTAssertNil(params["observe"], "a typing viewer")
         let display = try XCTUnwrap(params["display"] as? [String: Any])
         XCTAssertEqual(display["fg"] as? String, "#ffffff")
@@ -40,8 +41,8 @@ final class HerdrCorePaneTests: XCTestCase {
     }
 
     /// Chunks go into the terminal in the order core sent them; core hears "send more" once 64 KiB are in; the
-    /// terminal is handed over once, after the first chunk, at the grid core drew it for: the grid the attach asked,
-    /// which core applies before it paints (`viewers.rs` `attach`), whatever the record it read after.
+    /// terminal is handed over once, when core's picture is in it, at the grid core drew it for: the grid the attach
+    /// asked, which core applies before it paints (`viewers.rs` `attach`), whatever the record it read after.
     func testFeedsInOrderCreditsIn64KiBStepsAndHandsTheTerminalOverOnce() async throws {
         let (transport, connection) = try await opened()
         let producers = CorePaneProducers()
@@ -54,13 +55,13 @@ final class HerdrCorePaneTests: XCTestCase {
         let big = [UInt8](repeating: UInt8(ascii: "x"), count: 40_000)
         try await Self.waitForTheAttach(transport)
         await transport.serve(CoreTest.reply(1, Self.attached(channel: 4, columns: 50, rows: 40)))
-        await transport.serve(CoreTest.frame(4, "paint") + CoreTest.frame(4, big) + CoreTest.frame(4, big))
+        await transport.serve(CoreTest.paint(4, "paint") + CoreTest.frame(4, big) + CoreTest.frame(4, big))
 
         let first = await Self.next(pane.updates)
         guard case .terminal(_, let columns, let rows) = first else { return XCTFail("got \(String(describing: first))") }
         let written = try await CoreTest.waitForWritten(transport) { $0.contains { $0.kind == .credit } }
-        XCTAssertEqual(written.filter { $0.kind == .credit }, [.credit(4, count: 80_005)])
-        XCTAssertEqual(producers.fed, [Array("paint".utf8), big, big])
+        XCTAssertEqual(written.filter { $0.kind == .credit }, [.credit(4, count: 80_013)])
+        XCTAssertEqual(producers.fed, [Array(CoreTest.painted("paint").utf8), big, big])
         XCTAssertEqual(producers.sizes, [[50, 41]])
         XCTAssertFalse(written.contains { $0.kind == .resize }, "core heard the grid it was asked for again")
         XCTAssertEqual([columns, rows], [50, 41])
@@ -79,7 +80,7 @@ final class HerdrCorePaneTests: XCTestCase {
         let running = Task { await pane.run() }
         defer { running.cancel() }
         let attach = try await Self.waitForTheAttach(transport)
-        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 4, columns: 50, rows: 41)) + CoreTest.frame(4, "paint"))
+        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 4, columns: 50, rows: 41)) + CoreTest.paint(4, "paint"))
         _ = await Self.next(pane.updates)
 
         await transport.serve(CoreTest.frame(4, "before") + CoreTest.frame(3, Self.sized(6, columns: 132, rows: 40))
@@ -91,7 +92,7 @@ final class HerdrCorePaneTests: XCTestCase {
 
         withExtendedLifetime(subscription) {}
         XCTAssertEqual(producers.log, [
-            .size(50, 41), .feed(Array("paint".utf8)), .feed(Array("before".utf8)), .size(132, 40), .feed(Array("after".utf8)),
+            .size(50, 41), .feed(Array(CoreTest.painted("paint").utf8)), .feed(Array("before".utf8)), .size(132, 40), .feed(Array("after".utf8)),
         ])
         let sent = try await CoreTest.writtenFrames(transport).filter { $0.channel == 4 && $0.kind != .credit }
         XCTAssertEqual(sent, [], "the phone answered core's size")
@@ -111,7 +112,7 @@ final class HerdrCorePaneTests: XCTestCase {
         let running = Task { await pane.run() }
         defer { running.cancel() }
         let attach = try await Self.waitForTheAttach(transport)
-        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 4, columns: 50, rows: 41)) + CoreTest.frame(4, "paint"))
+        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 4, columns: 50, rows: 41)) + CoreTest.paint(4, "paint"))
         _ = await Self.next(pane.updates)
         await transport.serve(CoreTest.frame(3, Self.sized(6, columns: 132, rows: 40)))
         _ = await Self.next(pane.updates)
@@ -152,7 +153,7 @@ final class HerdrCorePaneTests: XCTestCase {
         let attach = try await Self.waitForTheAttach(transport)
         let landscape = HerdrCorePane.Geometry(columns: 93, rows: 18, cell: Self.cell)
         pane.update(geometry: landscape, display: Self.display, focused: false)
-        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 4, columns: 50, rows: 41)) + CoreTest.frame(4, "old paint"))
+        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 4, columns: 50, rows: 41)) + CoreTest.paint(4, "old paint"))
 
         let shown = await Self.next(pane.updates)
         guard case .terminal(_, 50, 41) = shown else { return XCTFail("got \(String(describing: shown))") }
@@ -165,12 +166,143 @@ final class HerdrCorePaneTests: XCTestCase {
 
         withExtendedLifetime(subscription) {}
         XCTAssertEqual(producers.log, [
-            .size(50, 41), .feed(Array("old paint".utf8)), .size(93, 18), .feed(Array("new paint".utf8)),
+            .size(50, 41), .feed(Array(CoreTest.painted("old paint").utf8)), .size(93, 18), .feed(Array("new paint".utf8)),
         ])
         let attaches = try await Self.attachCalls(transport).count
         XCTAssertEqual(attaches, 1)
         let sent = try await CoreTest.writtenFrames(transport).filter { $0.channel == 4 && $0.kind != .credit }
         XCTAssertEqual(sent, [.resize(4, columns: 93, rows: 18)])
+    }
+
+    /// Core's answer is told at once, and its picture is in the terminal before it is handed over: the history and
+    /// screen ahead of the mode that ends the picture are fed, but not told, wherever the chunks cut that mode, and the
+    /// preamble's mouse mode isn't taken for it; the chunk that ends it hands the terminal over and is told as a change,
+    /// as is each one after it.
+    func testTheTerminalIsHandedOverOnceCoresWholePictureIsIn() async throws {
+        let (transport, connection) = try await opened()
+        let producers = CorePaneProducers()
+        let pane = HerdrCorePane(
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display, copies: true,
+            makeProducer: producers.factory
+        )
+        let running = Task { await pane.run() }
+        defer { running.cancel() }
+        try await Self.waitForTheAttach(transport)
+        let chunks = ["\u{18}\u{1b}[!p\u{1b}[?9l1\r\n2\r\n", "\u{1b}[H\u{1b}[2J$ \u{1b}[?90", "01h\r\u{1b}[K$ ", "\u{1b}]52;c;YQ==\u{07}"]
+        await transport.serve(CoreTest.reply(1, Self.attached(channel: 4, columns: 50, rows: 41)) + chunks.flatMap { CoreTest.frame(4, $0) })
+
+        var events: [String] = []
+        while events.last != "copied", events.count < 6 {
+            switch await Self.next(pane.updates, changes: true) {
+            case .opened?: events.append("opened")
+            case .terminal?: events.append("terminal")
+            case .changed?: events.append("changed")
+            case .copied?: events.append("copied")
+            case let other: events.append(String(describing: other))
+            }
+        }
+        XCTAssertEqual(events, ["opened", "terminal", "changed", "copied"])
+        XCTAssertEqual(producers.fed, chunks.map { Array($0.utf8) })
+    }
+
+    /// A picture that never ends as core ends it is shown at the limit after core's answer, whatever the stream does
+    /// meanwhile: as when core sends nothing for a picture too big for its queue (`wire.rs` `Outbox::data`), a screen
+    /// without the mode, or output that doesn't stop. Chunks don't put the limit off; the terminal comes at the grid the
+    /// attach asked, and the chunks after it are told as they come.
+    func testAPictureThatDoesntEndIsShownAtTheLimitWhateverTheStreamDoes() async throws {
+        let limit = Duration.milliseconds(400)
+        // No chunk at all, one chunk and then nothing, and a chunk every 50 ms for 3 s, through the limit and past it.
+        for chunks in [0, 1, 60] {
+            let (transport, connection) = try await opened()
+            let pane = HerdrCorePane(
+                connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display, copies: true,
+                pictureLimit: limit
+            )
+            let running = Task { await pane.run() }
+            defer { running.cancel() }
+            try await Self.waitForTheAttach(transport)
+            let answered = ContinuousClock.now
+            await transport.serve(CoreTest.reply(1, Self.attached(channel: 4, columns: 50, rows: 41)))
+            let output = Task {
+                for line in 0..<chunks {
+                    await transport.serve(CoreTest.frame(4, "\(line)\r\n"))
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+            }
+            defer { output.cancel() }
+
+            let shown = await Self.next(pane.updates)
+            let waited = ContinuousClock.now - answered
+            guard case .terminal(_, 50, 41) = shown else { return XCTFail("\(chunks): got \(String(describing: shown))") }
+            XCTAssertGreaterThanOrEqual(waited, limit, "\(chunks)")
+            XCTAssertLessThan(waited, .seconds(2), "\(chunks): the chunks put the limit off")
+            if chunks > 1 {
+                let after = await Self.next(pane.updates, changes: true)
+                guard case .changed = after else { return XCTFail("got \(String(describing: after)) after the terminal") }
+            }
+        }
+    }
+
+    /// The picture's end is found in core's own pictures, as 0.1.22 sends them with live output after the end in the same
+    /// chunk, and without the cancel that 0.1.11's lack, wherever a chunk cuts them; nothing before the mode ends it.
+    func testThePicturesEndIsFoundInCoresPicturesWhereverAChunkCutsThem() throws {
+        let recording = try CoreRecording.load()
+        let pictures = recording.expected.server.frames.filter { $0.channel != 0 && $0.kind == 0 && $0.bytes.first == 0x18 }
+            .map(\.bytes)
+        XCTAssertEqual(pictures.count, 2)
+        let mode = Array("\u{1b}[?9001l".utf8)
+        for picture in pictures + pictures.map({ Array($0.dropFirst()) }) {
+            let end = try XCTUnwrap(picture.indices.first { picture[$0...].starts(with: mode) }) + mode.count
+            for cut in 0...picture.count {
+                var finder = HerdrCorePaintEnd()
+                let first = finder.ends(in: Array(picture[..<cut]))
+                XCTAssertEqual(first, cut >= end, "cut at \(cut) of \(picture.count)")
+                if !first { XCTAssertTrue(finder.ends(in: Array(picture[cut...])), "cut at \(cut) of \(picture.count)") }
+            }
+        }
+    }
+
+    /// The phone's terminal keeps the 2,000 rows an attach brings and what scrolls off after them, each row with its
+    /// own colours, even at 400 columns, as wide as core's grid gets from a desktop's window (`scrollbackBytes`).
+    @MainActor
+    func testThePhonesTerminalKeepsAnAttachsHistoryAtADesktopWideGrid() throws {
+        let columns: UInt16 = 400, screenRows: UInt16 = 44
+        let producer = try HerdrPaneProducer(
+            columns: columns, rows: screenRows, scrollbackBytes: HerdrCorePane.scrollbackBytes, images: false, answers: true,
+            copies: true
+        )
+        let rows = HerdrCorePane.historyRows + Int(screenRows) + 200
+        var bytes: [UInt8] = []
+        for row in 0..<rows {
+            let colour = row % 216
+            let text = "\(row) " + String(repeating: "x", count: Int(columns) - 8)
+            bytes += Array("\u{1b}[38;5;\(colour)m\u{1b}[48;5;\(215 - colour)m\(text)\u{1b}[0m\r\n".utf8)
+        }
+        XCTAssertEqual(producer.feed(bytes), GHOSTTY_TERMINAL_PRODUCER_RESULT_OK)
+
+        let terminal = try producer.retainTerminal()
+        let runtime = try GhosttyKitRuntime()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
+        let view = GhosttyKitSurfaceView(frame: window.bounds)
+        window.addSubview(view)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        var config = runtime.makeTmuxBaseSurfaceConfig()
+        config.platform_tag = GHOSTTY_PLATFORM_IOS
+        config.platform = ghostty_platform_u(ios: ghostty_platform_ios_s(uiview: Unmanaged.passUnretained(view).toOpaque()))
+        config.scale_factor = 3
+        config.width_px = 1170
+        config.height_px = 1800
+        config.visible = false
+        var surface: ghostty_terminal_surface_t?
+        XCTAssertEqual(
+            ghostty_terminal_surface_new(runtime.appHandleForTesting, terminal.handle, &config, &surface),
+            GHOSTTY_TERMINAL_SURFACE_RESULT_OK
+        )
+        defer { ghostty_terminal_surface_free(surface) }
+        var state = ghostty_terminal_surface_interaction_state_s()
+        XCTAssertEqual(ghostty_terminal_surface_interaction_state(surface, &state), GHOSTTY_TERMINAL_SURFACE_RESULT_OK)
+        XCTAssertGreaterThanOrEqual(state.scrollbar.total, UInt64(rows), "rows were dropped")
     }
 
     /// Each chunk, once in the terminal, is told as a change, so the screen reads what the program shows now, as a
@@ -184,17 +316,18 @@ final class HerdrCorePaneTests: XCTestCase {
         defer { running.cancel() }
         try await Self.waitForTheAttach(transport)
         await transport.serve(CoreTest.reply(1, Self.attached(channel: 4, columns: 50, rows: 41)))
-        await transport.serve(CoreTest.frame(4, "paint") + CoreTest.frame(4, "\u{1b}[?1049h"))
+        await transport.serve(CoreTest.paint(4, "paint") + CoreTest.frame(4, "\u{1b}[?1049h"))
 
         var events: [String] = []
-        for _ in 0..<3 {
+        for _ in 0..<4 {
             switch await Self.next(pane.updates, changes: true) {
+            case .opened?: events.append("opened")
             case .terminal?: events.append("terminal")
             case .changed?: events.append("changed")
             case let other: events.append(String(describing: other))
             }
         }
-        XCTAssertEqual(events, ["terminal", "changed", "changed"])
+        XCTAssertEqual(events, ["opened", "terminal", "changed", "changed"])
     }
 
     /// Typing goes to the stream only while its route is open: not before core answers, and not after the program
@@ -208,7 +341,7 @@ final class HerdrCorePaneTests: XCTestCase {
         defer { running.cancel() }
         XCTAssertFalse(pane.send(Data("early".utf8)))
         try await Self.waitForTheAttach(transport)
-        await transport.serve(CoreTest.reply(1, Self.attached(channel: 4, columns: 50, rows: 41)) + CoreTest.frame(4, "paint"))
+        await transport.serve(CoreTest.reply(1, Self.attached(channel: 4, columns: 50, rows: 41)) + CoreTest.paint(4, "paint"))
         _ = await Self.next(pane.updates)
 
         XCTAssertTrue(pane.send(Data("ls\r".utf8)))
@@ -232,7 +365,7 @@ final class HerdrCorePaneTests: XCTestCase {
         let running = Task { await pane.run() }
         defer { running.cancel() }
         try await Self.waitForTheAttach(transport)
-        await transport.serve(CoreTest.reply(1, Self.attached(channel: 4, columns: 50, rows: 41)) + CoreTest.frame(4, "paint"))
+        await transport.serve(CoreTest.reply(1, Self.attached(channel: 4, columns: 50, rows: 41)) + CoreTest.paint(4, "paint"))
         _ = await Self.next(pane.updates)
 
         pane.update(geometry: Self.phone, display: Self.display, focused: true)
@@ -268,7 +401,7 @@ final class HerdrCorePaneTests: XCTestCase {
         defer { running.cancel() }
         let attach = try await Self.waitForTheAttach(transport)
         await transport.serve(CoreTest.reply(attach, Self.attached(channel: 4, columns: 50, rows: 41))
-            + CoreTest.frame(4, "paint\u{1b}[?2048h"))
+            + CoreTest.paint(4, "paint\u{1b}[?2048h"))
         _ = await Self.next(pane.updates)
         await transport.serve(CoreTest.frame(4, "\u{1b}[?6n"))
 
@@ -290,7 +423,7 @@ final class HerdrCorePaneTests: XCTestCase {
             let running = Task { await pane.run() }
             let attach = try await Self.waitForTheAttach(transport)
             await transport.serve(CoreTest.reply(attach, Self.attached(channel: 4, columns: 50, rows: 41, automaticInput: attachOffers))
-                + CoreTest.frame(4, "paint\u{1b}[?2048h"))
+                + CoreTest.paint(4, "paint\u{1b}[?2048h"))
 
             let written = try await CoreTest.waitForWritten(transport) { $0.contains { $0.channel == 4 && $0.kind == .data } }
             XCTAssertEqual(
@@ -315,7 +448,7 @@ final class HerdrCorePaneTests: XCTestCase {
         defer { running.cancel() }
         let attach = try await Self.waitForTheAttach(transport)
         await transport.serve(CoreTest.reply(attach, Self.attached(channel: 4, columns: 50, rows: 41))
-            + CoreTest.frame(4, "paint\u{1b}[?2048h"))
+            + CoreTest.paint(4, "paint\u{1b}[?2048h"))
         _ = await Self.next(pane.updates)
 
         await transport.serve(CoreTest.frame(3, Self.sized(6, columns: 132, rows: 40)))
@@ -354,7 +487,7 @@ final class HerdrCorePaneTests: XCTestCase {
         let running = Task { await pane.run() }
         defer { running.cancel() }
         let attach = try await Self.waitForTheAttach(transport)
-        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 4, columns: 50, rows: 41)) + CoreTest.frame(4, "paint"))
+        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 4, columns: 50, rows: 41)) + CoreTest.paint(4, "paint"))
         _ = await Self.next(pane.updates)
 
         await transport.serve(CoreTest.frame(4, "\u{1b}_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\u{1b}\\\u{1b}[?2048h"))
@@ -375,7 +508,7 @@ final class HerdrCorePaneTests: XCTestCase {
         let running = Task { await pane.run() }
         defer { running.cancel() }
         let attach = try await Self.waitForTheAttach(transport)
-        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 4, columns: 50, rows: 41)) + CoreTest.frame(4, "paint"))
+        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 4, columns: 50, rows: 41)) + CoreTest.paint(4, "paint"))
         _ = await Self.next(pane.updates)
 
         await transport.serve(CoreTest.frame(4, "\u{1b}]52;c;YQ==\u{07}\u{1b}]52;c;?\u{07}\u{1b}]52;c;Yg==\u{07}"))
@@ -396,7 +529,7 @@ final class HerdrCorePaneTests: XCTestCase {
         let running = Task { await pane.run() }
         defer { running.cancel() }
         let attach = try await Self.waitForTheAttach(transport)
-        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 4, columns: 50, rows: 41)) + CoreTest.frame(4, "paint"))
+        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 4, columns: 50, rows: 41)) + CoreTest.paint(4, "paint"))
         _ = await Self.next(pane.updates)
         let painted = await Self.next(pane.updates, changes: true)
         guard case .changed = painted else { return XCTFail("got \(String(describing: painted))") }
@@ -437,7 +570,7 @@ final class HerdrCorePaneTests: XCTestCase {
         defer { running.cancel() }
         try await Self.waitForTheAttach(transport)
         await pane.detach()
-        await transport.serve(CoreTest.reply(1, Self.attached(channel: 4, columns: 50, rows: 41)) + CoreTest.frame(4, "paint"))
+        await transport.serve(CoreTest.reply(1, Self.attached(channel: 4, columns: 50, rows: 41)) + CoreTest.paint(4, "paint"))
 
         _ = try await CoreTest.waitForWritten(transport) { $0.contains(.close(4)) }
         let ended = await Self.next(pane.updates)
@@ -513,7 +646,8 @@ final class HerdrCorePaneTests: XCTestCase {
         return nil
     }
 
-    /// The stream's next event, within five seconds; past the changes each chunk tells of unless they're asked for.
+    /// The stream's next event, within five seconds; past core's answer and the changes each chunk tells of unless
+    /// they're asked for.
     private static func next(
         _ updates: AsyncStream<HerdrCorePane.Event>, changes: Bool = false
     ) async -> HerdrCorePane.Event? {
@@ -522,6 +656,7 @@ final class HerdrCorePaneTests: XCTestCase {
                 var iterator = updates.makeAsyncIterator()
                 while let event = await iterator.next() {
                     if !changes, case .changed = event { continue }
+                    if !changes, case .opened = event { continue }
                     return event
                 }
                 return nil
@@ -556,7 +691,10 @@ private final class CorePaneProducers: Sendable {
 
     var factory: HerdrCorePane.ProducerFactory {
         { [self] columns, rows in
-            Recording(producer: try HerdrPaneProducer(columns: columns, rows: rows, images: false, answers: true), owner: self)
+            Recording(
+                producer: try HerdrPaneProducer(columns: columns, rows: rows, images: false, answers: true, copies: true),
+                owner: self
+            )
         }
     }
 

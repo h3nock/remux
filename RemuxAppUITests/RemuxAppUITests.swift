@@ -3082,6 +3082,24 @@ final class RemuxAppUITests: XCTestCase {
                     )
                     if let gap = step.seconds { RunLoop.current.run(until: Date().addingTimeInterval(gap)) }
                 }
+            case "scroll":
+                // `index` vertical drags through the terminal's middle, into its history ("back", by default) or toward
+                // its live rows ("live"), `seconds` apart: each held at its end so it doesn't coast, or flung where
+                // `id` is "fling".
+                let screen = app.otherElements["terminal.screen"].firstMatch
+                XCTAssertTrue(screen.waitForExistence(timeout: 5))
+                let (from, to) = step.text == "live" ? (0.7, 0.3) : (0.3, 0.7)
+                let flung = step.id == "fling"
+                for _ in 0..<(step.index ?? 1) {
+                    mark("scroll")
+                    screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: from)).press(
+                        forDuration: 0.05,
+                        thenDragTo: screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: to)),
+                        withVelocity: flung ? .fast : .default,
+                        thenHoldForDuration: flung ? 0 : 0.3
+                    )
+                    if let gap = step.seconds { RunLoop.current.run(until: Date().addingTimeInterval(gap)) }
+                }
             case "tap-screen":
                 // A tap on the terminal, a third of the way down its middle.
                 let screen = app.otherElements["terminal.screen"].firstMatch

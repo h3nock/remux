@@ -117,6 +117,8 @@ final class GhosttyManagedSurface {
     var onScrollStateChange: (() -> Void)?
     /// Set by the scroll container showing the surface, to end a scroll of it still in motion.
     var onStopScrolling: (() -> Void)?
+    /// Set by the scroll container showing the surface, to take it to its live rows, animated or at once.
+    var onScrollToLiveRows: ((_ animated: Bool) -> Void)?
     var onLocalSelectionGeometryChange: (() -> Void)?
     var onRendererRecoveryChange: (() -> Void)?
 
@@ -209,6 +211,7 @@ final class GhosttyManagedSurface {
     func prepareForPermanentRemoval() {
         onScrollStateChange = nil
         onStopScrolling = nil
+        onScrollToLiveRows = nil
         setFocused(false)
         setVisible(false)
         view.isHidden = true
@@ -429,6 +432,13 @@ final class GhosttyManagedSurface {
         onScrollStateChange?()
         onLocalSelectionGeometryChange?()
         return scrollState
+    }
+
+    /// Takes a pane whose scrolling moves its own viewport to its live rows, as a person scrolls there: animated by the
+    /// scroll container showing it, or at once without one.
+    func scrollToLiveRows(animated: Bool) {
+        guard let onScrollToLiveRows else { return scrollViewportToBottom() }
+        onScrollToLiveRows(animated)
     }
 
     /// Returns a pane whose scrolling moves its own viewport to its newest row.
