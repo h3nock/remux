@@ -135,14 +135,15 @@ final class HerdrCoreLinkTests: XCTestCase {
         link.close()
     }
 
-    func testAConnectionToAnotherCoreDropsTheTerminalsHeld() async throws {
+    func testAConnectionToAnotherCoreDropsTheTerminalsAndAgentsHeld() async throws {
         let opener = FakeOpener()
         let first = await opener.bridge()
         let second = await opener.bridge()
         let link = Self.link(opener)
         link.open()
-        await first.serve(try CoreTest.hello() + Self.subscribed(terminals: ["t1"]))
-        try await Self.wait(link, "the snapshot") { $0.live != nil }
+        let agent = HerdrCoreAgentsTests.record("t1", word: "idle")
+        await first.serve(try CoreTest.hello() + CoreTest.reply(1, #"{"channel":3,"seq":5,"terminals":[\#(agent)]}"#))
+        try await Self.wait(link, "the agent") { $0.agents["t1"] != nil }
         await first.finishServing()
         _ = try await Self.failure(link)
 
@@ -151,6 +152,7 @@ final class HerdrCoreLinkTests: XCTestCase {
         let connected = try await Self.connected(link)
         XCTAssertEqual(connected.hello.core.id, "another")
         XCTAssertNil(link.live)
+        XCTAssertNil(link.agents["t1"])
         link.close()
     }
 
@@ -196,24 +198,32 @@ final class HerdrCoreLinkTests: XCTestCase {
         link.close()
     }
 
-    /// Closing while the hello waits ends that attempt at once, so opening again doesn't wait out the hello.
-    func testClosingWhileTheHelloWaitsLetsTheNextAttemptOpenAtOnce() async throws {
-        let opener = FakeOpener()
-        let first = await opener.bridge()
-        let second = await opener.bridge()
-        let link = Self.link(opener)
-        link.open()
-        _ = try await first.written(0)
-        link.close()
-        guard case .idle = link.state else { return XCTFail("\(link.state)") }
-        link.open()
-        try await opener.waitForOpenings(2)
-        let closes = await first.closes
-        XCTAssertEqual(closes.count, 1, "the first bridge closed before the second opened")
-        await second.serve(try CoreTest.hello())
-        let connected = try await Self.connected(link)
-        XCTAssertEqual(connected.generation, 2)
-        link.close()
+    /// Closing while the hello waits, or once connected, ends that attempt at once, so opening again doesn't wait it
+    /// out: its bridge has closed before the next one opens.
+    func testClosingEndsTheAttemptBeforeTheNextOpens() async throws {
+        for connected in [false, true] {
+            let opener = FakeOpener()
+            let first = await opener.bridge()
+            let second = await opener.bridge()
+            let link = Self.link(opener)
+            link.open()
+            if connected {
+                await first.serve(try CoreTest.hello() + Self.subscribed(terminals: ["t1"]))
+                _ = try await Self.connected(link)
+            } else {
+                _ = try await first.written(0)
+            }
+            link.close()
+            guard case .idle = link.state else { return XCTFail("\(link.state)") }
+            link.open()
+            try await opener.waitForOpenings(2)
+            let closes = await first.closes
+            XCTAssertEqual(closes, [connected ? .finished : .givenUpWhileOpening], "connected: \(connected)")
+            await second.serve(try CoreTest.hello())
+            let next = try await Self.connected(link)
+            XCTAssertEqual(next.generation, 2)
+            link.close()
+        }
     }
 
     func testAnAttemptClosedBeforeItStartsRunsNothingOnTheServer() async throws {
@@ -228,26 +238,6 @@ final class HerdrCoreLinkTests: XCTestCase {
         XCTAssertEqual(connected.generation, 2)
         let opened = await opener.opened
         XCTAssertEqual(opened, 1, "the attempt that was closed never ran connect")
-        link.close()
-    }
-
-    func testClosingWhileConnectedClosesTheConnection() async throws {
-        let opener = FakeOpener()
-        let first = await opener.bridge()
-        let second = await opener.bridge()
-        let link = Self.link(opener)
-        link.open()
-        await first.serve(try CoreTest.hello() + Self.subscribed(terminals: ["t1"]))
-        _ = try await Self.connected(link)
-        link.close()
-        guard case .idle = link.state else { return XCTFail("\(link.state)") }
-        link.open()
-        try await opener.waitForOpenings(2)
-        let closes = await first.closes
-        XCTAssertEqual(closes, [.finished])
-        await second.serve(try CoreTest.hello())
-        let connected = try await Self.connected(link)
-        XCTAssertEqual(connected.generation, 2)
         link.close()
     }
 
@@ -719,14 +709,19 @@ final class HerdrCoreLinksTests: XCTestCase {
     }
 
     /// A refresh uses the link until it has listed, the layout's first read answered, and then lets go, so it
-    /// keeps nothing open by itself; what it listed stays with whoever hears the link.
-    func testAListUsesTheLinkUntilItListsAndLetsGo() async throws {
+    /// keeps nothing open by itself; what it listed stays with whoever hears the link. Only a screen or an open
+    /// session holds a link, a refresh's use doesn't, even as the link lists for it, so what is shown of a held link
+    /// alone isn't shown for a refresh.
+    func testAListUsesTheLinkUntilItListsAndLetsGoWithoutHoldingIt() async throws {
         let opener = FakeOpener()
         let transport = await opener.bridge()
         let heard = Heard()
-        let links = HerdrCoreLinks(open: { _ in try await opener.open() }) { _, link in
-            if let listed = link.listed { heard.listings.append(HerdrCoreListing(core: listed.core, live: listed.live, home: link.home)) }
+        let links = HerdrCoreLinks(open: { _ in try await opener.open() }) { serverID, link in
+            guard let listed = link.listed else { return }
+            heard.listings.append(HerdrCoreListing(core: listed.core, live: listed.live, home: link.home))
+            heard.held.append(heard.links?.isHeld(serverID) ?? true)
         }
+        heard.links = links
         let listing = Task { await links.list(server) }
         await transport.serve(try CoreTest.hello() + HerdrCoreLinkTests.subscribed(terminals: ["t1"]))
         try await Task.sleep(for: .milliseconds(100))
@@ -734,7 +729,16 @@ final class HerdrCoreLinksTests: XCTestCase {
         try await HerdrCoreLinkTests.serveDocument(transport, version: 3)
         await listing.value
         XCTAssertEqual(heard.listings.last?.spaces.map(\.name), ["work"])
+        XCTAssertFalse(heard.held.contains(true), "a refresh held the link")
+        XCTAssertFalse(links.isHeld(server))
         try await Self.waitUntil { await transport.closes == [.finished] }
+
+        _ = await opener.bridge()
+        let screen = Task { await links.hold(server) }
+        try await Self.waitUntil { links.isHeld(server) }
+        screen.cancel()
+        await screen.value
+        XCTAssertFalse(links.isHeld(server))
     }
 
     /// A link that never connected stays failed while a screen uses it, so a first open says why; a refresh retries it.
@@ -1007,32 +1011,6 @@ final class HerdrCoreLinksTests: XCTestCase {
         await screen.value
     }
 
-    /// Only a screen or an open session holds a link; a refresh's use, which lets go once the link has listed, doesn't,
-    /// even as the link lists for it, so what is shown of a held link alone isn't shown for a refresh.
-    func testARefreshAloneDoesntHoldTheLink() async throws {
-        let opener = FakeOpener()
-        let transport = await opener.bridge()
-        let heard = Heard()
-        let links = HerdrCoreLinks(open: { _ in try await opener.open() }) { serverID, link in
-            if link.listed != nil { heard.held.append(heard.links?.isHeld(serverID) ?? true) }
-        }
-        heard.links = links
-        let refresh = Task { await links.list(server) }
-        await transport.serve(try CoreTest.hello() + HerdrCoreLinkTests.subscribed(terminals: ["t1"]))
-        try await HerdrCoreLinkTests.serveDocument(transport, version: 3)
-        await refresh.value
-        XCTAssertFalse(heard.held.isEmpty)
-        XCTAssertFalse(heard.held.contains(true), "a refresh held the link")
-        XCTAssertFalse(links.isHeld(server))
-
-        _ = await opener.bridge()
-        let screen = Task { await links.hold(server) }
-        try await Self.waitUntil { links.isHeld(server) }
-        screen.cancel()
-        await screen.value
-        XCTAssertFalse(links.isHeld(server))
-    }
-
     /// The owner hears the alerts of the server's link, whichever link it has: once settings make it a new one, the
     /// old one's are nobody's.
     func testAlertsAreHeardFromTheServersLinkOnly() async throws {
@@ -1171,36 +1149,6 @@ final class HerdrCoreLinksTests: XCTestCase {
         await screen.value
     }
 
-    /// What the person must fix isn't tried again, after a connection that worked too: the link says why until a tap
-    /// or a refresh.
-    func testWhatThePersonMustFixIsNotTriedAgain() async throws {
-        let failures: [any Error] = [
-            SSHClientError.allAuthenticationOptionsFailed,
-            TrustedHostStoreError.staleHostKeyTrust(host: "lab"),
-            HerdrCoreConnectionError.bridge(.program(.notFound)),
-            HerdrCoreConnectionError.incompatible("its protocol is newer"),
-        ]
-        for failure in failures {
-            let opener = FakeOpener()
-            let first = await opener.bridge()
-            await opener.fail(failure)
-            let clock = ManualClock()
-            let links = Self.links(opener, clock: clock)
-            let screen = try await connectedScreen(links, on: first)
-            clock.advance(by: HerdrCoreLinks.RetryTiming().stable)
-            await first.finishServing()
-            try await opener.waitForOpenings(2)
-            try await Self.waitUntil { Self.isFailed(links.link(server)) }
-            XCTAssertFalse(links.isReconnecting(server), "\(failure)")
-            clock.advance(by: .seconds(600))
-            try await Task.sleep(for: .milliseconds(50))
-            let opened = await opener.opened
-            XCTAssertEqual(opened, 2, "\(failure) was tried again")
-            screen.cancel()
-            await screen.value
-        }
-    }
-
     /// A waiting retry runs now when the app comes back to the front, when the network becomes usable again, and when
     /// the person taps Reconnect; each starts the waits over.
     func testAWaitingRetryRunsNowOnReturnOnANetworkChangeAndOnATap() async throws {
@@ -1261,9 +1209,9 @@ final class HerdrCoreLinksTests: XCTestCase {
         await screen.value
     }
 
-    /// A link stopped on a refused sign-in stays failed behind the app and back in front, so coming back doesn't sign
-    /// in again with what was refused; a tap does.
-    func testComingBackToTheFrontDoesntTryAgainWhatThePersonMustFix() async throws {
+    /// What the person must fix isn't tried again, after a connection that worked too, as time passes or behind the
+    /// app and back in front, so a refused sign-in isn't made again: the link says why until a tap.
+    func testWhatThePersonMustFixIsNotTriedAgainUntilATap() async throws {
         let opener = FakeOpener()
         let first = await opener.bridge()
         await opener.fail(SSHClientError.allAuthenticationOptionsFailed)
@@ -1274,12 +1222,17 @@ final class HerdrCoreLinksTests: XCTestCase {
         await first.finishServing()
         try await opener.waitForOpenings(2)
         try await Self.waitUntil { Self.isFailed(links.link(server)) }
+        XCTAssertFalse(links.isReconnecting(server))
+        clock.advance(by: .seconds(600))
+        try await Task.sleep(for: .milliseconds(50))
+        var opened = await opener.opened
+        XCTAssertEqual(opened, 2, "tried again")
 
         links.setActive(false)
         XCTAssertTrue(Self.isFailed(links.link(server)), "behind the app it forgot why it stopped")
         links.setActive(true)
         try await Task.sleep(for: .milliseconds(50))
-        var opened = await opener.opened
+        opened = await opener.opened
         XCTAssertEqual(opened, 2, "coming back signed in again")
         XCTAssertTrue(Self.isFailed(links.link(server)))
         XCTAssertFalse(links.isReconnecting(server))

@@ -124,41 +124,29 @@ final class HerdrCoreWireTests: XCTestCase {
         XCTAssertThrowsError(try decode(Array(#"{"id":7}"#.utf8), decoders), "neither a result nor an error")
     }
 
-    func testTheHelloMustBeRecentEnoughAndOfferWhatRemuxUses() throws {
+    /// The hello must be recent enough and offer what Remux uses. Core takes AUTOMATIC_INPUT where its hello lists the
+    /// feature, as the desktop reads it (app `hc.rs` `attach`): 0.1.22's does, 0.1.11's lists features without it.
+    func testTheHelloMustBeRecentEnoughAndOffersAutomaticInputWhereItListsTheFeature() throws {
         let recording = try CoreRecording.load()
         let server = try CoreRecording.split(recording.server, inChunksOf: recording.server.count)
         let line = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(server.lines[0])) as? [String: Any])
         let recorded = try XCTUnwrap(line["result"] as? [String: Any])
-        func incompatibility(_ edit: (inout [String: Any]) -> Void) throws -> String? {
+        func hello(_ edit: (inout [String: Any]) -> Void) throws -> HerdrCoreHello {
             var result = recorded
             edit(&result)
-            return try decoder.decode(HerdrCoreHello.self, from: JSONSerialization.data(withJSONObject: result)).incompatibility
+            return try decoder.decode(HerdrCoreHello.self, from: JSONSerialization.data(withJSONObject: result))
         }
 
-        XCTAssertNil(try incompatibility { _ in })
-        XCTAssertNil(try incompatibility { $0["version"] = "0.1.11" })
-        XCTAssertEqual(try incompatibility { $0["version"] = "0.1.10" }, "it's version 0.1.10, older than 0.1.11")
-        XCTAssertEqual(try incompatibility {
+        XCTAssertNil(try hello { _ in }.incompatibility)
+        XCTAssertNil(try hello { $0["version"] = "0.1.11" }.incompatibility)
+        XCTAssertEqual(try hello { $0["version"] = "0.1.10" }.incompatibility, "it's version 0.1.10, older than 0.1.11")
+        XCTAssertEqual(try hello {
             $0["methods"] = (recorded["methods"] as? [String] ?? []).filter { $0 != "doc.get" }
-        }, "it lacks doc.get")
-    }
+        }.incompatibility, "it lacks doc.get")
 
-    /// Core takes AUTOMATIC_INPUT where its hello lists the feature, as the desktop reads it (app `hc.rs` `attach`):
-    /// 0.1.22's does, 0.1.11's lists features without it.
-    func testTheHelloOffersAutomaticInputWhereItListsTheFeature() throws {
-        let recording = try CoreRecording.load()
-        let server = try CoreRecording.split(recording.server, inChunksOf: recording.server.count)
-        let line = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(server.lines[0])) as? [String: Any])
-        let recorded = try XCTUnwrap(line["result"] as? [String: Any])
-        func offers(_ edit: (inout [String: Any]) -> Void) throws -> Bool {
-            var result = recorded
-            edit(&result)
-            return try decoder.decode(HerdrCoreHello.self, from: JSONSerialization.data(withJSONObject: result)).offersAutomaticInput
-        }
-
-        XCTAssertTrue(try offers { _ in })
-        XCTAssertFalse(try offers { $0["features"] = ["attach", "events", "framed", "shell", "status"] })
-        XCTAssertFalse(try offers { $0["features"] = nil })
+        XCTAssertTrue(try hello { _ in }.offersAutomaticInput)
+        XCTAssertFalse(try hello { $0["features"] = ["attach", "events", "framed", "shell", "status"] }.offersAutomaticInput)
+        XCTAssertFalse(try hello { $0["features"] = nil }.offersAutomaticInput)
     }
 
     // MARK: - Events

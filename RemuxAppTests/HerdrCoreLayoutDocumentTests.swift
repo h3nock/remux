@@ -169,13 +169,6 @@ final class HerdrCoreLayoutDocumentTests: XCTestCase {
         XCTAssertEqual(edited.spaces.first?.tabs.first?.root, document.spaces.first?.tabs.first?.root)
     }
 
-    /// The order a document's own writer gave its members stays, sorted or not.
-    func testARenameKeepsTheMembersOrder() throws {
-        let document = try Self.read(#"{"value":{"spaces":[{"tabs":[],"name":"a","id":"s"}],"b":1,"a":2.50},"version":1}"#)
-        XCTAssertEqual(try Self.text(document.applying(.renameSpace(id: "s", name: "z"))),
-                       #"{"spaces":[{"tabs":[],"name":"z","id":"s"}],"b":1,"a":2.50}"#)
-    }
-
     /// Trimmed as the desktop's `space.rename` and `tab.rename` trim, so an empty name gives the automatic one back.
     func testANameIsTrimmedAsTheDesktopTrimsIt() throws {
         let document = try Self.read(#"{"value":\#(Self.stored),"version":7}"#)

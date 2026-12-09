@@ -128,25 +128,6 @@ final class HerdrCoreLinkAgentsTests: XCTestCase {
         link.close()
     }
 
-    /// The agents go with the terminals when a hello names another core.
-    func testAConnectionToAnotherCoreDropsTheAgents() async throws {
-        let opener = FakeOpener()
-        let first = await opener.bridge()
-        let second = await opener.bridge()
-        let link = HerdrCoreLink { try await opener.open() }
-        link.open()
-        await first.serve(try CoreTest.hello() + Self.subscribed([HerdrCoreAgentsTests.record("t1", word: "idle")]))
-        try await Self.wait(link, "the agent") { $0.agents["t1"] != nil }
-        await first.finishServing()
-        try await Self.wait(link, "failure") { if case .failed = $0.state { true } else { false } }
-
-        link.retry()
-        await second.serve(try CoreTest.hello { $0["core"] = ["id": "another", "name": "elsewhere"] })
-        try await Self.wait(link, "the other core") { if case .connected = $0.state { true } else { false } }
-        XCTAssertNil(link.agents["t1"])
-        link.close()
-    }
-
     // MARK: - Helpers
 
     /// What the owner heard, in order.

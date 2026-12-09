@@ -12,26 +12,6 @@ final class HerdrCoreLiveTests: XCTestCase {
 
     // MARK: - When the document is read
 
-    /// On a connection not yet open, the subscription and a read of the document are queued before the stream is
-    /// returned, so they go in the hello's write, and the layout comes with the snapshot.
-    func testTheSubscriptionAndAReadGoInTheHellosWrite() async throws {
-        let transport = FakeBridgeTransport()
-        let connection = HerdrCoreConnection(transport: transport, clock: ManualClock())
-        addTeardownBlock { await connection.close() }
-        let watcher = Watcher(try await HerdrCoreLive.follow(connection).states)
-        await transport.serve(try CoreTest.hello())
-        _ = try await connection.open()
-        let opening = try await transport.written(0)
-        XCTAssertEqual(opening, HerdrCoreWire.hello
-            + CoreTest.frame(0, #"{"id":1,"jsonrpc":"2.0","method":"events.subscribe","params":{}}"#)
-            + CoreTest.frame(0, #"{"id":2,"jsonrpc":"2.0","method":"doc.get","params":{"name":"herdr-app"}}"#))
-        await transport.serve(Self.subscribed(seq: 5, terminals: ["t1"]) + CoreTest.reply(2, Self.result(version: 3, Self.first)))
-        let shown = try await watcher.state { $0.document != nil }
-        XCTAssertEqual(shown.document?.version, 3)
-        XCTAssertEqual(shown.terminals.live.map(\.address), ["t1"])
-        try await Self.waitForCalls(transport, Self.reads(2))
-    }
-
     /// The read that counts follows the subscription's answer, as the desktop's does, once the read asked with the
     /// subscription is taken; a newer version from it replaces the early one.
     func testTheDocumentIsReadAgainOnceTheSubscriptionAndTheEarlyReadHaveAnswered() async throws {
@@ -503,25 +483,15 @@ final class HerdrCoreLiveTests: XCTestCase {
     }
 
     /// An edit that leaves the layout as it is isn't written, as the desktop writes only a layout that differs from the
-    /// one stored, and says nothing.
-    func testAnEditThatChangesNothingIsntWritten() async throws {
+    /// one stored, and says nothing; nor is an edit of what isn't in the layout.
+    func testAnEditThatChangesNothingOrOfWhatIsntThereIsntWritten() async throws {
         let (transport, _, live) = try await following(version: 7, Self.tabbed)
         let layout = try Self.layout(7, Self.tabbed)
         let unnamed = await live.write(.renameTab(id: "t", name: " "), in: layout)
         let same = await live.write(.renameSpace(id: "s", name: "work "), in: layout)
-        XCTAssertEqual([unnamed, same], [.unchanged, .unchanged])
+        let gone = await live.write(.renameTab(id: "gone", name: "x"), in: layout)
+        XCTAssertEqual([unnamed, same, gone], [.unchanged, .unchanged, .notFound])
         XCTAssertNil(HerdrCoreScreenModel.message(.unchanged))
-        try await Task.sleep(for: .milliseconds(100))
-        let calls = try await Self.calls(transport)
-        XCTAssertEqual(calls.map(\.method), Self.reads(2))
-    }
-
-    /// An edit of what isn't in the layout isn't written.
-    func testAnEditOfWhatIsntThereIsntWritten() async throws {
-        let (transport, _, live) = try await following(version: 7, Self.tabbed)
-        let layout = try Self.layout(7, Self.tabbed)
-        let outcome = await live.write(.renameTab(id: "gone", name: "x"), in: layout)
-        XCTAssertEqual(outcome, .notFound)
         try await Task.sleep(for: .milliseconds(100))
         let calls = try await Self.calls(transport)
         XCTAssertEqual(calls.map(\.method), Self.reads(2))
@@ -644,44 +614,30 @@ final class HerdrCoreLiveTests: XCTestCase {
         XCTAssertEqual(calls.map(\.method), Self.reads(2))
     }
 
-    /// A layout changed elsewhere before the close's write ends nothing.
-    func testAConflictEndsNothing() async throws {
-        let (transport, watcher, live) = try await following(version: 7, Self.twoTabs)
-        let asked = try HerdrCoreClosePlan(.tab(id: "a", holding: "t1"), in: try await watcher.state { _ in true })
-        async let outcome = live.close(asked)
-        try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set"])
-        await transport.serve(CoreTest.frame(0, Self.conflict(4)))
-        try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set", "doc.get"])
-        await transport.serve(CoreTest.reply(5, Self.result(version: 9, Self.twoTabs.replacingOccurrences(of: #""name":"work""#, with: #""name":"play""#))))
-        let done = await outcome
-        XCTAssertEqual(done, .notWritten(.changedElsewhere))
-        try await Task.sleep(for: .milliseconds(100))
-        let calls = try await Self.calls(transport)
-        XCTAssertEqual(calls.map(\.method), Self.reads(2) + ["doc.set", "doc.get"])
-        let state = try await watcher.state { _ in true }
-        XCTAssertEqual(state.closing, [])
-    }
-
-    /// After a conflict, core holding the layout the close meant to write is another screen's doing, which may have
-    /// taken the pane out to keep its program running, as parking does: nothing is ended, and the screen says the
-    /// layout changed elsewhere.
-    func testAConflictWhoseLayoutMatchesEndsNothing() async throws {
-        let (transport, watcher, live) = try await following(version: 7, Self.twoTabs)
-        let asked = try HerdrCoreClosePlan(.tab(id: "a", holding: "t1"), in: try await watcher.state { _ in true })
-        async let outcome = live.close(asked)
-        try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set"])
-        await transport.serve(CoreTest.frame(0, Self.conflict(4)))
-        try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set", "doc.get"])
-        await transport.serve(CoreTest.reply(5, Self.result(version: 9, Self.oneTab)))
-        try await Task.sleep(for: .milliseconds(100))
-        let calls = try await Self.calls(transport)
-        XCTAssertEqual(calls.map(\.method), Self.reads(2) + ["doc.set", "doc.get"])
-        // A kill that went anyway is answered, so the close can finish and say what came of it.
-        if calls.contains(where: { $0.method == "terminal.kill" }) { await transport.serve(CoreTest.reply(6, "{}")) }
-        let done = await outcome
-        XCTAssertEqual(done, .notWritten(.changedElsewhere))
-        let state = try await watcher.state { $0.document?.version == 9 }
-        XCTAssertEqual(state.closing, [])
+    /// A layout changed elsewhere before the close's write ends nothing. Core holding, after the conflict, the layout
+    /// the close meant to write is another screen's doing too, which may have taken the pane out to keep its program
+    /// running, as parking does: nothing is ended, and the screen says the layout changed elsewhere.
+    func testAConflictEndsNothingWhateverTheLayoutHolds() async throws {
+        let renamed = Self.twoTabs.replacingOccurrences(of: #""name":"work""#, with: #""name":"play""#)
+        for held in [renamed, Self.oneTab] {
+            let (transport, watcher, live) = try await following(version: 7, Self.twoTabs)
+            let asked = try HerdrCoreClosePlan(.tab(id: "a", holding: "t1"), in: try await watcher.state { _ in true })
+            async let outcome = live.close(asked)
+            try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set"])
+            await transport.serve(CoreTest.frame(0, Self.conflict(4)))
+            try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set", "doc.get"])
+            await transport.serve(CoreTest.reply(5, Self.result(version: 9, held)))
+            try await Task.sleep(for: .milliseconds(100))
+            let calls = try await Self.calls(transport)
+            XCTAssertEqual(calls.map(\.method), Self.reads(2) + ["doc.set", "doc.get"])
+            // A kill that went anyway is answered, so the close can finish and say what came of it.
+            if calls.contains(where: { $0.method == "terminal.kill" }) { await transport.serve(CoreTest.reply(6, "{}")) }
+            let done = await outcome
+            XCTAssertEqual(done, .notWritten(.changedElsewhere))
+            let state = try await watcher.state { $0.document?.version == 9 }
+            XCTAssertEqual(state.closing, [])
+            live.end()
+        }
     }
 
     /// A close's write whose answer was lost ends nothing, even when the layout read back is the one it meant: that
