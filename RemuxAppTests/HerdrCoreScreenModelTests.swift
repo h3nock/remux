@@ -2146,6 +2146,53 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(managed.scrollState.total, total + 2_000)
     }
 
+    /// After a load failed, a pull that brings the whole circle into view tries again, as a tap on it does, once a pull:
+    /// a retry that fails during the same pull waits for the next one. Scrolling with the circle part in view, or a
+    /// fling coasting past it, starts nothing.
+    func testAPullThatBringsTheCircleIntoViewTriesAFailedLoadAgainOnceAPull() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
+        try await hostViewport(harness)
+        let managed = try XCTUnwrap(shown.managedSurface)
+        try await Self.waitUntil("no load was offered") { managed.earlierOutput == .offered }
+        let (container, scrollView) = try Self.scroll(of: managed)
+        func fail(_ index: Int, channel: UInt32) async throws {
+            let load = try await Self.call(harness.transport, "terminal.attach", index: index)
+            await Self.answer(load, on: harness.transport, channel: channel, "$ ")
+            try await Self.waitUntil("load \(index) didn't fail") { managed.earlierOutput == .failed }
+        }
+        managed.loadEarlierOutput()
+        try await fail(1, channel: 9)
+        container.layoutIfNeeded()
+        let strip = scrollView.contentInset.top
+        XCTAssertGreaterThan(strip, 0, "no room for the circle")
+
+        container.scrollViewWillBeginDragging(scrollView)
+        scrollView.contentOffset.y = 100
+        scrollView.contentOffset.y = 1 - strip
+        XCTAssertEqual(managed.earlierOutput, .failed, "a load with the circle part in view")
+        scrollView.contentOffset.y = -strip
+        XCTAssertEqual(managed.earlierOutput, .loading)
+        try await fail(2, channel: 10)
+        scrollView.contentOffset.y = 100
+        scrollView.contentOffset.y = -strip - 30
+        XCTAssertEqual(managed.earlierOutput, .failed, "a second load in one pull")
+        container.scrollViewDidEndDragging(scrollView, willDecelerate: true)
+        scrollView.contentOffset.y = -strip - 40
+        XCTAssertEqual(managed.earlierOutput, .failed, "a load from a fling")
+        container.scrollViewDidEndDecelerating(scrollView)
+
+        container.scrollViewWillBeginDragging(scrollView)
+        scrollView.contentOffset.y = -strip - 10
+        XCTAssertEqual(managed.earlierOutput, .loading, "the next pull didn't try again")
+        let load = try await Self.call(harness.transport, "terminal.attach", index: 3)
+        await Self.answer(load, on: harness.transport, channel: 11, Self.rows(1_001...6_000))
+        try await Self.waitUntil("the retry didn't land") { managed.earlierOutput == .offered }
+        container.scrollViewDidEndDragging(scrollView, willDecelerate: false)
+        let attaches = try await Self.calls(harness.transport, "terminal.attach")
+        XCTAssertEqual(attaches.count, 4, "one load a pull")
+    }
+
     /// On a core whose pictures begin with CAN, a fetch whose stream doesn't, or whose picture core cut short, ends at
     /// the circle at once; a grid core gives the terminal during a load drops it without one.
     func testAFetchWithoutItsPictureFailsAtOnceAndANewGridDropsALoadQuietly() async throws {

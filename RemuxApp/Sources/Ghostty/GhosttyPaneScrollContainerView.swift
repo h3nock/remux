@@ -118,7 +118,14 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     private var pendingContentOffset: CGPoint?
     private var isApplyingProgrammaticUpdate = false
     private var lastAppliedScrollRoute: GhosttySurfaceScrollRoute?
-    private var isUserViewportScrolling = false
+    /// A person's scroll of the pane's own history, from the finger's touch until the scroll stops.
+    private var userViewportScroll: UserViewportScroll?
+    private enum UserViewportScroll {
+        /// The finger moves the history; `retriedLoad`: its pull tried a failed load again (`loadEarlierOutputOnScroll`).
+        case dragging(retriedLoad: Bool)
+        /// The fling the finger left.
+        case decelerating
+    }
     /// The scroll view animates to the live rows (`scrollToLiveRows`).
     private var isReturningToLiveRows = false
     private var lastSentViewportScrollPosition: GhosttyPaneScrollPosition?
@@ -340,7 +347,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         }
 
         pinSurfaceToVisibleBounds()
-        loadEarlierOutputNearTop()
+        loadEarlierOutputOnScroll()
         guard !isApplyingProgrammaticUpdate else { return }
         guard surface?.scrollRoute == .viewport else { return }
 
@@ -360,7 +367,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         guard surface?.scrollRoute == .viewport else { return }
         // A touch takes over a return to the live rows, as it stops any scroll in motion.
         isReturningToLiveRows = false
-        isUserViewportScrolling = true
+        userViewportScroll = .dragging(retriedLoad: false)
     }
 
     func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
@@ -401,7 +408,10 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         }
 
         guard surface?.scrollRoute == .viewport else { return }
-        guard !decelerate else { return }
+        guard !decelerate else {
+            if userViewportScroll != nil { userViewportScroll = .decelerating }
+            return
+        }
         finishUserViewportScroll()
     }
 
@@ -642,7 +652,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     }
 
     private func resetViewportScrollInteractionState() {
-        isUserViewportScrolling = false
+        userViewportScroll = nil
         isReturningToLiveRows = false
         lastSentViewportScrollPosition = nil
         lastForwardedScrollAt = nil
@@ -654,7 +664,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
 
     private var isActiveViewportScrollInteraction: Bool {
         guard surface?.scrollRoute == .viewport else { return false }
-        return isUserViewportScrolling ||
+        return userViewportScroll != nil ||
             isReturningToLiveRows ||
             scrollView.isTracking ||
             scrollView.isDragging ||
@@ -677,14 +687,14 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         withProgrammaticScrollSynchronization {
             scrollView.setContentOffset(scrollView.contentOffset, animated: false)
         }
-        isUserViewportScrolling = false
+        userViewportScroll = nil
         isReturningToLiveRows = false
         synchronizeFromSurface()
     }
 
     private func finishUserViewportScroll() {
         flushPendingViewportScrollOffset()
-        isUserViewportScrolling = false
+        userViewportScroll = nil
         synchronizeFromSurface()
     }
 
@@ -761,14 +771,25 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     }
 
     /// A person's scroll that moves the screen nearer the top of the history than `GhosttyEarlierOutput.lead` starts a
-    /// load of older output while the history offers one, so it is in before the reader gets there. Not the scroll
-    /// view's own moves.
-    private func loadEarlierOutputNearTop() {
-        guard isUserViewportScrolling, !isApplyingProgrammaticUpdate, let surface, surface.scrollRoute == .viewport,
-              surface.earlierOutput == .offered
+    /// load of older output while the history offers one, so it is in before the reader gets there. After a load
+    /// failed, only a pull that brings the whole strip into view tries again, as a tap on its circle does, once a pull:
+    /// it waits for the finger to lift and touch again. Not the scroll view's own moves.
+    private func loadEarlierOutputOnScroll() {
+        guard let scroll = userViewportScroll, !isApplyingProgrammaticUpdate, let surface,
+              surface.scrollRoute == .viewport
         else { return }
-        let cellHeight = cellHeight(for: surface)
-        guard cellHeight > 0, scrollView.contentOffset.y < CGFloat(GhosttyEarlierOutput.lead) * cellHeight else { return }
+        switch surface.earlierOutput {
+        case .offered:
+            let cellHeight = cellHeight(for: surface)
+            guard cellHeight > 0, scrollView.contentOffset.y < CGFloat(GhosttyEarlierOutput.lead) * cellHeight else { return }
+        case .failed:
+            guard case .dragging(retriedLoad: false) = scroll, earlierOutputStrip != nil, !hidesEarlierOutput,
+                  earlierOutputStripHeight > 0, scrollView.contentOffset.y <= -earlierOutputStripHeight
+            else { return }
+            userViewportScroll = .dragging(retriedLoad: true)
+        case .loading, nil:
+            return
+        }
         surface.loadEarlierOutput()
     }
 
