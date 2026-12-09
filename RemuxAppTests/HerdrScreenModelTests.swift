@@ -2551,10 +2551,11 @@ final class HerdrScreenModelTests: XCTestCase {
 
     /// A tab zoomed elsewhere, shown with the setting off, has no places for the panes its frame doesn't
     /// draw. Opening the pane sheet asks Herdr for the zoom the tab has, on the pane it shows; the answer
-    /// changes nothing and maps every pane, and opening the sheet again asks nothing more.
+    /// changes nothing and maps every pane. The tab keeps that map through each visit to an unzoomed tab,
+    /// so the sheet shows it at once on the way back, and each opening there asks Herdr again.
     func testThePaneSheetMapsATabZoomedElsewhere() async throws {
         let harness = await makeHarness()
-        let session = try await shownTab(harness, zoomed: true)
+        let session = try await shownTab(harness, zoomed: true, secondTab: Self.secondTab)
         var index = session.next
         let adapter = harness.model.terminalScreenAdapter
         let topLevel = try topLevel(harness)
@@ -2567,23 +2568,58 @@ final class HerdrScreenModelTests: XCTestCase {
         XCTAssertEqual([zoom.paneID, zoom.mode], ["w1:p1", "on"])
         await session.bridge.serve(HerdrServerScript.zoomReply(id: zoom.id, changed: false, zoomed: true, panes: Self.places(2)))
         try await waitForMap(harness)
+        let mapped = adapter.paneSelectionSheetRenderProjection(topLevelID: topLevel).panes.map(\.frame)
 
-        adapter.refreshPaneMetadata(inTopLevel: topLevel)
-        try await Task.sleep(for: .milliseconds(150))
-        let written = await session.bridge.writtenCount
-        XCTAssertEqual(written, index, "the sheet asked again")
+        for round in 1...2 {
+            let away = UInt64(round * 2), back = away + 1
+            await session.bridge.serve(Self.secondTabOnScreen(revision: away, firstTabZoomed: true))
+            await session.bridge.serve(
+                try harness.shownSurface(projection: away, revision: away, lines: ["thr fou"], panes: Self.secondTabDrawn())
+            )
+            try await harness.waitUntil("round \(round): the unzoomed tab wasn't shown") { harness.model.layout?.tab?.tabID == "t2" }
+
+            await session.bridge.serve(HerdrServerScript.snapshot(
+                revision: back, zoomed: true, otherTabs: ["t2"], panes: Self.bothTabsPanes
+            ))
+            await session.bridge.serve(
+                try harness.shownSurface(projection: back, revision: back, lines: ["one"], panes: [Self.zoomedPane])
+            )
+            try await harness.waitUntil("round \(round): the zoomed tab wasn't shown again") { harness.model.layout?.tab?.tabID == "t1" }
+            let returned = adapter.paneSelectionSheetRenderProjection(topLevelID: topLevel)
+            XCTAssertTrue(returned.isServerZoomed, "round \(round)")
+            XCTAssertEqual(returned.panes.map(\.frame), mapped, "round \(round): the tab lost its map while another was on screen")
+
+            adapter.refreshPaneMetadata(inTopLevel: topLevel)
+            let again = try await nextWrite(session.bridge, from: &index, paneZoom)
+            XCTAssertEqual([again.paneID, again.mode], ["w1:p1", "on"], "round \(round)")
+            await session.bridge.serve(HerdrServerScript.zoomReply(id: again.id, changed: false, zoomed: true, panes: Self.places(2)))
+        }
     }
 
-    /// The sheet asks nothing when the map places every pane already, here from the show's zoom.
-    func testThePaneSheetAsksNothingWhenTheMapIsComplete() async throws {
+    /// Another client can rearrange a zoomed tab, as by swapping two panes, and nothing Herdr sends says
+    /// so. Every opening of the pane sheet asks, also while the map places every pane, here from the show's
+    /// zoom, and the answer replaces the map: each pane's tile moves to where Herdr has the pane now.
+    func testThePaneSheetShowsPanesSwappedInAZoomedTabWhereHerdrHasThem() async throws {
         let harness = await makeHarness(settings: Self.zooming)
         let session = try await shownTab(harness, zoomingOnShow: true)
         var index = session.next
+        let adapter = harness.model.terminalScreenAdapter
+        let topLevel = try topLevel(harness)
+        let before = adapter.paneSelectionSheetRenderProjection(topLevelID: topLevel).panes
+        XCTAssertEqual(before.map { $0.frame?.x }, [0, 40])
 
-        harness.model.terminalScreenAdapter.refreshPaneMetadata(inTopLevel: try topLevel(harness))
-        try await Task.sleep(for: .milliseconds(150))
-        let written = await session.bridge.writtenCount
-        XCTAssertEqual(written, index, "the sheet asked for a layout it had")
+        adapter.refreshPaneMetadata(inTopLevel: topLevel)
+        let zoom = try await nextWrite(session.bridge, from: &index, paneZoom)
+        XCTAssertEqual([zoom.paneID, zoom.mode], ["w1:p1", "on"])
+        await session.bridge.serve(HerdrServerScript.zoomReply(
+            id: zoom.id, changed: false, zoomed: true, panes: [("w1:p1", 40, 0, 40, 24), ("w1:p2", 0, 0, 40, 24)]
+        ))
+        try await harness.waitUntil("the map kept the panes where they were before the swap") {
+            adapter.paneSelectionSheetRenderProjection(topLevelID: topLevel).panes.map { $0.frame?.x } == [40, 0]
+        }
+        let after = adapter.paneSelectionSheetRenderProjection(topLevelID: topLevel)
+        XCTAssertEqual(after.panes.map(\.id), before.map(\.id))
+        XCTAssertEqual(after.selectedPaneID, before.first?.id)
     }
 
     /// While a command is in flight the sheet asks nothing, as Herdr would refuse it; an opening after
@@ -2614,8 +2650,8 @@ final class HerdrScreenModelTests: XCTestCase {
         XCTAssertEqual([zoom.paneID, zoom.mode], ["w1:p1", "on"])
     }
 
-    /// A failed answer leaves the map as it was, and the same missing panes aren't asked for again.
-    func testAFailedMapAnswerLeavesTheMapAndIsNotAskedAgain() async throws {
+    /// A failed answer leaves the map as it was, and the next opening asks again.
+    func testAFailedMapAnswerLeavesTheMapAndTheNextOpeningAsksAgain() async throws {
         let harness = await makeHarness()
         let session = try await shownTab(harness, zoomed: true)
         var index = session.next
@@ -2633,9 +2669,8 @@ final class HerdrScreenModelTests: XCTestCase {
         XCTAssertEqual(adapter.paneSelectionSheetRenderProjection(topLevelID: topLevel).panes.map { $0.frame != nil }, [true, false])
 
         adapter.refreshPaneMetadata(inTopLevel: topLevel)
-        try await Task.sleep(for: .milliseconds(150))
-        let written = await session.bridge.writtenCount
-        XCTAssertEqual(written, index, "the same missing panes were asked for again")
+        let again = try await nextWrite(session.bridge, from: &index, paneZoom)
+        XCTAssertEqual([again.paneID, again.mode], ["w1:p1", "on"])
     }
 
     // MARK: - Moves to another tab

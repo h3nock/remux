@@ -1829,7 +1829,9 @@ actor HerdrTerminalEngine {
 
     /// Why a command can't go now, if it can't: Herdr refuses commands from a hidden session; a zoom
     /// outside a request focuses its pane, so it goes only while no request is in progress and that pane
-    /// is the focused one; and the layout question goes only while the tab it asks about is still zoomed.
+    /// is the focused one; and the layout question, which asks for the zoom the tab has, goes only while Herdr
+    /// has the tab zoomed, so it changes nothing: the newest snapshot shows it zoomed, and no command Herdr
+    /// answered since, as the zoom button's unzoom, is still to show (`unshown`).
     private func refusal(of command: HerdrCommandLane.Command, in snapshot: HerdrSnapshot) -> HerdrCommandError? {
         guard let request, request.kind != .hide else { return .notSent }
         switch command.purpose {
@@ -1837,7 +1839,7 @@ actor HerdrTerminalEngine {
             return request.inProgress || snapshot.focusedPaneID != pane ? .notSent : nil
         case .layout(let pane):
             let zoomed = snapshot.tabs.contains { $0.tabID == snapshot.focusedTabID && $0.zoomed }
-            return request.inProgress || snapshot.focusedPaneID != pane || !zoomed ? .notSent : nil
+            return request.inProgress || snapshot.focusedPaneID != pane || !zoomed || !unshown.isEmpty ? .notSent : nil
         case .release, .other, .find:
             return nil
         }
