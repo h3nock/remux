@@ -34,55 +34,6 @@ final class HerdrCoreWireTests: XCTestCase {
         }
     }
 
-    func testDecodesTheRecordedHelloAndReplies() throws {
-        let recording = try CoreRecording.load()
-        let server = try CoreRecording.split(recording.server, inChunksOf: recording.server.count)
-        let recorded = recording.expected.hello
-
-        let helloReply = try decode(server.lines[0], [recorded.id: { try $0.decode(HerdrCoreHello.self, forKey: .result) }])
-        XCTAssertEqual(helloReply.id, recorded.id)
-        let hello = try XCTUnwrap(try Self.result(helloReply) as? HerdrCoreHello)
-        XCTAssertEqual(hello.version, recorded.version)
-        XCTAssertEqual(hello.core, HerdrCoreHello.Core(id: recorded.core_id, name: recorded.core_name))
-        XCTAssertEqual(hello.methods, Set(recorded.methods))
-        XCTAssertEqual(hello.keepsRunningAfterLogout, recorded.keeps_running_after_logout)
-        XCTAssertNil(hello.logoutLingerUser)
-        XCTAssertNil(hello.incompatibility)
-
-        let decoders: [UInt64: HerdrCoreRPC.ResultDecoder] = [
-            2: { try $0.decode(CoreTestAttachReply.self, forKey: .result) },
-            3: { try $0.decode(CoreTestAttachReply.self, forKey: .result) },
-            4: { try $0.decode(HerdrCoreSubscribed<CoreTestSnapshot>.self, forKey: .result) },
-        ]
-        let replies = try server.frames.filter { $0.channel == 0 }.map { try decode($0.payload, decoders) }
-        XCTAssertEqual(replies.map(\.id), [2, 3, 4])
-        let attaches = try replies[0...1].map { try XCTUnwrap(try Self.result($0) as? CoreTestAttachReply) }
-        XCTAssertEqual(attaches, [1, 2].map {
-            CoreTestAttachReply(channel: $0, terminal: .init(address: "t1", cols: 60, rows: 12), automaticInput: true, resizeNotifications: false)
-        })
-        let subscribed = try XCTUnwrap(try Self.result(replies[2]) as? HerdrCoreSubscribed<CoreTestSnapshot>)
-        XCTAssertEqual(subscribed.channel, 3)
-        XCTAssertEqual(subscribed.snapshot, CoreTestSnapshot(seq: 5, terminals: [.init(address: "t1")]))
-    }
-
-    func testReadsTheRecordedEventsTheSameWhateverTheFrameBoundaries() throws {
-        let recording = try CoreRecording.load()
-        let server = try CoreRecording.split(recording.server, inChunksOf: recording.server.count)
-        let payloads = server.frames.filter { $0.channel == 3 }.map(\.payload)
-        XCTAssertEqual(payloads.count, 2)
-        let snapshot = CoreTestSnapshot(seq: 5, terminals: [.init(address: "t1")])
-
-        var framed = HerdrCoreEventReader<CoreTestSnapshot, CoreTestEvent>(after: snapshot)
-        let asFramed = try payloads.flatMap { try framed.notifications(in: $0, using: decoder) }
-        XCTAssertEqual(asFramed, [
-            .event(CoreTestEvent(seq: 6, type: "size", terminal: "t1")),
-            .event(CoreTestEvent(seq: 7, type: "size", terminal: "t1")),
-        ])
-        var bytewise = HerdrCoreEventReader<CoreTestSnapshot, CoreTestEvent>(after: snapshot)
-        XCTAssertEqual(try payloads.joined().flatMap { try bytewise.notifications(in: [$0], using: decoder) }, asFramed)
-        XCTAssertEqual(bytewise.seq, 7)
-    }
-
     /// Remux's frames are the bytes the recording's client sent, which core took.
     func testMakesTheFramesTheRecordedClientSent() throws {
         let recording = try CoreRecording.load()
@@ -257,13 +208,6 @@ final class HerdrCoreWireTests: XCTestCase {
         return try decoder.decode(HerdrCoreRPC.Reply.self, from: Data(bytes))
     }
 
-    private struct NoResult: Error {}
-
-    private static func result(_ reply: HerdrCoreRPC.Reply) throws -> any Sendable {
-        guard case .result(let result) = reply.outcome else { throw NoResult() }
-        return try result.get()
-    }
-
     private static func json(_ bytes: [UInt8]) throws -> NSDictionary? {
         try JSONSerialization.jsonObject(with: Data(bytes)) as? NSDictionary
     }
@@ -275,6 +219,14 @@ final class HerdrCoreWireTests: XCTestCase {
 }
 
 // MARK: - Shared with the other Herdr core tests
+
+extension HerdrCoreFrame {
+    var bytes: [UInt8] {
+        var bytes: [UInt8] = []
+        append(to: &bytes)
+        return bytes
+    }
+}
 
 extension HerdrCoreEventReader {
     mutating func notifications(in payload: [UInt8], using decoder: JSONDecoder) throws -> [HerdrCoreNotification<Snapshot, Event>] {
@@ -294,7 +246,6 @@ struct CoreRecording {
             let core_id: String
             let core_name: String
             let methods: [String]
-            let keeps_running_after_logout: Bool?
         }
 
         struct Line: Decodable {

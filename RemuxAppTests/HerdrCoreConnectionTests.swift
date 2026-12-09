@@ -115,8 +115,11 @@ final class HerdrCoreConnectionTests: XCTestCase {
 
         let payloads = recording.expected.server.frames.map(\.bytes)
         let first = CoreTestAttachReply(channel: 1, terminal: .init(address: "t1", cols: 60, rows: 12), automaticInput: true, resizeNotifications: false)
+        let recorded = recording.expected.hello
         XCTAssertEqual(whole, Replayed(
-            version: recording.expected.hello.version,
+            version: recorded.version,
+            core: HerdrCoreHello.Core(id: recorded.core_id, name: recorded.core_name),
+            methods: Set(recorded.methods),
             attaches: [first, CoreTestAttachReply(channel: 2, terminal: first.terminal, automaticInput: true, resizeNotifications: false)],
             streams: [
                 [.data(payloads[1]), .closed(nil)],
@@ -135,6 +138,8 @@ final class HerdrCoreConnectionTests: XCTestCase {
 
     private struct Replayed: Equatable {
         let version: String
+        let core: HerdrCoreHello.Core
+        let methods: Set<String>
         let attaches: [CoreTestAttachReply]
         let streams: [[HerdrCoreStreamEvent]]
         let snapshot: CoreTestSnapshot
@@ -168,6 +173,8 @@ final class HerdrCoreConnectionTests: XCTestCase {
         await connection.close()
         return Replayed(
             version: hello.version,
+            core: hello.core,
+            methods: hello.methods,
             attaches: attaches.map(\.reply),
             streams: streams,
             snapshot: subscription.snapshot,
