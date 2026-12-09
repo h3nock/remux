@@ -3115,8 +3115,9 @@ final class RemuxAppUITests: XCTestCase {
                 // whose top is the screen's top less the offset.
                 // near-top: into the history until the oldest row is `index` points (700 by default) or less above the
                 // screen's top, without reaching it: bursts of fast flings past 20,000 points, single flings past
-                // 3,000, then short drags held at their end.
-                // arrive: to the top from there, which starts a load of earlier output. `text` "fling": a fast drag
+                // 3,000, then short drags held at their end. `id`, a number: the bursts' speed in pixels a second (a
+                // long history's way to its top takes minutes at the fast speed's 750).
+                // arrive: to the top from there. `text` "fling": a fast drag
                 // whose finger lifts 150 points before the oldest row reaches the screen's top, the rest coasting;
                 // "held": a slow drag 250 points past it, held there `seconds` (3 by default) before the finger lifts.
                 let screen = app.otherElements["terminal.screen"].firstMatch
@@ -3141,10 +3142,11 @@ final class RemuxAppUITests: XCTestCase {
                 }
                 if step.action == "near-top" {
                     let target = CGFloat(step.index ?? 700)
+                    let fling = step.id.flatMap(Double.init).map { XCUIGestureVelocity(rawValue: CGFloat($0)) } ?? .fast
                     var moves = 0
                     while let now = offset(), now > target, moves < 400 {
                         if now > 20_000 {
-                            for _ in 0..<5 { drag(0.15, 0.85, .fast, hold: 0) }
+                            for _ in 0..<5 { drag(0.15, 0.85, fling, hold: 0) }
                             RunLoop.current.run(until: Date().addingTimeInterval(1.0))
                         } else if now > 3_000 {
                             drag(0.15, 0.85, .fast, hold: 0)
