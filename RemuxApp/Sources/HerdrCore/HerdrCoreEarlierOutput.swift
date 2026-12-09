@@ -10,11 +10,18 @@ enum HerdrCoreEarlierOutput {
     /// (`HerdrCorePane.historyRows`), and none after the last.
     static let steps = [5_000, 10_000]
 
-    /// How long a load waits for core's whole picture once core answered. A picture core can't queue never comes
-    /// (`HerdrCorePane`), and output that never stops keeps a stream from going quiet, so the wait ends here: past the
-    /// largest picture core sends (`wire.rs` `MAX_PENDING`, 4 MiB), which takes about 14 s at 3 Mbit/s with a 250 ms
-    /// round trip (a 3.7 MB picture took 12.0 to 12.3 s there).
+    /// How long a load waits for core's whole picture once core answered, on a core that doesn't mark its pictures
+    /// (0.1.11). A picture core can't queue never comes (`HerdrCorePane`), and output that never stops keeps a stream
+    /// from going quiet, so the wait ends here: past the largest picture core sends (`wire.rs` `MAX_PENDING`, 4 MiB),
+    /// which takes about 14 s at 3 Mbit/s with a 250 ms round trip (a 3.7 MB picture took 12.0 to 12.3 s there).
     static let pictureLimit = Duration.seconds(20)
+
+    /// How long a load waits for the first byte of a picture core marks once core answered. Core queues the picture
+    /// before it answers and sends it right behind the answer (`viewers.rs` `attach`, `server.rs`), or sends nothing of
+    /// one its queue can't hold; what follows the first byte core ends itself, with the picture's end or a cut
+    /// (`HerdrCorePaintEnd`), and a link that dies ends with the connection. At 3 Mbit/s with a 250 ms round trip the
+    /// byte came 0 to 0.4 s after the answer, with or without other terminals printing hard on the connection.
+    static let firstByteLimit = Duration.seconds(3)
 
     /// The rows a load asks for, for a terminal holding `history` rows of history above `screenRows`: the first step
     /// more than a screen past what it holds, so a load always brings more than one screen, and past `used`, a step

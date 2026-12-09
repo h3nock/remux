@@ -244,6 +244,47 @@ final class HerdrCorePaneTests: XCTestCase {
         }
     }
 
+    /// A load's fetch from a core that marks its pictures waits for the picture's first byte, not its end: nothing by
+    /// the first-byte limit after core's answer ends it, long before the whole-picture limit, and a picture whose first
+    /// byte came by then is taken whole however long the rest takes.
+    func testAFetchWaitsForAMarkedPicturesFirstByteNotItsEnd() async throws {
+        let limit = Duration.milliseconds(300)
+        for starts in [false, true] {
+            let (transport, connection) = try await opened()
+            let fetch = Task { () -> Result<HerdrRetainedTerminal, HerdrCoreHistoryFetch.Failure> in
+                do throws(HerdrCoreHistoryFetch.Failure) {
+                    return .success(try await HerdrCoreHistoryFetch.fetch(
+                        "t1", history: 5_000, grid: (columns: 50, rows: 41), marksPictures: true, on: connection,
+                        pictureLimit: .seconds(60), firstByteLimit: limit
+                    ))
+                } catch {
+                    return .failure(error)
+                }
+            }
+            let id = try await Self.waitForTheAttach(transport)
+            let answered = ContinuousClock.now
+            await transport.serve(CoreTest.reply(id, Self.attached(channel: 4, columns: 50, rows: 41)))
+            if starts {
+                await transport.serve(CoreTest.frame(4, "\u{18}\u{1b}[!pearlier 1\r\n"))
+                try await Task.sleep(for: limit * 3)
+                await transport.serve(CoreTest.paint(4, "earlier 2\r\n$ "))
+            }
+            let result = await fetch.value
+            let waited = ContinuousClock.now - answered
+            if starts {
+                let terminal = try result.get()
+                let text = String(decoding: try XCTUnwrap(terminal.readRows()).text, as: UTF8.self)
+                XCTAssertTrue(text.contains("earlier 1") && text.contains("earlier 2"), text)
+                XCTAssertGreaterThanOrEqual(waited, limit * 3)
+            } else {
+                guard case .failure(let failure) = result else { return XCTFail("a picture without a byte came") }
+                XCTAssertEqual(failure, .noPicture("nothing"))
+                XCTAssertGreaterThanOrEqual(waited, limit)
+                XCTAssertLessThan(waited, .seconds(2))
+            }
+        }
+    }
+
     /// The picture's end is found in core's own pictures, as 0.1.22 sends them with live output after the end in the same
     /// chunk, and without the cancel that 0.1.11's lack, wherever a chunk cuts them; nothing before the mode ends it.
     func testThePicturesEndIsFoundInCoresPicturesWhereverAChunkCutsThem() throws {

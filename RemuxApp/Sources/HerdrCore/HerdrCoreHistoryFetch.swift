@@ -22,8 +22,8 @@ enum HerdrCoreHistoryFetch {
 
     /// Fetches `history` rows of `address`'s history into a terminal at core's grid. `marksPictures`: core's pictures
     /// begin with CAN (`HerdrCorePane.Event.pictured`), so a stream starting otherwise brings none, as core sends nothing
-    /// of a picture its queue can't hold (`wire.rs` `Outbox::data`, 4 MiB). Otherwise the wait for the picture ends at
-    /// `pictureLimit` after core answered.
+    /// of a picture its queue can't hold (`wire.rs` `Outbox::data`, 4 MiB), and the wait is for the picture's first
+    /// byte, `firstByteLimit` after core answered. Otherwise the wait for the whole picture ends at `pictureLimit`.
     static func fetch(
         _ address: String,
         history: Int,
@@ -31,6 +31,7 @@ enum HerdrCoreHistoryFetch {
         marksPictures: Bool,
         on connection: HerdrCoreConnection,
         pictureLimit: Duration = HerdrCoreEarlierOutput.pictureLimit,
+        firstByteLimit: Duration = HerdrCoreEarlierOutput.firstByteLimit,
         makeProducer: HerdrCorePane.ProducerFactory = HerdrCorePane.defaultProducer
     ) async throws(Failure) -> HerdrRetainedTerminal {
         let attachment: HerdrCoreAttachment<HerdrCoreAttached>
@@ -52,10 +53,12 @@ enum HerdrCoreHistoryFetch {
         }
         let channel = attachment.reply.channel
         let deadline = Task {
-            do { try await Task.sleep(for: pictureLimit) } catch { return }
+            do { try await Task.sleep(for: marksPictures ? firstByteLimit : pictureLimit) } catch { return }
             await connection.closeChannel(channel)
         }
-        let result = await picture(of: attachment, marksPictures: marksPictures, on: connection, makeProducer: makeProducer)
+        let result = await picture(of: attachment, marksPictures: marksPictures, on: connection, makeProducer: makeProducer) {
+            if marksPictures { deadline.cancel() }
+        }
         deadline.cancel()
         await connection.closeChannel(channel)
         return try result.get()
@@ -66,7 +69,8 @@ enum HerdrCoreHistoryFetch {
         of attachment: HerdrCoreAttachment<HerdrCoreAttached>,
         marksPictures: Bool,
         on connection: HerdrCoreConnection,
-        makeProducer: HerdrCorePane.ProducerFactory
+        makeProducer: HerdrCorePane.ProducerFactory,
+        started: () -> Void
     ) async -> Result<HerdrRetainedTerminal, Failure> {
         let reply = attachment.reply
         let producer: any HerdrPaneProducing
@@ -83,7 +87,10 @@ enum HerdrCoreHistoryFetch {
             for try await event in attachment.events {
                 switch event {
                 case .data(let bytes):
-                    if fed == 0, marksPictures, bytes.first != 0x18 { return .failure(.noPicture("noPicture")) }
+                    if fed == 0 {
+                        if marksPictures, bytes.first != 0x18 { return .failure(.noPicture("noPicture")) }
+                        started()
+                    }
                     let end = paintEnd.ends(in: bytes)
                     // Core painted the terminal again, without history, over a picture it cut short.
                     if paintEnd.isCut { return .failure(.noPicture("pictureCut")) }
