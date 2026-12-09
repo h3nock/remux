@@ -86,7 +86,8 @@ enum HerdrCoreEarlierOutput {
     }
 
     /// Where the terminal on screen's oldest row goes in the rows a load brought: below `rows` of them, and when the
-    /// terminal on screen's oldest row starts inside the next one, after `offset` bytes of that row's line.
+    /// terminal on screen's oldest row starts inside the next one, after `offset` bytes of that row's line: before the
+    /// spaces the oldest row starts with.
     struct Join: Equatable, Sendable {
         let rows: Int
         let offset: Int
@@ -134,9 +135,15 @@ enum HerdrCoreEarlierOutput {
         // The oldest row starts inside one of the load's rows, so no blank row of its can be above it there.
         guard blank == 0 else { return nil }
         let line = brought.line(row)
+        // The oldest row starts with the spaces before its ink, which the load has before it too: the seam goes before
+        // them, as many as the load has there, so the row above doesn't end with them again.
+        let spaces = held.line(0).prefix { $0 == 0x20 || $0 == 0x09 }.count
         var ink = 0
         for index in line.indices where line[index] != 0x20 && line[index] != 0x09 {
-            if ink == inkBefore { return Join(rows: row, offset: index - line.startIndex) }
+            if ink == inkBefore {
+                let before = line[..<index].reversed().prefix { $0 == 0x20 || $0 == 0x09 }.count
+                return Join(rows: row, offset: index - min(spaces, before) - line.startIndex)
+            }
             ink += 1
         }
         return nil
