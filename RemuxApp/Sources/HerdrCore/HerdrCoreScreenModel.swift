@@ -59,10 +59,13 @@ final class HerdrCorePaneSurface: TerminalPaneInputSink {
 /// Which terminal is on screen is the phone's own (`HerdrCoreSpaceView`): at first the one last shown in this space,
 /// else the first, or the session's own terminal when it is one in no space; then the one picked from the Tabs sheet,
 /// the pane map or a swipe, or the one a New Tab started once core lists it; and when the shown one goes, its
-/// neighbour. Going to another terminal leaves the one before at once, closing its stream as the desktop closes a pane
-/// that goes, and its picture stays until the next terminal has drawn. Only the session on screen, with the app not in
-/// the background, has a terminal attached: going Home or to another session leaves it the same way, and so does the
-/// app going away, while its link is paused (`HerdrCoreLinks`); coming back attaches again on the connection kept, at
+/// neighbour. Going to another terminal keeps the one before attached off screen, as the desktop keeps a hidden tab's
+/// pane (app `pane_size.rs` `fit_hidden_tabs`), so core keeps the phone's grid for it and its program doesn't redraw,
+/// and its picture stays until the next terminal has drawn. A kept terminal takes its program's output as it comes, as
+/// the desktop's hidden pane does, so going back to it shows it current, scrolled where it was left, with no request to
+/// core. `keptLimit` bounds how many are kept. Only the session on screen, with the app not in the background, has terminals
+/// attached: going Home or to another session leaves them all, closing their streams, and so does the app going away,
+/// while its link is paused (`HerdrCoreLinks`); coming back attaches the one on screen again on the connection kept, at
 /// once, while the link subscribes again.
 ///
 /// A program that exits or is killed on screen moves the screen to its neighbour, as the desktop removes its pane; a
@@ -97,6 +100,15 @@ final class HerdrCoreScreenModel {
         /// That terminal's grid, core's: the grid asked, until the pane says another.
         var grid: (columns: UInt16, rows: UInt16)
         var ending: HerdrCorePane.Ending?
+        /// The last renderer made over its terminal, while it lives: the next one waits for it to close, as the pane
+        /// admits one at a time. A renderer lives until its close has let the pane go.
+        weak var renderer: TerminalPaneRenderer?
+        /// Where the screen left its terminal scrolled. The terminal keeps the row; the part of a row was the last
+        /// renderer's, and the next one takes it from here.
+        var leftAt: GhosttyPaneScrollPosition?
+        /// The rows the keyboard gives its program while that program is full screen (`reconcileKeyboardRows`), nil for
+        /// the screen's own: each terminal's own, so the one the screen goes to never hears another's.
+        var keyboardRows: UInt16?
 
         init(
             generation: UInt64,
@@ -114,6 +126,11 @@ final class HerdrCoreScreenModel {
             self.grid = grid
         }
     }
+
+    /// How many attaches the screen keeps for terminals it left, the least recently left let go first. Each one keeps its
+    /// terminal on the phone, which holds up to `HerdrCorePane.scrollbackBytes` of history once its program has printed
+    /// that much, and takes whatever its program prints over the link: eight bound both.
+    static let keptLimit = 8
 
     /// What picked a terminal, for the trace.
     enum Pick: String {
@@ -147,7 +164,7 @@ final class HerdrCoreScreenModel {
     private var remembered: String?
     /// The terminal on screen or going there, and the order terminals were shown in.
     private(set) var view = HerdrCoreSpaceView()
-    /// Terminals whose program ended on screen, until core lists them finished.
+    /// Terminals whose program ended while attached, on screen or kept, until core lists them finished.
     private var ended: Set<String> = []
     /// Why the last attach ended with its terminal, for the session's screen once none is left.
     private var lastEnd: TerminalDisconnectReason?
@@ -169,9 +186,10 @@ final class HerdrCoreScreenModel {
     private(set) var measurement: GhosttyTerminalViewportMeasurement?
     /// The rows above the software keyboard while it is up.
     private var keyboardTargetRows: UInt16?
-    /// The rows the keyboard gives a full-screen program, nil for the screen's own.
-    private var keyboardRows: UInt16?
     private var attempt: Attempt?
+    /// Attaches of terminals the screen left while the session is on screen, still attached and off screen, the one
+    /// left last at the end (`keep`).
+    private var kept: [Attempt] = []
     /// The renderer of the terminal on screen; it stays after its attach ends, until the next one has drawn.
     private(set) var surface: HerdrCorePaneSurface?
     /// The renderer of the terminal the screen goes to, drawing its first picture off screen while the one before
@@ -298,7 +316,7 @@ final class HerdrCoreScreenModel {
         reconcile()
     }
 
-    /// Takes the session's tabs as core lists them now, less the terminals whose program ended on screen.
+    /// Takes the session's tabs as core lists them now, less the terminals whose program ended while attached.
     private func follow() {
         guard let listed = link?.listed else { return }
         let listing = HerdrCoreListing(core: listed.core, live: listed.live, home: link?.home)
@@ -375,9 +393,13 @@ final class HerdrCoreScreenModel {
             return
         }
         guard isAttachable else { return }
-        if let attempt, attempt.address != wanted { leave(attempt) }
         // The screen's size comes with its first layout, which attaches then.
         guard let measurement else { return }
+        // The terminal the screen goes back to leaves the kept ones before the one it leaves joins them, so keeping that
+        // one never lets it go at the limit.
+        let back = kept.firstIndex { $0.address == wanted }.map { kept.remove(at: $0) }
+        if let attempt, attempt.address != wanted { keep(attempt) }
+        if let back { return restore(back) }
         var restarted = false
         if let attempt {
             // As the desktop reattaches a pane whose terminal has a program again (app `window.rs` `tend_terminals`),
@@ -393,11 +415,72 @@ final class HerdrCoreScreenModel {
     /// screen yet goes.
     private func leave(_ attempt: Attempt) {
         if self.attempt === attempt { self.attempt = nil }
+        kept.removeAll { $0 === attempt }
         if let incoming, incoming.terminal === attempt.terminal {
             self.incoming = nil
             close(incoming.renderer)
         }
         Task { await attempt.pane.detach() }
+    }
+
+    /// Takes the screen off an attach but keeps it attached, off screen (`HerdrCorePane.hide()`): its picture stays
+    /// until the next terminal has drawn, one not on screen yet goes, and the attach kept longest goes past
+    /// `keptLimit`. One whose stream ended has nothing to keep.
+    private func keep(_ attempt: Attempt) {
+        guard attempt.ending == nil else { return leave(attempt) }
+        if self.attempt === attempt { self.attempt = nil }
+        if let incoming, incoming.terminal === attempt.terminal {
+            self.incoming = nil
+            close(incoming.renderer)
+        }
+        if let shown = surface, shown.terminal === attempt.terminal, let scrolled = shown.renderer.managedSurface?.scrollState {
+            attempt.leftAt = GhosttyPaneScrollGeometry.position(for: scrolled)
+        }
+        attempt.pane.hide()
+        kept.removeAll { $0 === attempt }
+        kept.append(attempt)
+        while kept.count > Self.keptLimit {
+            leave(kept[0])
+        }
+        GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "kept", fields: [
+            "terminal": attempt.address, "kept": "\(kept.count)",
+        ])
+    }
+
+    /// Puts a kept attach back on screen: core is credited what came while it was off and hears the phone's grid and
+    /// keys again, which change nothing on core while its grid is still the phone's; its terminal, as it was left,
+    /// gets a renderer, unless the one on screen is still its own.
+    private func restore(_ attempt: Attempt) {
+        self.attempt = attempt
+        attempt.pane.show()
+        updatePane()
+        GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "restored", fields: [
+            "terminal": attempt.address, "kept": "\(kept.count)",
+        ])
+        // A picture still on its way makes its renderer once it is in (`handle`).
+        guard let terminal = attempt.terminal else { return }
+        remembered = attempt.address
+        onShown(attempt.address)
+        // Still on screen, scrolled where it was, or still being made for it.
+        guard surface?.terminal !== terminal, creating != ObjectIdentifier(terminal) else {
+            attempt.leftAt = nil
+            return
+        }
+        guard let last = attempt.renderer else { return createRenderer(over: terminal, for: attempt) }
+        retired.removeAll { $0.renderer === last }
+        close(last)
+        last.close { [weak self] in self?.createRenderer(over: terminal, for: attempt) }
+    }
+
+    /// Lets go of the kept attaches the session no longer keeps: all of them once it isn't on screen or the app is in
+    /// the background, as the size goes back when the phone leaves; those whose connection isn't the link's now; and
+    /// those of terminals the session no longer lists.
+    private func releaseKept() {
+        var connection: UInt64?
+        if case .connected(let connected)? = link?.state { connection = connected.generation }
+        for attempt in kept where !isAttachable || attempt.generation != connection || view.index(of: attempt.address) == nil {
+            leave(attempt)
+        }
     }
 
     private func start(
@@ -407,7 +490,8 @@ final class HerdrCoreScreenModel {
         on connected: HerdrCoreLink.Connected,
         measurement: GhosttyTerminalViewportMeasurement
     ) {
-        let geometry = paneGeometry(measurement)
+        // A terminal not read yet has the screen's own rows until its program is seen.
+        let geometry = paneGeometry(measurement, for: nil)
         let pane = HerdrCorePane(
             connection: connected.connection,
             offersAutomaticInput: connected.hello.offersAutomaticInput,
@@ -436,7 +520,8 @@ final class HerdrCoreScreenModel {
     }
 
     private func handle(_ event: HerdrCorePane.Event, of attempt: Attempt) {
-        guard !stopped, self.attempt === attempt else { return }
+        guard !stopped else { return }
+        guard self.attempt === attempt else { return handleKept(event, of: attempt) }
         switch event {
         case .opened:
             attempt.isOpen = true
@@ -498,6 +583,35 @@ final class HerdrCoreScreenModel {
         reconcile()
     }
 
+    /// What a kept attach says while it is off screen. A program that exits or is killed there is gone at once, as on
+    /// screen; a stream that ended otherwise is let go, and the next visit attaches the ordinary way. A program's copy
+    /// goes to the phone's clipboard, as the desktop takes one from a hidden tab (app `terminal.rs` `ingest`).
+    private func handleKept(_ event: HerdrCorePane.Event, of attempt: Attempt) {
+        guard kept.contains(where: { $0 === attempt }) else { return }
+        switch event {
+        case .opened:
+            attempt.isOpen = true
+        case .terminal(let terminal, let columns, let rows):
+            attempt.terminal = terminal
+            attempt.grid = (columns, rows)
+        case .resized(let columns, let rows):
+            attempt.grid = (columns, rows)
+        case .changed:
+            break
+        case .copied(let text):
+            _ = clipboard.write(text)
+        case .ended(let ending):
+            attempt.ending = ending
+            kept.removeAll { $0 === attempt }
+            GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "keptEnded", fields: [
+                "terminal": attempt.address, "ending": String(describing: ending),
+            ])
+            if case .closed(let end?) = ending, Self.finalEnds.contains(end.reason) { ended.insert(attempt.address) }
+            follow()
+            reconcile()
+        }
+    }
+
     /// A live terminal with no program: a kept one between programs.
     private func isBetweenPrograms(_ address: String) -> Bool {
         link?.live?.terminals[address].map { $0.isLive && $0.pid == nil } ?? false
@@ -512,11 +626,11 @@ final class HerdrCoreScreenModel {
         return isBetweenPrograms(wanted) || resuming ? wanted : nil
     }
 
-    /// Attaches what the screen wants, and tells the screen. Only the session on screen has a terminal attached, while
-    /// the app isn't in the background: otherwise it leaves its attach, as a tab switch leaves the tab before, and keeps
-    /// its last picture.
+    /// Attaches what the screen wants, and tells the screen. Only the session on screen has terminals attached, while
+    /// the app isn't in the background: otherwise it leaves them all, and keeps its last picture.
     private func reconcile() {
         if !isAttachable, let attempt { leave(attempt) }
+        releaseKept()
         if case .connected(let connected)? = link?.state { reconcileAttach(on: connected) }
         reconcileCue()
         reconcileActivity()
@@ -822,7 +936,7 @@ final class HerdrCoreScreenModel {
     private func newTerminal(
         in space: String, tab: String, from terminal: String?, _ measurement: GhosttyTerminalViewportMeasurement
     ) -> HerdrCoreNewTerminal {
-        let geometry = paneGeometry(measurement)
+        let geometry = paneGeometry(measurement, for: nil)
         return HerdrCoreNewTerminal(
             space: space,
             tab: tab,
@@ -1033,6 +1147,7 @@ final class HerdrCoreScreenModel {
     private func leaveClosed() {
         isClosingSession = false
         if let attempt { leave(attempt) }
+        for attempt in kept { leave(attempt) }
         GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "sessionClosed", fields: [:])
         onClosed()
     }
@@ -1112,14 +1227,15 @@ final class HerdrCoreScreenModel {
     /// terminal takes a program's copy or not from its next chunk on.
     func applyTerminalSettings(_ settings: TerminalSettings) throws {
         guard !stopped, settings != self.settings else { return }
+        let panes = ([attempt].compactMap { $0 } + kept).map(\.pane)
         guard !settings.hasSameTerminalAppearance(as: self.settings) else {
             self.settings = settings
-            attempt?.pane.allowCopies(settings.allowProgramsToCopy)
+            for pane in panes { pane.allowCopies(settings.allowProgramsToCopy) }
             return
         }
         try runtime?.applyTerminalSettings(settings)
         self.settings = settings
-        attempt?.pane.allowCopies(settings.allowProgramsToCopy)
+        for pane in panes { pane.allowCopies(settings.allowProgramsToCopy) }
         terminalColors = try? runtime?.terminalColors()
         if let renderer = surface?.renderer, !renderer.isClosing, !renderer.applyTerminalConfiguration(theme: settings.theme) {
             renderer.failPresentation(message: Self.configurationFailureMessage)
@@ -1158,11 +1274,11 @@ final class HerdrCoreScreenModel {
         reconcileKeyboardRows()
     }
 
-    /// Gives the pane the keyboard's rows while its program is on the alternate screen, and the screen's own
+    /// Gives the pane on screen the keyboard's rows while its program is on the alternate screen, and the screen's own
     /// otherwise, judged when the keyboard moves, a renderer comes, and each chunk is in, as a tmux pane is
     /// (`TmuxTerminalSession.reconcileKeyboardSize`). Acts only on a difference.
     private func reconcileKeyboardRows() {
-        guard keyboardTargetRows != nil || keyboardRows != nil else { return }
+        guard let attempt, keyboardTargetRows != nil || attempt.keyboardRows != nil else { return }
         let renderer = attachedSurface?.renderer
         let alternate = renderer?.interactionState?.alternateScreen
         // A terminal not read yet is judged once it can be, unless the keyboard is down.
@@ -1170,8 +1286,8 @@ final class HerdrCoreScreenModel {
         let wanted = keyboardTargetRows.flatMap { rows in
             alternate == true && rows < (measurement?.controlViewport.rows ?? 0) ? rows : nil
         }
-        guard wanted != keyboardRows else { return }
-        keyboardRows = wanted
+        guard wanted != attempt.keyboardRows else { return }
+        attempt.keyboardRows = wanted
         updatePane()
         didChange()
     }
@@ -1179,8 +1295,8 @@ final class HerdrCoreScreenModel {
     /// A program's change of screen judges the keyboard's rows only while the terminal is at the phone's grid: while
     /// another client's grid holds it, a RESIZE for the keyboard would take the size with nobody touching the phone.
     private func reconcileProgramKeyboardRows() {
-        guard let grid = attempt?.grid, let measurement else { return }
-        let phone = paneGeometry(measurement)
+        guard let attempt, let measurement else { return }
+        let grid = attempt.grid, phone = paneGeometry(measurement, for: attempt)
         guard grid.columns == phone.columns, grid.rows == phone.rows else { return }
         reconcileKeyboardRows()
     }
@@ -1198,14 +1314,16 @@ final class HerdrCoreScreenModel {
         return true
     }
 
-    /// Leaves the terminal, lets the link go, and closes the renderer.
+    /// Leaves the terminals, kept ones and one a new attach was replacing included, lets the link go, and closes the
+    /// renderers.
     func stop(_ reason: TerminalRuntimeStopReason = .sessionEnded) async {
         guard !stopped else { return }
         stopped = true
         if looked != nil { onLooking(nil) }
         cueTimer?.cancel()
-        let attempt = attempt
-        self.attempt = nil
+        let attempts = [attempt].compactMap { $0 } + kept
+        attempt = nil
+        kept.removeAll()
         for surface in [surface, incoming].compactMap({ $0 }) + retired {
             close(surface.renderer)
         }
@@ -1213,7 +1331,9 @@ final class HerdrCoreScreenModel {
         incoming = nil
         retired.removeAll()
         terminalScreenAdapter.invalidate()
-        await attempt?.pane.detach()
+        for attempt in attempts {
+            await attempt.pane.detach()
+        }
         links.release(target.server.id)
         runtime = nil
     }
@@ -1245,7 +1365,7 @@ final class HerdrCoreScreenModel {
     /// until a terminal is on screen.
     var grid: (columns: UInt16, rows: UInt16)? {
         if let surface { return surface.grid }
-        return measurement.map { paneGeometry($0) }.map { ($0.columns, $0.rows) }
+        return measurement.map { paneGeometry($0, for: attempt) }.map { ($0.columns, $0.rows) }
     }
 
     var stateTraceLabel: String {
@@ -1282,10 +1402,14 @@ final class HerdrCoreScreenModel {
 
     // MARK: - The pane
 
-    private func paneGeometry(_ measurement: GhosttyTerminalViewportMeasurement) -> HerdrCorePane.Geometry {
+    /// The grid `attempt`'s pane asks for: the phone's, with the rows the keyboard gives its program while the keyboard
+    /// is up. Without an attempt, or with the keyboard down, the phone's own rows.
+    private func paneGeometry(
+        _ measurement: GhosttyTerminalViewportMeasurement, for attempt: Attempt?
+    ) -> HerdrCorePane.Geometry {
         HerdrCorePane.Geometry(
             columns: measurement.controlViewport.columns,
-            rows: keyboardRows ?? measurement.controlViewport.rows,
+            rows: (keyboardTargetRows == nil ? nil : attempt?.keyboardRows) ?? measurement.controlViewport.rows,
             cell: measurement.cellMetrics
         )
     }
@@ -1299,7 +1423,7 @@ final class HerdrCoreScreenModel {
     private func updatePane() {
         guard let measurement, let attempt, attempt.ending == nil else { return }
         attempt.pane.update(
-            geometry: paneGeometry(measurement),
+            geometry: paneGeometry(measurement, for: attempt),
             display: display(measurement),
             focused: isSelected && appPhase == .active && failure == nil
         )
@@ -1327,7 +1451,7 @@ final class HerdrCoreScreenModel {
     // MARK: - Renderers
 
     private func createRenderer(over terminal: HerdrRetainedTerminal, for attempt: Attempt) {
-        guard let runtime, let measurement,
+        guard !stopped, self.attempt === attempt, let runtime, let measurement,
               let metrics = measurement.displayMetrics(columns: UInt32(attempt.grid.columns), rows: UInt32(attempt.grid.rows))
         else { return }
         let pane = attempt.pane
@@ -1345,7 +1469,11 @@ final class HerdrCoreScreenModel {
             onRendererFailure: { [weak self] in self?.rendererFailed(terminal) }
         ) { [weak self, runtime] result in
             guard let self, !self.stopped, self.creating == ObjectIdentifier(terminal), self.attempt === attempt else {
+                // The screen went elsewhere meanwhile: a terminal kept and shown again makes its own.
+                if let self, self.creating == ObjectIdentifier(terminal) { self.creating = nil }
                 if case .success(let renderer) = result {
+                    // A kept terminal's next renderer waits for this one to close.
+                    attempt.renderer = renderer
                     renderer.close { withExtendedLifetime(runtime) {} }
                 }
                 return
@@ -1365,6 +1493,7 @@ final class HerdrCoreScreenModel {
             GhosttyRuntimeTrace.diagnostics("herdrCore.createFailed terminal=\(attempt.address) error=\(error)")
             failure = TerminalDisconnectReason(kind: .runtime, message: "Terminal renderer could not be created. Reconnect to try again.")
         case .success(let renderer):
+            attempt.renderer = renderer
             let made = HerdrCorePaneSurface(
                 address: attempt.address,
                 terminal: terminal,
@@ -1373,6 +1502,14 @@ final class HerdrCoreScreenModel {
                 grid: attempt.grid
             )
             terminalScreenAdapter.makeScreenSurface(for: made)
+            // Only while the terminal is still at the row it was left at, which output that trims its oldest rows
+            // moves.
+            if let leftAt = attempt.leftAt {
+                attempt.leftAt = nil
+                if leftAt.cellOffset > 0, renderer.interactionState?.scrollState.offset == leftAt.row {
+                    renderer.startScrolled(at: leftAt)
+                }
+            }
             renderer.onPresentationChange = { [weak self] in self?.rendererChanged() }
             if !renderer.applyTerminalConfiguration(theme: settings.theme) {
                 renderer.failPresentation(message: Self.configurationFailureMessage)

@@ -63,6 +63,16 @@ struct HerdrCoreDisplay: Encodable, Equatable, Sendable {
 /// hears the phone's grid when it changes and when a person touches the terminal, which makes it core's again, as a
 /// click on the desktop's pane does; typing does that by itself on core.
 ///
+/// A pane its owner takes off screen stays attached (`hide()`), as the desktop keeps a hidden tab's pane: core keeps
+/// the phone's grid for it until another viewer takes the size, so its program doesn't redraw. It loses the keys, as
+/// the desktop blurs a hidden pane (app `terminal.rs` `blur`), and sends core nothing that would make its grid core's
+/// again, except on a core without AUTOMATIC_INPUT (0.1.11): there its answers to its program's questions go as DATA,
+/// which core counts as typing, so a question can give the phone's grid back to it off screen. What its program prints
+/// meanwhile is fed and credited as it comes, as the desktop takes a hidden pane's output (app `terminal.rs` `ingest`),
+/// so the terminal is current whenever it is shown again. A stream the link can't carry fast enough is core's to
+/// handle, on screen or off: past its 4 MiB queue core drops the backlog and repaints the stream (`wire.rs`
+/// `Outbox::data`, `viewers.rs` `output`).
+///
 /// The terminal answers the program's questions that core leaves to viewers (core `relay.rs`): core's own screen answers
 /// what it can and passes the rest on, and in-band size reports (mode 2048) are always a viewer's, since only a viewer
 /// knows its pixels. What the terminal writes back goes once the call that fed or resized it has returned, as the
@@ -105,6 +115,21 @@ actor HerdrCorePane: HerdrRendererHost {
 
     typealias ProducerFactory = @Sendable (_ columns: UInt16, _ rows: UInt16) throws -> any HerdrPaneProducing
 
+    /// A pane's terminal clusters graphemes (mode 2027) from the start, as Herdr's desktop's does with any core and
+    /// core's does from 0.1.17 (app `vt.rs`, core `ghostty-vt`: `OPT_MODE_DEFAULT`), so an emoji sequence takes the
+    /// cells it takes in core. GhosttyKit's producer has no option for a mode's default, so the mode is set before
+    /// anything is fed: core's paint begins with a soft reset, which keeps it; a program's full reset (RIS) turns it off
+    /// until the next attach.
+    static let defaultProducer: ProducerFactory = { columns, rows in
+        let producer = try HerdrPaneProducer(
+            columns: columns, rows: rows, scrollbackBytes: HerdrCorePane.scrollbackBytes, images: false, answers: true,
+            copies: true
+        )
+        let result = producer.feed(Array("\u{1b}[?2027h".utf8))
+        guard result == GHOSTTY_TERMINAL_PRODUCER_RESULT_OK else { throw HerdrPaneProducer.Failure.create(result) }
+        return producer
+    }
+
     /// A grid and the cell, in pixels, its terminal has.
     struct Geometry: Equatable, Sendable {
         let columns: UInt16
@@ -125,6 +150,8 @@ actor HerdrCorePane: HerdrRendererHost {
         var focused = false
         /// Goes up each time a person touches the terminal.
         var touches: UInt64 = 0
+        /// The terminal is on screen.
+        var shown = true
     }
 
     /// The trace flow each pane's milestones go to.
@@ -174,6 +201,8 @@ actor HerdrCorePane: HerdrRendererHost {
     private var display: HerdrCoreDisplay
     /// Whether core heard the pane has the keys; a stream opens without them.
     private var focused = false
+    /// The pane is on screen, as core last heard it.
+    private var shown = true
     /// The terminal was handed to the owner.
     private var announced = false
     private var paintEnd = HerdrCorePaintEnd()
@@ -192,12 +221,7 @@ actor HerdrCorePane: HerdrRendererHost {
         display: HerdrCoreDisplay,
         copies: Bool,
         pictureLimit: Duration = HerdrCorePane.pictureLimit,
-        makeProducer: @escaping ProducerFactory = {
-            try HerdrPaneProducer(
-                columns: $0, rows: $1, scrollbackBytes: HerdrCorePane.scrollbackBytes, images: false, answers: true,
-                copies: true
-            )
-        }
+        makeProducer: @escaping ProducerFactory = HerdrCorePane.defaultProducer
     ) {
         self.connection = connection
         self.offersAutomaticInput = offersAutomaticInput
@@ -334,6 +358,18 @@ actor HerdrCorePane: HerdrRendererHost {
         Task { await apply() }
     }
 
+    /// The terminal went off screen: the pane stays attached, without the keys, and takes its output as it comes.
+    nonisolated func hide() {
+        wanted.withLock { $0.shown = false }
+        Task { await apply() }
+    }
+
+    /// The terminal is on screen again: core hears what `update` and `touched` gave meanwhile.
+    nonisolated func show() {
+        wanted.withLock { $0.shown = true }
+        Task { await apply() }
+    }
+
     /// Core hears what changed: the display's facts, then the size, as the desktop fits a pane (app `terminal.rs`
     /// `Grid::fit`), and whether the pane has the keys, as the desktop tells it (`render`).
     ///
@@ -341,9 +377,16 @@ actor HerdrCorePane: HerdrRendererHost {
     /// sends its grid on each click in a pane (`terminal.rs`, its left `on_mouse_down`). Either makes the phone's
     /// grid core's (`viewers.rs` `touch`), and the terminal takes it when core says so, as it takes any grid core
     /// gives it. A new cell alone sends no size: the terminal takes it at once, and core hears it in the facts.
+    ///
+    /// Off screen, the pane has no keys, and its size and touches wait until it is shown: either would make the
+    /// phone's grid core's for a terminal nobody on the phone is looking at.
     private func apply() {
         guard ending == nil, let channel, let producer, let grid, let told else { return }
         let wanted = wanted.withLock { $0 }
+        if wanted.shown != shown {
+            shown = wanted.shown
+            GhosttyRuntimeTrace.flowEvent(Self.flow, event: shown ? "shown" : "hidden", fields: ["terminal": address])
+        }
         if wanted.display != display, let json = try? JSONEncoder.sortedKeys.encode(wanted.display) {
             display = wanted.display
             connection.send(.facts(channel, [UInt8](json)))
@@ -357,7 +400,7 @@ actor HerdrCorePane: HerdrRendererHost {
             wake()
         }
         let touched = wanted.touches != toldTouches
-        if touched || !wanted.geometry.hasGrid(of: told) {
+        if shown, touched || !wanted.geometry.hasGrid(of: told) {
             self.told = wanted.geometry
             toldTouches = wanted.touches
             connection.send(.resize(channel, columns: wanted.geometry.columns, rows: wanted.geometry.rows))
@@ -365,8 +408,9 @@ actor HerdrCorePane: HerdrRendererHost {
                 "terminal": address, "grid": Self.label(wanted.geometry), "by": touched ? "touch" : "grid",
             ])
         }
-        if wanted.focused != focused {
-            focused = wanted.focused
+        let focused = shown && wanted.focused
+        if focused != self.focused {
+            self.focused = focused
             connection.send(.focus(channel, focused: focused))
             GhosttyRuntimeTrace.flowEvent(Self.flow, event: "focus", fields: ["terminal": address, "focused": "\(focused)"])
         }
@@ -442,7 +486,7 @@ actor HerdrCorePane: HerdrRendererHost {
         guard let producer, let channel else { return }
         producer.allowCopies(copies.load(ordering: .relaxed))
         guard producer.feed(bytes) == GHOSTTY_TERMINAL_PRODUCER_RESULT_OK else { return end(.undrawable) }
-        // Credit once the bytes are in the terminal, not as they arrive.
+        // Credit once the bytes are in the terminal, not as they arrive, on screen or off.
         connection.credit(channel, bytes: bytes.count)
         answer(producer.takeReplies())
         if let copy = producer.takeCopy() {

@@ -464,6 +464,15 @@ final class TerminalPaneRenderer {
         renderer?.control.interactionState()
     }
 
+    /// Scrolls the terminal to a position before the renderer's first frame, so that frame is drawn there: a renderer
+    /// made over a terminal another renderer showed scrolled starts at the terminal's row, and the part of a row was
+    /// the other renderer's.
+    func startScrolled(at position: GhosttyPaneScrollPosition) {
+        guard lifecycle == .active, !hasPublishedFrame, let renderer else { return }
+        _ = renderer.control.scrollToPosition(row: position.row, cellOffset: position.cellOffset)
+        managedSurface?.refreshInteractionState()
+    }
+
     @discardableResult
     func updateDisplay(metrics: GhosttySurfaceDisplayMetrics) -> Bool {
         let resized = metrics != canonicalViewportMetrics

@@ -12,8 +12,10 @@ enum HerdrCoreWire {
     static let maximumPayload = 16 << 20
     /// Core's hello reply is far shorter, so a longer first line isn't core's.
     static let maximumLine = 4 << 20
-    /// A channel is credited once this much of it is consumed: core keeps at least three quarters of its 256 KiB
-    /// window (`wire.rs` `WINDOW`), and a quiet subscription's heartbeats don't each cost an upload.
+    /// What core sends on a channel before the reader credits any of it (`wire.rs` `WINDOW`, the same since 0.1.11).
+    static let window = 256 * 1024
+    /// A channel is credited once this much of it is consumed: core keeps at least three quarters of its `window`,
+    /// and a quiet subscription's heartbeats don't each cost an upload.
     static let creditBatch = 64 * 1024
     /// Credit an events channel gets as it opens, on top of core's window, as Herdr's desktop gives its
     /// subscription (`hc.rs` `subscribe`).

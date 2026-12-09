@@ -389,6 +389,56 @@ final class HerdrCorePaneTests: XCTestCase {
         XCTAssertEqual(producers.sizes, [[50, 41]])
     }
 
+    /// Off screen the pane stays attached without the keys, and takes what comes as on screen: each chunk is credited once
+    /// it is fed, past core's window too, as the desktop takes a hidden pane's output; a new grid or a tap there tells
+    /// core nothing, so the phone's grid doesn't become core's for a terminal nobody looks at. Shown again, core hears
+    /// the grid and the keys.
+    func testAHiddenPaneTakesItsOutputAsItComesWithoutKeysOrGrid() async throws {
+        let (transport, connection) = try await opened()
+        let producers = CorePaneProducers()
+        let pane = HerdrCorePane(
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display, copies: true,
+            makeProducer: producers.factory
+        )
+        let running = Task { await pane.run() }
+        defer { running.cancel() }
+        let attach = try await Self.waitForTheAttach(transport)
+        let paint = CoreTest.paint(4, "paint")
+        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 4, columns: 50, rows: 41)) + paint)
+        _ = await Self.next(pane.updates)
+        pane.update(geometry: Self.phone, display: Self.display, focused: true)
+        _ = try await CoreTest.waitForWritten(transport) { $0.contains(.focus(4, focused: true)) }
+
+        pane.hide()
+        _ = try await CoreTest.waitForWritten(transport) { $0.contains(.focus(4, focused: false)) }
+        let landscape = HerdrCorePane.Geometry(columns: 93, rows: 18, cell: Self.cell)
+        pane.update(geometry: landscape, display: Self.display, focused: true)
+        pane.touched()
+        let chunk = [UInt8](repeating: UInt8(ascii: "x"), count: 100_000)
+        for _ in 0..<4 { await transport.serve(CoreTest.frame(4, chunk)) }
+        let fed = paint.count - HerdrCoreWire.headerLength + 4 * chunk.count
+        let hidden = try await CoreTest.waitForWritten(transport) { frames in
+            Self.credited(frames, channel: 4) == fed
+        }
+        XCTAssertGreaterThan(4 * chunk.count, HerdrCoreWire.window, "the test should go past core's window")
+        XCTAssertEqual(
+            hidden.filter { $0.channel == 4 && $0.kind != .credit && $0.kind != .focus }, [], "a hidden pane told core its grid"
+        )
+
+        pane.show()
+        let written = try await CoreTest.waitForWritten(transport) { $0.filter { $0.kind == .focus }.count == 3 }
+        XCTAssertEqual(Self.credited(written, channel: 4), fed, "core was credited again on the way back")
+        XCTAssertEqual(written.filter { $0.channel == 4 && $0.kind != .credit }, [
+            .focus(4, focused: true), .focus(4, focused: false), .resize(4, columns: 93, rows: 18), .focus(4, focused: true),
+        ])
+    }
+
+    private static func credited(_ frames: [HerdrCoreFrame], channel: UInt32) -> Int {
+        frames.filter { $0.channel == channel && $0.kind == .credit }.map { frame in
+            frame.payload.withUnsafeBytes { Int($0.loadUnaligned(as: UInt32.self).littleEndian) }
+        }.reduce(0, +)
+    }
+
     /// The terminal answers what core leaves to viewers, from the first paint on: a size report for a program in mode
     /// 2048 that the phone attached to, and a question core's screen doesn't answer (DECXCPR, the cursor with its page),
     /// each once the feed that wrote it has returned, as AUTOMATIC_INPUT where the hello and the attach both offer it.
@@ -410,6 +460,36 @@ final class HerdrCorePaneTests: XCTestCase {
             .automaticInput(4, Array("\u{1b}[48;41;50;2173;1200t".utf8)),
             .automaticInput(4, Array("\u{1b}[?1;6;1R".utf8)),
         ])
+    }
+
+    /// The terminal clusters graphemes (mode 2027) from the start, as Herdr's desktop's does and core's from 0.1.17
+    /// (app `vt.rs`, core `ghostty-vt`: `OPT_MODE_DEFAULT`): each of these takes two cells there, so the cursor after
+    /// it is where core has it, through the paint's soft reset and in live output alike.
+    func testGraphemesTakeTheCellsTheyTakeInCore() async throws {
+        let (transport, connection) = try await opened()
+        let pane = HerdrCorePane(
+            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display, copies: true
+        )
+        let running = Task { await pane.run() }
+        defer { running.cancel() }
+        let attach = try await Self.waitForTheAttach(transport)
+        // Core's paint begins with a soft reset (ghostty-vt `paint`).
+        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 4, columns: 50, rows: 41))
+            + CoreTest.frame(4, "\u{1b}[!ppaint"))
+        _ = await Self.next(pane.updates)
+        // VS16, a ZWJ family, a flag, a skin tone.
+        let sequences = ["\u{270d}\u{fe0f}", "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}", "\u{1f1fa}\u{1f1f8}", "\u{1f44d}\u{1f3fd}"]
+        for sequence in sequences {
+            await transport.serve(CoreTest.frame(4, "\r\nx\(sequence)\u{1b}[6n"))
+        }
+
+        let written = try await CoreTest.waitForWritten(transport) {
+            $0.filter { $0.kind == .automaticInput }.count == sequences.count
+        }
+        XCTAssertEqual(
+            written.filter { $0.kind == .automaticInput },
+            (2...5).map { .automaticInput(4, Array("\u{1b}[\($0);4R".utf8)) }
+        )
     }
 
     /// Answers go as DATA where the hello or the attach doesn't offer AUTOMATIC_INPUT, as core 0.1.11's don't: core
