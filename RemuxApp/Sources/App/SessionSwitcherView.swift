@@ -978,17 +978,9 @@ private struct AvailableSessionSwitcherRow: View {
             SessionBackendLogo(backend: session.id.locator.backend, size: 28)
 
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 7) {
-                    Text(session.name)
-                        .font(.headline)
-                        .foregroundStyle(TerminalSelectionSheetPalette.primary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-
-                    if let agentDot {
-                        TerminalAgentDot(status: agentDot.status, size: 9, isStale: agentDot.isStale)
-                    }
-                }
+                SessionRowName(name: session.name, agentDot: agentDot)
+                    .foregroundStyle(TerminalSelectionSheetPalette.primary)
+                    .truncationMode(.middle)
 
                 if let detail {
                     Text(detail)
@@ -1031,17 +1023,9 @@ private struct RecentSessionSwitcherRow: View {
             SessionBackendLogo(backend: session.backend, size: 28)
 
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 7) {
-                    Text(session.sessionName)
-                        .font(.headline)
-                        .foregroundStyle(TerminalSelectionSheetPalette.primary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-
-                    if let agentDot {
-                        TerminalAgentDot(status: agentDot.status, size: 9, isStale: agentDot.isStale)
-                    }
-                }
+                SessionRowName(name: session.sessionName, agentDot: agentDot)
+                    .foregroundStyle(TerminalSelectionSheetPalette.primary)
+                    .truncationMode(.middle)
 
                 HStack(spacing: 6) {
                     if session.unavailableReason != nil {

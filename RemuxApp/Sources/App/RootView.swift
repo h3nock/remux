@@ -1936,16 +1936,8 @@ private struct AvailableServerSessionRow: View {
             SessionBackendLogo(backend: session.id.locator.backend)
 
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 7) {
-                    Text(sessionName)
-                        .font(.headline)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-
-                    if let agentDot {
-                        TerminalAgentDot(status: agentDot.status, size: 9, isStale: agentDot.isStale)
-                    }
-                }
+                SessionRowName(name: sessionName, agentDot: agentDot)
+                    .truncationMode(.middle)
                 Text(detail)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -2111,16 +2103,7 @@ private struct ActiveSessionLibraryRow: View {
             SessionBackendLogo(backend: session.target.workspace.backend)
 
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 7) {
-                    Text(session.target.workspace.sessionName)
-                        .font(.headline)
-                        .lineLimit(1)
-
-                    if let agentDot {
-                        TerminalAgentDot(status: agentDot.status, size: 9, isStale: agentDot.isStale)
-                            .accessibilityLabel("agent \(agentDot.status.word)")
-                    }
-                }
+                SessionRowName(name: session.target.workspace.sessionName, agentDot: agentDot)
                 Text(session.target.server.displayName)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -2164,16 +2147,7 @@ private struct SessionLibraryRow: View {
             SessionBackendLogo(backend: workspace.backend)
 
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 7) {
-                    Text(workspace.sessionName)
-                        .font(.headline)
-                        .lineLimit(1)
-
-                    if let agentDot {
-                        TerminalAgentDot(status: agentDot.status, size: 9, isStale: agentDot.isStale)
-                            .accessibilityLabel("agent \(agentDot.status.word)")
-                    }
-                }
+                SessionRowName(name: workspace.sessionName, agentDot: agentDot)
 
                 subtitle
             }
