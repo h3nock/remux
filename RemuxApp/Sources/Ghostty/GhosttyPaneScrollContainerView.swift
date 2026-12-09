@@ -760,10 +760,13 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         let inset = shown ? earlierOutputStripHeight : 0
         if scrollView.contentInset.top != inset {
             // A strip wholly in view at rest stays so as its height changes with the text size, and one whose room comes
-            // back at rest at the oldest row, as a full-screen program gives the screen back there, shows again: the
-            // rows move instead.
+            // back at rest at the oldest row, as a full-screen program gives the screen back there, shows again while
+            // it holds the spinner or the circle: the rows move instead. An offered strip is empty until a scroll
+            // brings it in, so its room comes back above the screen.
+            let holdsControl = surface?.earlierOutput == .loading || surface?.earlierOutput == .failed
             let staysInView = inset > 0 && !isActiveViewportScrollInteraction
                 && scrollView.contentOffset.y <= 0.5 - scrollView.contentInset.top
+                && (scrollView.contentInset.top > 0 || holdsControl)
             scrollView.contentInset.top = inset
             if staysInView {
                 withProgrammaticScrollSynchronization { applyProgrammaticContentOffset(CGPoint(x: 0, y: -inset)) }

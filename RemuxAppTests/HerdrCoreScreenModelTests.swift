@@ -997,6 +997,38 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(scrollView.contentOffset.y, -strip, accuracy: 0.5, "the strip came back out of view")
     }
 
+    /// An offered strip is empty until a scroll brings it in: a reader resting at the oldest row, the strip's room above
+    /// the screen, keeps that row at the screen's top as a program gives the screen back, with no empty room in view.
+    func testAnOfferedStripsRoomComesBackAboveTheScreenAtTheOldestRow() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
+        let refresh = try await hostViewport(harness)
+        let managed = try XCTUnwrap(shown.managedSurface)
+        try await Self.waitUntil("No load was offered") { managed.earlierOutput == .offered }
+        let (container, scrollView) = try Self.scroll(of: managed)
+        func program(_ code: String, _ route: GhosttySurfaceScrollRoute) async throws {
+            await harness.transport.serve(CoreTest.frame(4, code))
+            try await Self.waitUntil("the program didn't change the scroll's route") { managed.scrollRoute == route }
+            refresh()
+            container.layoutIfNeeded()
+        }
+        container.scrollViewWillBeginDragging(scrollView)
+        scrollView.contentOffset.y = 0
+        container.scrollViewDidEndDragging(scrollView, willDecelerate: false)
+        refresh()
+        container.layoutIfNeeded()
+        XCTAssertEqual(managed.earlierOutput, .offered, "a scroll that left the strip out of view started a load")
+        XCTAssertEqual(scrollView.contentOffset.y, 0, accuracy: 0.5)
+        let strip = scrollView.contentInset.top
+        XCTAssertGreaterThan(strip, 0)
+
+        try await program("\u{1b}[?1049h", .altScreenCursor)
+        try await program("\u{1b}[?1049l", .viewport)
+        XCTAssertEqual(scrollView.contentInset.top, strip)
+        XCTAssertEqual(scrollView.contentOffset.y, 0, accuracy: 0.5, "an empty strip's room came into view")
+        XCTAssertEqual(managed.earlierOutput, .offered)
+    }
+
     /// The terminal's accessibility action loads earlier output, as a person asks for it, while the history offers a
     /// load and none is on its way.
     func testTheTerminalsAccessibilityActionLoadsEarlierOutput() async throws {
