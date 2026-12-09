@@ -131,21 +131,23 @@ enum HerdrCoreEarlierOutput {
         let first = row - blank
         guard first >= 0, (first..<row).allSatisfy(brought.isBlank) else { return nil }
         let inkBefore = found - brought.inkStarts[row]
-        guard inkBefore > 0 else { return Join(rows: first, offset: 0) }
-        // The oldest row starts inside one of the load's rows, so no blank row of its can be above it there.
-        guard blank == 0 else { return nil }
+        // Blank rows above the oldest row start where a load's row does.
+        guard blank == 0 else { return inkBefore == 0 ? Join(rows: first, offset: 0) : nil }
         let line = brought.line(row)
-        // The oldest row starts with the spaces before its ink, which the load has before it too: the seam goes before
-        // them, as many as the load has there, so the row above doesn't end with them again.
-        let spaces = held.line(0).prefix { $0 == 0x20 || $0 == 0x09 }.count
-        var ink = 0
-        for index in line.indices where line[index] != 0x20 && line[index] != 0x09 {
-            if ink == inkBefore {
-                let before = line[..<index].reversed().prefix { $0 == 0x20 || $0 == 0x09 }.count
-                return Join(rows: row, offset: index - min(spaces, before) - line.startIndex)
-            }
-            ink += 1
-        }
-        return nil
+        guard let seam = line.indices.lazy.filter({ !isSpace(line[$0]) }).dropFirst(inkBefore).first else { return nil }
+        // The oldest row starts with the spaces before its ink, which the load has before it too: in its row, and, where
+        // that row starts with the ink or some of the spaces, at the end of the row above. The seam goes before them, as
+        // many as the load has there, so the row above doesn't end with them again.
+        let spaces = held.line(0).prefix(while: isSpace).count
+        let inRow = line[..<seam].reversed().prefix(while: isSpace).count
+        let fromAbove = row > 0 && seam - inRow == line.startIndex
+            ? min(spaces - min(spaces, inRow), brought.line(row - 1).reversed().prefix(while: isSpace).count)
+            : 0
+        guard fromAbove > 0 else { return Join(rows: row, offset: seam - min(spaces, inRow) - line.startIndex) }
+        return Join(rows: row - 1, offset: brought.line(row - 1).count - fromAbove)
+    }
+
+    private static func isSpace(_ byte: UInt8) -> Bool {
+        byte == 0x20 || byte == 0x09
     }
 }

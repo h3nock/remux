@@ -172,13 +172,17 @@ final class HerdrCoreEarlierOutputTests: XCTestCase {
         )
     }
 
-    /// The phone's oldest row starts with spaces where the seam falls inside a row: they stay its own, once, the row
-    /// above ending before them, the line reading as the load's; with fewer spaces in the load there, the row above
-    /// ends at its text.
+    /// The phone's oldest row starts with spaces: they stay its own, once, the row above ending before them, the line
+    /// reading as the load's, whether the load has them inside a row (30 columns), at the end of the row above the one
+    /// its ink starts (17: `xxxxxxxxxxxx     `, `tail`), or split between the two (15: `xxxxxxxxxxxx   `, `  tail`);
+    /// with fewer spaces in the load there, the row above ends at its text.
     func testTheSpacesTheOldestRowStartsWithAreAddedOnce() throws {
         let later = (1...100).map { "shell output \($0)" }
-        for (loaded, kept) in [("xxxxxxxxxxxx     tail", "     tail"), ("xxxxxxxxxxxx  tail", "     tail")] {
-            let load = try HerdrCorePane.defaultProducer(30, 5), phone = try HerdrCorePane.defaultProducer(30, 5)
+        for (width, loaded, kept): (UInt16, String, String) in [
+            (30, "xxxxxxxxxxxx     tail", "     tail"), (30, "xxxxxxxxxxxx  tail", "     tail"),
+            (17, "xxxxxxxxxxxx     tail", "     tail"), (15, "xxxxxxxxxxxx     tail", "     tail"),
+        ] {
+            let load = try HerdrCorePane.defaultProducer(width, 5), phone = try HerdrCorePane.defaultProducer(width, 5)
             XCTAssertEqual(load.feed(Array((["older", loaded] + later).joined(separator: "\r\n").utf8)), GHOSTTY_TERMINAL_PRODUCER_RESULT_OK)
             XCTAssertEqual(phone.feed(Array(([kept] + later).joined(separator: "\r\n").utf8)), GHOSTTY_TERMINAL_PRODUCER_RESULT_OK)
             let (source, destination) = (try load.retainTerminal(), try phone.retainTerminal())
@@ -187,10 +191,14 @@ final class HerdrCoreEarlierOutputTests: XCTestCase {
                 held: heldRows, historyRows: held.historyRows, inkNow: heldRows.ink.count,
                 in: HerdrCoreEarlierOutput.Rows(try XCTUnwrap(source.readRows()).text)
             ))
-            XCTAssertEqual(join, .init(rows: 1, offset: 12), loaded)
+            XCTAssertEqual(join, .init(rows: 1, offset: 12), "\(width) \(loaded)")
             XCTAssertEqual(destination.prepend(join.rows, offset: join.offset, from: source, expectedTop: held.top).rows, 2)
             let lines = String(decoding: try XCTUnwrap(destination.readRows()).text, as: UTF8.self).components(separatedBy: "\n")
-            XCTAssertEqual(Array(lines.prefix(3)), ["older", "xxxxxxxxxxxx", kept], loaded)
+            XCTAssertEqual(Array(lines.prefix(3)), ["older", "xxxxxxxxxxxx", kept], "\(width) \(loaded)")
+            // Narrower, as wide as the row above's text, no row of the spaces comes between them.
+            XCTAssertEqual(phone.resize(columns: 12, rows: 5, cellWidthPx: 10, cellHeightPx: 20), GHOSTTY_TERMINAL_PRODUCER_RESULT_OK)
+            let narrow = String(decoding: try XCTUnwrap(destination.readRows()).text, as: UTF8.self).components(separatedBy: "\n")
+            XCTAssertEqual(Array(narrow.prefix(3)), ["older", "xxxxxxxxxxxx", kept], "\(width) \(loaded)")
         }
     }
 
