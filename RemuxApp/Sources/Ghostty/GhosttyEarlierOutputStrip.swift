@@ -6,8 +6,8 @@ enum GhosttyEarlierOutput: Equatable {
     case offered
     /// A load is on its way.
     case loading
-    /// A load couldn't be done: none starts by itself until the terminal is attached again; a tap on the circle or a
-    /// pull that brings it whole into view tries again.
+    /// A load couldn't be done: none starts by itself until the terminal is attached again, but for a try a change of
+    /// the terminal undid; a tap on the circle or a pull that brings it whole into view tries again.
     case failed
 
     /// How near the top of the history, in rows, a person's scroll starts a load, so the rows are in before the reader

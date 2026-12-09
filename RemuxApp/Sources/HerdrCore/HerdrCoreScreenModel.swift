@@ -119,13 +119,15 @@ final class HerdrCoreScreenModel {
         var holdsAllHistory = false
         /// The step whose full reply brought nothing older than its terminal held: the next load asks for more.
         var stepAddingNothing: Int?
-        /// A load for it couldn't be done: none starts by itself again while it lasts, so a link or a picture that keeps
-        /// failing isn't asked again at every return to the top.
+        /// A load for it couldn't be done: none starts by itself again while it lasts, but for one a change of the
+        /// terminal undid (`reloads`), so a link or a picture that keeps failing isn't asked again at every return to the
+        /// top.
         var loadFailed = false
         /// A load of earlier output for its terminal, on screen or kept, until its rows land or the attach ends.
         var load: Load?
         /// A change of its terminal undid a load, a new width or a program's alternate screen as its rows came: the next
-        /// starts by itself once the terminal offers one with its reader still near the top (`reconcileEarlierOutput`).
+        /// starts by itself if, once the terminal offers one again, its reader is still near the top
+        /// (`reconcileEarlierOutput`).
         var reloads = false
 
         init(
@@ -1544,10 +1546,14 @@ final class HerdrCoreScreenModel {
             guard let self, let load = self.attempt?.load, let brought = load.waiting else { return }
             self.land(brought, for: load)
         }
-        // Once, while the reader is still where a scroll starts a load (`GhosttyPaneScrollContainerView`).
-        if offer == .offered, let attempt, attempt.reloads, isInputAvailable,
-           managed.scrollState.offset < GhosttyEarlierOutput.lead {
-            loadEarlierOutput()
+        // Once, if the reader is still where a scroll starts a load (`GhosttyPaneScrollContainerView`) as the terminal
+        // offers one again, a try from the circle too: the person asked for it.
+        if let attempt, attempt.reloads, let offer, offer != .loading {
+            if managed.scrollState.offset >= GhosttyEarlierOutput.lead {
+                attempt.reloads = false
+            } else if isInputAvailable {
+                loadEarlierOutput()
+            }
         }
     }
 
