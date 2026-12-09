@@ -602,7 +602,7 @@ private final class GhosttyCompositeViewportContainerView: UIView,
             : inputSurface.flatMap { GhosttyIOSurfaceFrame.rendererLayer(in: $0.view.layer) }
         guard inputRowsObserver?.layer !== layer else { return }
         inputRowsObserver = layer.map {
-            GhosttyFrameRowsObserver(layer: $0) { [weak self] in self?.onSlideInputChange?() }
+            GhosttyFrameRowsObserver(layer: $0, following: .extent) { [weak self] _ in self?.onSlideInputChange?() }
         }
         isInputScrolledBack = inputSurface?.scrollState.isScrolledBack ?? false
         if notifying { onSlideInputChange?() }

@@ -121,6 +121,88 @@ final class GhosttyKitRuntimeTests: XCTestCase {
         XCTAssertGreaterThan(image.height, 0)
     }
 
+    /// Each picture says which rows of the history it shows: the rows above its first row, counted from the oldest row
+    /// `top` names, as `ghostty_terminal_read_rows` gives it. Rows added above give the history a new top; a picture
+    /// counts its rows from the top it was drawn with, so a picture from before and one from after put the rows shown
+    /// at one place.
+    func testPublishedRowsPlaceTheirPictureInTheHistoryAcrossRowsAddedAbove() async throws {
+        let fixture = try NativeTerminalSurfaceFixture(scrollbackBytes: 1_000_000)
+        defer { fixture.close() }
+        let layer = try fixture.createSurface()
+        let surface = try XCTUnwrap(fixture.surfaceHandle)
+        func top() -> UInt64 {
+            var info = ghostty_terminal_rows_info_s()
+            ghostty_string_free(ghostty_terminal_read_rows(fixture.terminalHandle, &info))
+            return info.top
+        }
+        func scroll(to row: UInt64) async throws {
+            var state = ghostty_terminal_surface_interaction_state_s()
+            try await awaitPublication(on: layer) {
+                XCTAssertEqual(
+                    ghostty_terminal_surface_scroll_to_position(surface, row, 0, &state), GHOSTTY_TERMINAL_SURFACE_RESULT_OK
+                )
+            }
+        }
+        try await awaitPublication(on: layer) {
+            try fixture.feed((1...100).map { "newer \($0)" }.joined(separator: "\r\n"))
+            try fixture.setVisible()
+        }
+        try await scroll(to: 5)
+        let before = top()
+        XCTAssertEqual(
+            GhosttyIOSurfaceFrame.publishedRows(in: layer)?.place,
+            GhosttyIOSurfaceFrame.Place(top: before, row: 5, rowOffset: 0)
+        )
+
+        let older = try HerdrCorePane.defaultProducer(80, 24)
+        XCTAssertEqual(
+            older.feed(Array((1...40).map { "older \($0)" }.joined(separator: "\r\n").utf8)), GHOSTTY_TERMINAL_PRODUCER_RESULT_OK
+        )
+        let source = try older.retainTerminal()
+        var out = ghostty_terminal_prepend_s()
+        XCTAssertEqual(
+            ghostty_terminal_prepend_rows(fixture.terminalHandle, source.handle, 20, 0, before, &out),
+            GHOSTTY_TERMINAL_PREPEND_RESULT_OK
+        )
+        XCTAssertEqual(out.rows, 20)
+        let after = top()
+        XCTAssertNotEqual(after, before)
+        // The next picture shows the same rows, 25 below the new top, counted from either top.
+        try await awaitPublication(on: layer) { try fixture.requestFrame() }
+        let shown = try XCTUnwrap(GhosttyIOSurfaceFrame.publishedRows(in: layer)?.place)
+        XCTAssertTrue(shown.top == before || shown.top == after)
+        XCTAssertEqual(shown.top == before ? shown.row + 20 : shown.row, 25)
+
+        try await scroll(to: 3)
+        XCTAssertEqual(
+            GhosttyIOSurfaceFrame.publishedRows(in: layer)?.place,
+            GhosttyIOSurfaceFrame.Place(top: after, row: 3, rowOffset: 0)
+        )
+    }
+
+    func testPublishedRowsReadTheSecondLayoutOnly() throws {
+        func bytes(version: UInt32, screen: UInt32 = 0) -> Data {
+            var data = Data()
+            for value: Float32 in [10, 40, 300] { withUnsafeBytes(of: value) { data.append(contentsOf: $0) } }
+            withUnsafeBytes(of: version) { data.append(contentsOf: $0) }
+            withUnsafeBytes(of: UInt64(7)) { data.append(contentsOf: $0) }
+            withUnsafeBytes(of: UInt64(1_234)) { data.append(contentsOf: $0) }
+            withUnsafeBytes(of: Float32(0.25)) { data.append(contentsOf: $0) }
+            withUnsafeBytes(of: screen) { data.append(contentsOf: $0) }
+            return data
+        }
+        XCTAssertEqual(
+            GhosttyIOSurfaceFrame.publishedRows(bytes(version: 2), scale: 2),
+            GhosttyIOSurfaceFrame.PublishedRows(
+                cursor: 5...20, contentBottom: 150, place: GhosttyIOSurfaceFrame.Place(top: 7, row: 1_234, rowOffset: 0.25)
+            )
+        )
+        XCTAssertNil(GhosttyIOSurfaceFrame.publishedRows(bytes(version: 2, screen: 1), scale: 2)?.place)
+        XCTAssertNotNil(GhosttyIOSurfaceFrame.publishedRows(bytes(version: 2, screen: 1), scale: 2)?.cursor)
+        XCTAssertNil(GhosttyIOSurfaceFrame.publishedRows(bytes(version: 1), scale: 2))
+        XCTAssertNil(GhosttyIOSurfaceFrame.publishedRows(bytes(version: 2).prefix(16), scale: 2))
+    }
+
     func testHiddenSurfacePublishesRequestedCurrentFrame() async throws {
         let fixture = try NativeTerminalSurfaceFixture()
         defer { fixture.close() }
@@ -370,17 +452,19 @@ private final class NativeTerminalSurfaceFixture {
     }
 
     var surfaceHandle: ghostty_terminal_surface_t? { surface }
+    var terminalHandle: ghostty_terminal_t { terminal }
 
     init(
         settings: TerminalSettings = .default,
-        surfaceFontSizeOverride: Float32 = 0
+        surfaceFontSizeOverride: Float32 = 0,
+        scrollbackBytes: Int = 100
     ) throws {
         runtime = try GhosttyKitRuntime(terminalSettings: settings)
         self.surfaceFontSizeOverride = surfaceFontSizeOverride
         var producerConfig = ghostty_terminal_producer_config_new()
         producerConfig.columns = 80
         producerConfig.rows = 24
-        producerConfig.max_scrollback = 100
+        producerConfig.max_scrollback = scrollbackBytes
 
         var createdProducer: ghostty_terminal_producer_t?
         let producerResult = ghostty_terminal_producer_new(

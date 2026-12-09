@@ -1631,7 +1631,7 @@ final class HerdrCoreScreenModel {
             ? HerdrTerminalPrepend(result: GHOSTTY_TERMINAL_PREPEND_RESULT_OK, rows: 0, limited: false)
             : terminal.prepend(join.rows, offset: join.offset, from: source, expectedTop: top)
         if added.rows > 0, let managed = surface?.renderer.managedSurface, surface?.terminal === terminal {
-            managed.rowsWereAddedAbove(UInt64(added.rows))
+            managed.rowsWereAddedAbove(UInt64(added.rows), belowTop: top)
         }
         GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "loaded", fields: [
             "terminal": attempt.address, "result": "\(added.result.rawValue)", "rows": "\(added.rows)",

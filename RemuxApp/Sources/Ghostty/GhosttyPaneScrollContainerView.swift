@@ -175,6 +175,18 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     private var earlierOutputStrip: UIHostingController<GhosttyEarlierOutputStrip>?
     /// The strip's height, which the scroll view's top inset makes room for.
     private var earlierOutputStripHeight: CGFloat = 0
+    /// Rows that landed above the oldest row while the room above it showed, waiting for the renderer's picture of
+    /// them (`holdPictureWhileRowsLand`).
+    private var landing: Landing?
+
+    /// A landing's rows: how many came above the history's oldest row `top` named, and where the picture on screen
+    /// sits in the content now.
+    private struct Landing {
+        let top: UInt64
+        let rows: UInt64
+        var pictureY: CGFloat
+        let observer: GhosttyFrameRowsObserver
+    }
     /// While set, the strip's control gives way to what the screen shows over it, the strip keeping its room.
     var hidesEarlierOutput = false {
         didSet {
@@ -253,9 +265,9 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
                 guard let self, self.surface === surface else { return }
                 self.synchronizeRendererRecovery()
             }
-            surface.onRowsAddedAbove = { [weak self, weak surface] count in
+            surface.onRowsAddedAbove = { [weak self, weak surface] count, top in
                 guard let self, let surface, self.surface === surface else { return }
-                self.rowsWereAddedAbove(count, in: surface)
+                self.rowsWereAddedAbove(count, belowTop: top, in: surface)
             }
             surface.onEarlierOutputChange = { [weak self, weak surface] in
                 guard let self, self.surface === surface else { return }
@@ -577,6 +589,8 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         var origin = CGPoint(x: scrollView.contentOffset.x, y: scrollView.contentOffset.y)
         // Above the oldest row the grid stays put and the strip scrolls into the room over it.
         if earlierOutputStrip != nil { origin.y = max(origin.y, 0) }
+        // The picture of a landing's rows not yet drawn, the one on screen stays where its rows are.
+        if let landing { origin.y = max(origin.y, landing.pictureY) }
         let frame = CGRect(origin: origin, size: viewportSize)
         guard surface.view.frame != frame else { return }
         surface.view.frame = frame
@@ -635,6 +649,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         lastRemoteLinesFromBottom = nil
         pendingContentOffset = nil
         invalidateDisplayLink()
+        endLanding(why: "reset")
     }
 
     private var isActiveViewportScrollInteraction: Bool {
@@ -762,9 +777,10 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     /// so it shows the same rows at the same place. A drag or a fling goes on from there, as the plain offset setter
     /// keeps it; a return to the live rows goes on to where they are now; at rest, the screen keeps the part of the
     /// strip that showed, now the added rows.
-    private func rowsWereAddedAbove(_ count: UInt64, in surface: GhosttyManagedSurface) {
+    private func rowsWereAddedAbove(_ count: UInt64, belowTop top: UInt64, in surface: GhosttyManagedSurface) {
         let shift = CGFloat(count) * cellHeight(for: surface)
         let offset = scrollView.contentOffset.y
+        if offset < 0 { holdPictureWhileRowsLand(count, belowTop: top, in: surface) }
         lastSentViewportScrollPosition = lastSentViewportScrollPosition.map {
             GhosttyPaneScrollPosition(row: $0.row + count, cellOffset: $0.cellOffset)
         }
@@ -791,6 +807,51 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         ) {
             surface.scrollToPosition(row: position.row, cellOffset: position.cellOffset)
         }
+    }
+
+    /// Rows landed above the oldest row with the room above it on screen, at rest or in a pull or a bounce: the screen
+    /// goes on from the rows' new place in the content, where the surface's view comes to the screen's top, and its
+    /// renderer draws the rows there a frame or more later. Until it does, the view stays where the rows of the picture
+    /// it shows are, the room above them left bare. GhosttyKit publishes each picture's place in the history with it, in
+    /// the step that shows it (`GhosttyIOSurfaceFrame.Place`): a picture drawn before the rows came counts its rows from
+    /// the old oldest row, `top`; one drawn after from the new, the rows added among them. The first picture from
+    /// after that shows other rows than the one on screen ends the hold, as does one of another screen.
+    private func holdPictureWhileRowsLand(_ count: UInt64, belowTop top: UInt64, in surface: GhosttyManagedSurface) {
+        endLanding(why: "anotherLanding")
+        guard let layer = GhosttyIOSurfaceFrame.rendererLayer(in: surface.view.layer),
+              let place = GhosttyIOSurfaceFrame.publishedRows(in: layer)?.place, place.top == top
+        else { return }
+        let observer = GhosttyFrameRowsObserver(layer: layer, following: .place) { [weak self] rows in
+            self?.landingPictureChanged(rows?.place)
+        }
+        let cellHeight = cellHeight(for: surface)
+        landing = Landing(
+            top: top, rows: count, pictureY: (CGFloat(place.row + count) + place.rowOffset) * cellHeight,
+            observer: observer
+        )
+        GhosttyRuntimeTrace.diagnostics(
+            "scroll.landing hold surface=\(ghosttyDiagnosticShortID(surface.id)) rows=\(count) pictureRow=\(place.row + count)"
+        )
+    }
+
+    private func landingPictureChanged(_ place: GhosttyIOSurfaceFrame.Place?) {
+        guard var landing, let surface else { return }
+        if let place, place.top == landing.top {
+            landing.pictureY = (CGFloat(place.row + landing.rows) + place.rowOffset) * cellHeight(for: surface)
+            self.landing = landing
+        } else if let place, place.row == landing.rows, place.rowOffset == 0 {
+            landing.pictureY = CGFloat(place.row) * cellHeight(for: surface)
+            self.landing = landing
+        } else {
+            endLanding(why: place == nil ? "screen" : "drawn")
+        }
+        pinSurfaceToVisibleBounds()
+    }
+
+    private func endLanding(why: String) {
+        guard landing != nil else { return }
+        landing = nil
+        GhosttyRuntimeTrace.diagnostics("scroll.landing end why=\(why)")
     }
 
     @objc
