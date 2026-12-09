@@ -1504,6 +1504,9 @@ final class HerdrCoreScreenModel {
         case rows(HerdrRetainedTerminal, HerdrCoreEarlierOutput.Join, top: UInt64, holdsAll: Bool)
         /// The load couldn't be done, for the trace.
         case failed(String)
+        /// The terminal on screen's oldest row went or moved during the load, as at its history's limit: the rows it
+        /// brought have no place to go, and it is offered again.
+        case dropped
     }
 
     /// What the top of the terminal on screen offers (`GhosttyManagedSurface.earlierOutput`): a load on its way, or one
@@ -1586,6 +1589,7 @@ final class HerdrCoreScreenModel {
             return .failed("\(error)")
         }
         guard let fetched = source.readRows(), let now = terminal.readRows() else { return .failed("unreadable") }
+        guard now.top == held.top else { return .dropped }
         let heldRows = HerdrCoreEarlierOutput.Rows(held.text), fetchedRows = HerdrCoreEarlierOutput.Rows(fetched.text)
         guard heldRows.count == held.total, fetchedRows.count == fetched.total,
               let join = HerdrCoreEarlierOutput.join(
@@ -1614,6 +1618,11 @@ final class HerdrCoreScreenModel {
         case .failed(let why):
             GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "loadFailed", fields: ["terminal": attempt.address, "why": why])
             attempt.loadFailed = true
+            return
+        case .dropped:
+            GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "loadDropped", fields: [
+                "terminal": attempt.address, "why": "topMoved",
+            ])
             return
         case .rows(let rows, let found, let oldest, let held):
             (source, join, top, holdsAll) = (rows, found, oldest, held)

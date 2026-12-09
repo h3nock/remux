@@ -1,3 +1,4 @@
+import GhosttyKit
 import XCTest
 @testable import Remux
 
@@ -137,6 +138,38 @@ final class HerdrCoreEarlierOutputTests: XCTestCase {
             phone = Array(brought[..<join.rows]) + cut + phone
             XCTAssertEqual(Self.rows(phone).ink, Self.rows(brought).ink, "asking \(asked)")
         }
+    }
+
+    /// A seam inside a row, found in rows two terminals read and added by the terminal's own prepend, past a character
+    /// two cells wide: the terminal on screen then holds the load's text, its own after it, and the rows it held keep
+    /// their place from the bottom.
+    func testASeamInsideARowLandsThroughTheTerminalsPrepend() throws {
+        let lines = (1...60).map { "\($0) \u{6f22}\u{5b57} " + String(repeating: "ab ", count: $0 % 5 + 3) + "end" }
+        let load = try HerdrCorePane.defaultProducer(30, 5)
+        XCTAssertEqual(load.feed(Array(lines.joined(separator: "\r\n").utf8)), GHOSTTY_TERMINAL_PRODUCER_RESULT_OK)
+        // The phone took the same output in rows 12 characters wide, from the second of line 21's, then turned to 30
+        // columns: its rows keep their breaks.
+        let phoneRows = Array(lines[20...].flatMap { Self.broken($0, at: 12) }.dropFirst())
+        let phone = try HerdrCorePane.defaultProducer(30, 5)
+        XCTAssertEqual(phone.feed(Array(phoneRows.joined(separator: "\r\n").utf8)), GHOSTTY_TERMINAL_PRODUCER_RESULT_OK)
+        let (source, destination) = (try load.retainTerminal(), try phone.retainTerminal())
+        let brought = try XCTUnwrap(source.readRows()), held = try XCTUnwrap(destination.readRows())
+
+        let heldRows = HerdrCoreEarlierOutput.Rows(held.text)
+        let join = try XCTUnwrap(HerdrCoreEarlierOutput.join(
+            held: heldRows, historyRows: held.historyRows, inkNow: heldRows.ink.count, in: HerdrCoreEarlierOutput.Rows(brought.text)
+        ))
+        XCTAssertGreaterThan(join.offset, 0)
+        let added = destination.prepend(join.rows, offset: join.offset, from: source, expectedTop: held.top)
+        XCTAssertEqual(added, HerdrTerminalPrepend(result: GHOSTTY_TERMINAL_PREPEND_RESULT_OK, rows: join.rows + 1, limited: false))
+        let after = try XCTUnwrap(destination.readRows())
+        XCTAssertEqual(HerdrCoreEarlierOutput.Rows(after.text).ink, HerdrCoreEarlierOutput.Rows(brought.text).ink)
+        XCTAssertEqual(after.total, held.total + join.rows + 1)
+        XCTAssertNotEqual(after.top, held.top)
+        XCTAssertEqual(
+            destination.prepend(join.rows, offset: join.offset, from: source, expectedTop: held.top).result,
+            GHOSTTY_TERMINAL_PREPEND_RESULT_REFUSED, "a second prepend at the old top"
+        )
     }
 
     private static func rows(_ lines: [String]) -> HerdrCoreEarlierOutput.Rows {
