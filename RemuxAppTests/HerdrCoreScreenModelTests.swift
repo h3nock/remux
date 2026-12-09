@@ -2032,7 +2032,216 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(question.confirmation.message, "“work” and its 2 tabs will close, and 2 programs will end.")
     }
 
+    // MARK: - Earlier output
+
+    /// Each load adds the older rows above the terminal on screen, from an observer's attach on the same connection
+    /// that leaves once its picture is in: the rows on screen stay where they are, the program's grid stays, and once
+    /// core held fewer rows than a load asked for, nothing more is offered.
+    func testEachLoadAddsOlderRowsAboveTheTerminalOnScreenWithItsRowsWhereTheyWere() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
+        let first = try await Self.call(harness.transport, "terminal.attach")
+        let managed = try XCTUnwrap(shown.managedSurface)
+        try await Self.waitUntil("no load was offered") { managed.earlierOutput == .offered }
+        let terminal = try XCTUnwrap(harness.model.surface?.terminal)
+        managed.scrollToPosition(row: 100, cellOffset: 0)
+        let reading = try Self.viewportText(terminal, managed)
+
+        let loads = [(5_000, Self.rows(1_001...6_000), 2_000), (10_000, Self.rows(1...6_000), 1_000)]
+        var offset: UInt64 = 100
+        for (index, (history, picture, added)) in loads.enumerated() {
+            managed.loadEarlierOutput()
+            XCTAssertEqual(managed.earlierOutput, .loading)
+            let load = try await Self.call(harness.transport, "terminal.attach", index: index + 1)
+            XCTAssertEqual(load.params["history"] as? Int, history)
+            XCTAssertEqual(load.params["observe"] as? Bool, true)
+            XCTAssertNil(load.params["resize_notifications"])
+            XCTAssertEqual(load.params["cols"] as? Int, first.params["cols"] as? Int)
+            let channel = UInt32(9 + index)
+            await Self.answer(load, on: harness.transport, channel: channel, picture)
+            try await Self.waitUntil("load \(index) didn't land") { managed.earlierOutput != .loading }
+            offset += UInt64(added)
+            XCTAssertEqual(managed.scrollState.offset, offset, "load \(index)")
+            XCTAssertEqual(try Self.viewportText(terminal, managed), reading, "load \(index) moved the rows on screen")
+            let written = try await CoreTest.waitForWritten(harness.transport) { $0.contains(.close(channel)) }
+            XCTAssertEqual(written.filter { $0.channel == channel && $0.kind != .credit && $0.kind != .close }, [])
+        }
+        XCTAssertTrue(harness.model.surface?.renderer === shown, "a load replaced the terminal on screen")
+        XCTAssertEqual(try XCTUnwrap(terminal.readRows()).text.prefix(5), Array("row 1".utf8)[...])
+        XCTAssertNil(managed.earlierOutput, "offered once core held all it had")
+        let sizes = try await Self.sizes(harness.transport)
+        XCTAssertEqual(sizes, [], "a load resized core")
+    }
+
+    /// A person's scroll nearer the top than the lead starts a load once; the rows landing mid-scroll move the scroll
+    /// with them, so the same rows stay on screen and the scroll goes on.
+    func testAScrollNearTheTopStartsALoadAndItsRowsLandUnderTheMovingScroll() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
+        try await hostViewport(harness)
+        let managed = try XCTUnwrap(shown.managedSurface)
+        try await Self.waitUntil("no load was offered") { managed.earlierOutput == .offered }
+        let terminal = try XCTUnwrap(harness.model.surface?.terminal)
+        let (container, scrollView) = try Self.scroll(of: managed)
+        let cell = CGFloat(managed.controlSurface.currentSize().cell_height_px) / scrollView.traitCollection.displayScale
+
+        container.scrollViewWillBeginDragging(scrollView)
+        scrollView.contentOffset.y = CGFloat(GhosttyEarlierOutput.lead + 10) * cell
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(managed.earlierOutput, .offered, "a load before the lead")
+        scrollView.contentOffset.y = CGFloat(GhosttyEarlierOutput.lead - 10) * cell
+        XCTAssertEqual(managed.earlierOutput, .loading)
+        scrollView.contentOffset.y -= 20 * cell
+        let load = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        try await Task.sleep(for: .milliseconds(50))
+        let before = scrollView.contentOffset.y
+        let reading = try Self.viewportText(terminal, managed)
+        await Self.answer(load, on: harness.transport, channel: 9, Self.rows(1_001...6_000))
+        try await Self.waitUntil("the load didn't land") { managed.earlierOutput != .loading }
+
+        XCTAssertEqual(scrollView.contentOffset.y, before + 2_000 * cell, accuracy: 0.01)
+        XCTAssertEqual(try Self.viewportText(terminal, managed), reading)
+        scrollView.contentOffset.y -= 5 * cell
+        container.scrollViewDidEndDragging(scrollView, willDecelerate: false)
+        XCTAssertEqual(Double(managed.scrollState.offset), Double(scrollView.contentOffset.y / cell), accuracy: 1)
+        XCTAssertEqual(try Self.viewportText(terminal, managed).first, "row \(1_001 + Int(managed.scrollState.offset))")
+        let attaches = try await Self.calls(harness.transport, "terminal.attach")
+        XCTAssertEqual(attaches.count, 2, "one load per approach")
+    }
+
+    /// A load that can't be done, here a picture without the terminal's history, leaves the history as it was and
+    /// shows the circle; a tap tries again. A full-screen program takes the offer away, whichever way a load is asked
+    /// for, and gives it back as it leaves.
+    func testALoadThatCantBeDoneShowsTheCircleAndATapTriesAgain() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
+        let managed = try XCTUnwrap(shown.managedSurface)
+        try await Self.waitUntil("no load was offered") { managed.earlierOutput == .offered }
+        let adapter = harness.model.terminalScreenAdapter
+        let total = managed.scrollState.total
+
+        let action = try XCTUnwrap(adapter.loadFocusedPaneEarlierOutput, "no action while a load was offered")
+        action()
+        XCTAssertNil(adapter.loadFocusedPaneEarlierOutput, "an action while a load was on its way")
+        let load = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        await Self.answer(load, on: harness.transport, channel: 9, "$ ")
+        try await Self.waitUntil("the load didn't fail") { managed.earlierOutput == .failed }
+        XCTAssertEqual(managed.scrollState.total, total)
+        XCTAssertNil(Self.failureNotice(harness))
+        XCTAssertNotNil(adapter.loadFocusedPaneEarlierOutput)
+
+        await harness.transport.serve(CoreTest.frame(4, "\u{1b}[?1049h"))
+        try await Self.waitUntil("a full-screen program left the offer") { managed.earlierOutput == nil }
+        XCTAssertNil(adapter.loadFocusedPaneEarlierOutput)
+        managed.loadEarlierOutput()
+        await harness.transport.serve(CoreTest.frame(4, "\u{1b}[?1049l"))
+        try await Self.waitUntil("the offer didn't come back") { managed.earlierOutput == .failed }
+        let attaches = try await Self.calls(harness.transport, "terminal.attach")
+        XCTAssertEqual(attaches.count, 2, "a load under a program")
+
+        managed.loadEarlierOutput()
+        let again = try await Self.call(harness.transport, "terminal.attach", index: 2)
+        await Self.answer(again, on: harness.transport, channel: 10, Self.rows(1_001...6_000))
+        try await Self.waitUntil("the retry didn't land") { managed.earlierOutput == .offered }
+        XCTAssertEqual(managed.scrollState.total, total + 2_000)
+    }
+
+    /// On a core whose pictures begin with CAN, a fetch whose stream doesn't, or whose picture core cut short, ends at
+    /// the circle at once; a grid core gives the terminal during a load drops it without one.
+    func testAFetchWithoutItsPictureFailsAtOnceAndANewGridDropsALoadQuietly() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4, picture: "\u{18}" + Self.rows(3_001...6_000))
+        let managed = try XCTUnwrap(shown.managedSurface)
+        try await Self.waitUntil("no load was offered") { managed.earlierOutput == .offered }
+
+        managed.loadEarlierOutput()
+        let load = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        let attached = #"{"automatic_input":true,"channel":9,"resize_notifications":false,"terminal":{"address":"t1","cols":\#(load.params["cols"] as? Int ?? 0),"rows":\#(load.params["rows"] as? Int ?? 0)}}"#
+        await harness.transport.serve(CoreTest.reply(load.id, attached) + CoreTest.frame(9, "program output"))
+        try await Self.waitUntil("a stream without its picture didn't fail") { managed.earlierOutput == .failed }
+        _ = try await CoreTest.waitForWritten(harness.transport) { $0.contains(.close(9)) }
+
+        managed.loadEarlierOutput()
+        let cut = try await Self.call(harness.transport, "terminal.attach", index: 2)
+        await Self.answer(cut, on: harness.transport, channel: 10, "\u{18}\u{1b}[!prow 1\r\n\u{18}\u{1b}[!p$ ")
+        try await Self.waitUntil("a cut picture didn't fail") { managed.earlierOutput == .failed }
+
+        managed.loadEarlierOutput()
+        _ = try await Self.call(harness.transport, "terminal.attach", index: 3)
+        await harness.transport.serve(CoreTest.frame(3, Self.sized(6, columns: 132, rows: 40)))
+        try await Self.waitUntil("a new grid didn't drop the load") { managed.earlierOutput != .loading }
+        XCTAssertEqual(managed.earlierOutput, .failed, "the circle from before stays, and no other")
+    }
+
     // MARK: - Harness
+
+    private static func rows(_ numbers: ClosedRange<Int>, _ word: String = "row") -> String {
+        numbers.map { "\(word) \($0)" }.joined(separator: "\r\n") + "\r\n$ "
+    }
+
+    /// The rows `surface`'s screen shows of `terminal`, as text.
+    private static func viewportText(_ terminal: HerdrRetainedTerminal, _ surface: GhosttyManagedSurface) throws -> [String] {
+        let read = try XCTUnwrap(terminal.readRows())
+        let lines = String(decoding: read.text, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false)
+        let top = Int(surface.scrollState.offset)
+        return lines[top..<min(lines.count, top + Int(surface.scrollState.len))].map(String.init)
+    }
+
+    /// What the screen says failed, while it says it.
+    private static func failureNotice(_ harness: Harness) -> String? {
+        if case .commandFailure(let message) = harness.model.terminalScreenAdapter.terminalScreenPresentationProjection.statusOverlay {
+            return message
+        }
+        return nil
+    }
+
+    /// The terminal screen's viewport as the app draws it, in a window, over the terminal on screen; the closure draws
+    /// it again for what the session shows now, as the app's view is on each change.
+    @discardableResult
+    private func hostViewport(_ harness: Harness, onLiveRowsOffer: @escaping (Bool) -> Void = { _ in }) async throws -> () -> Void {
+        let adapter = harness.model.terminalScreenAdapter
+        let view = {
+            GhosttyCompositeViewportView(
+                surfaceLookup: adapter.terminalManagedSurfaceLookup,
+                projection: adapter.terminalScreenPresentationProjection.viewport,
+                onLiveRowsOffer: onLiveRowsOffer,
+                terminalTheme: TerminalTheme.allCases[0],
+                trackpadDriver: GhosttyKeyboardCursorTrackpadDriver(),
+                onSurfaceTap: nil,
+                onPreviewSelection: nil,
+                onWindowSwipe: nil,
+                sendKeyEventToSurface: { _, _ in false },
+                isMouseCaptured: { _ in false },
+                submitMouseButton: nil,
+                submitMousePosition: nil,
+                submitMouseScroll: nil,
+                selectionSource: nil
+            )
+        }
+        let host = UIHostingController(rootView: view())
+        host.safeAreaRegions = []
+        let window = UIWindow(frame: CGRect(origin: .zero, size: Self.screen))
+        window.rootViewController = host
+        window.isHidden = false
+        windows.append(window)
+        try await Task.sleep(for: .milliseconds(100))
+        host.view.layoutIfNeeded()
+        return {
+            host.rootView = view()
+            host.view.layoutIfNeeded()
+        }
+    }
+
+    /// The scroll container showing `surface`, and its scroll view.
+    private static func scroll(of surface: GhosttyManagedSurface) throws -> (GhosttyPaneScrollContainerView, UIScrollView) {
+        var ancestor = surface.view.superview
+        while let view = ancestor, !(view is GhosttyPaneScrollContainerView) { ancestor = view.superview }
+        let container = try XCTUnwrap(ancestor as? GhosttyPaneScrollContainerView, "the area doesn't show the terminal")
+        let scrollView = try XCTUnwrap(
+            container.subviews.compactMap { $0 as? UIScrollView }.first { !($0 is GhosttyScrollPhysicsView) }
+        )
+        return (container, scrollView)
+    }
 
     private static let screen = CGSize(width: 390, height: 600)
 
@@ -2170,14 +2379,16 @@ final class HerdrCoreScreenModelTests: XCTestCase {
     }
 
     /// The session on screen with `address` attached on `channel` and drawn in a window.
-    private func shownTerminal(_ harness: Harness, _ address: String, channel: UInt32) async throws -> TerminalPaneRenderer {
+    private func shownTerminal(
+        _ harness: Harness, _ address: String, channel: UInt32, picture: String = "$ "
+    ) async throws -> TerminalPaneRenderer {
         harness.model.prepareViewport(size: Self.screen, scale: 3)
         harness.model.setSelected(true)
         let attach = try await Self.call(harness.transport, "terminal.attach")
         XCTAssertEqual(attach.params["terminal"] as? String, address)
         let columns = try XCTUnwrap(attach.params["cols"] as? Int), rows = try XCTUnwrap(attach.params["rows"] as? Int)
         let attached = #"{"automatic_input":true,"channel":\#(channel),"resize_notifications":false,"terminal":{"address":"\#(address)","cols":\#(columns),"rows":\#(rows)}}"#
-        await harness.transport.serve(CoreTest.reply(attach.id, attached) + CoreTest.paint(channel, "$ "))
+        await harness.transport.serve(CoreTest.reply(attach.id, attached) + CoreTest.paint(channel, picture))
         try await Self.waitUntil("no renderer") { harness.model.surface != nil }
         let renderer = try XCTUnwrap(harness.model.surface?.renderer)
         let window = UIWindow(frame: CGRect(origin: .zero, size: Self.screen))

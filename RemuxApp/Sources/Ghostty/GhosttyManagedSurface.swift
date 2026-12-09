@@ -230,10 +230,11 @@ final class GhosttyManagedSurface {
         onLoadEarlierOutput?()
     }
 
-    /// The terminal took `count` rows above its oldest, keeping the rows it showed on its rows: the scroll container
-    /// showing it moves with them, so they stay where they are on screen, and takes the terminal's new state.
+    /// The terminal took `count` rows above its oldest, keeping the rows it showed on its rows: its renderer draws them,
+    /// and the scroll container showing it moves with them, so they stay where they are on screen.
     func rowsWereAddedAbove(_ count: UInt64) {
         guard count > 0 else { return }
+        if rendererIsAvailable { controlSurface.terminalChanged() }
         guard let onRowsAddedAbove else { return refreshInteractionState() }
         onRowsAddedAbove(count)
     }

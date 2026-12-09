@@ -196,13 +196,13 @@ final class HerdrCorePaneTests: XCTestCase {
             switch await Self.next(pane.updates, changes: true, pictured: true) {
             case .opened?: events.append("opened")
             case .terminal?: events.append("terminal")
-            case .pictured(let marksPictures)?: events.append("pictured \(marksPictures)")
+            case .pictured(let history, let marksPictures)?: events.append("pictured \(history.map(String.init) ?? "nil") \(marksPictures)")
             case .changed?: events.append("changed")
             case .copied?: events.append("copied")
             case let other: events.append(String(describing: other))
             }
         }
-        XCTAssertEqual(events, ["opened", "terminal", "pictured true", "changed", "copied"])
+        XCTAssertEqual(events, ["opened", "terminal", "pictured 0 true", "changed", "copied"])
         XCTAssertEqual(producers.fed, chunks.map { Array($0.utf8) })
     }
 

@@ -91,9 +91,11 @@ actor HerdrCorePane: HerdrRendererHost {
         /// The terminal, once core's picture is in it, at the grid it has then.
         case terminal(HerdrRetainedTerminal, columns: UInt16, rows: UInt16)
         /// Core's whole picture is in the terminal: at once after `terminal`, or later for a terminal handed over at
-        /// `pictureLimit`. `marksPictures`: the picture began with CAN, as core's pictures do since 0.1.22 (`viewers.rs`
-        /// `paint_state`), so another attach's picture of this core does too.
-        case pictured(marksPictures: Bool)
+        /// `pictureLimit`. `history`: the rows of history the terminal held then, on its primary screen, which core
+        /// paints under a program's alternate screen (`ghostty-vt` `lib.rs`); nil when they couldn't be read.
+        /// `marksPictures`: the picture began with CAN, as core's pictures do since 0.1.22 (`viewers.rs` `paint_state`),
+        /// so another attach's picture of this core does too.
+        case pictured(history: UInt64?, marksPictures: Bool)
         /// The terminal took another grid core gave it, after its picture.
         case resized(columns: UInt16, rows: UInt16)
         /// A chunk is in the terminal, so what its program shows may have changed, as a full-screen program's start.
@@ -513,7 +515,8 @@ actor HerdrCorePane: HerdrRendererHost {
         if !pictured, paintEnd.ends(in: bytes) != nil {
             pictured = true
             announce(by: "picture")
-            continuation.yield(.pictured(marksPictures: firstByte == 0x18))
+            let history = terminal?.readRows().map { UInt64($0.historyRows) }
+            continuation.yield(.pictured(history: history, marksPictures: firstByte == 0x18))
         }
         guard announced else { return }
         continuation.yield(.changed)

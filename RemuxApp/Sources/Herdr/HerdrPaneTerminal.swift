@@ -15,6 +15,58 @@ final class HerdrRetainedTerminal: RetainedGhosttyTerminal, @unchecked Sendable 
     deinit {
         ghostty_terminal_release(handle)
     }
+
+    /// Every row of the terminal's primary screen as text, whichever screen shows, with where they stand; nil when
+    /// memory ran out. Any thread: the read holds the terminal's lock.
+    func readRows() -> HerdrTerminalRows? {
+        var info = ghostty_terminal_rows_info_s()
+        let read = ghostty_terminal_read_rows(handle, &info)
+        guard let start = read.ptr else { return nil }
+        defer { ghostty_string_free(read) }
+        return HerdrTerminalRows(
+            text: Array(UnsafeRawBufferPointer(start: start, count: Int(read.len))),
+            total: Int(info.total_rows),
+            screenRows: Int(info.screen_rows),
+            columns: Int(info.columns),
+            top: info.top
+        )
+    }
+
+    /// Adds `source`'s oldest `rows` rows above this terminal's oldest, and when `offset` isn't 0, the next row up to
+    /// `offset` bytes of its line as `source.readRows()` read it, as a row of its own: the rows shown keep their rows,
+    /// now further from the top. Refused unless both show their primary screen at one width and this terminal's oldest
+    /// row is the one a read found at `expectedTop` (ghostty.h `ghostty_terminal_prepend_rows`). A renderer over this
+    /// terminal draws the change once woken.
+    func prepend(_ rows: Int, offset: Int, from source: HerdrRetainedTerminal, expectedTop: UInt64) -> HerdrTerminalPrepend {
+        var out = ghostty_terminal_prepend_s()
+        let result = ghostty_terminal_prepend_rows(handle, source.handle, rows, offset, expectedTop, &out)
+        return HerdrTerminalPrepend(result: result, rows: Int(out.rows), limited: out.limited)
+    }
+}
+
+/// A terminal's rows as a read found them (`HerdrRetainedTerminal.readRows`).
+struct HerdrTerminalRows: Sendable {
+    /// The rows as UTF-8 text: row i is line i, lines separated by a line feed, with none after the last; a blank row
+    /// is an empty line, and a soft-wrapped row a line of its own.
+    let text: [UInt8]
+    /// The primary screen's rows, history and screen.
+    let total: Int
+    /// The screen's rows, the last of them.
+    let screenRows: Int
+    let columns: Int
+    /// The terminal's oldest row where it stands: another value once that row goes or moves, as rows are added above it.
+    let top: UInt64
+
+    var historyRows: Int { total - screenRows }
+}
+
+/// What adding rows above a terminal's oldest did (`HerdrRetainedTerminal.prepend`).
+struct HerdrTerminalPrepend: Equatable {
+    let result: ghostty_terminal_prepend_result_e
+    /// Rows added, whatever the result.
+    let rows: Int
+    /// The terminal's history limit stopped the rows before all were added.
+    let limited: Bool
 }
 
 /// A renderer surface registered with the engine. GhosttyKit lets `terminal_changed` run on the
