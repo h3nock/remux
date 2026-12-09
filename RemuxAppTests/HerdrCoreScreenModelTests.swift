@@ -879,9 +879,9 @@ final class HerdrCoreScreenModelTests: XCTestCase {
     // MARK: - Earlier output
 
     /// A person's scroll starts a load as it brings the strip above the oldest row into view, once. The scroll view's
-    /// own move into the strip doesn't, nor a scroll away from the strip already in view, as at a terminal shown again
-    /// at its top; a pull on past it does. A load that took the screen offers the next at the next arrival; one that
-    /// failed offers none, until the terminal is attached again.
+    /// own move into the strip doesn't, and the empty strip's room goes back above the screen at rest. A load that took
+    /// the screen offers the next at the next arrival; one that failed offers none, until the terminal is attached
+    /// again.
     func testAPersonsScrollToTheTopLoadsOncePerArrival() async throws {
         let harness = try await makeHarness()
         let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
@@ -898,10 +898,9 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         try Self.scroll(of: managed).1.contentOffset.y = -GhosttyEarlierOutputStrip.height
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(managed.earlierOutput, .offered, "the scroll view's own move loaded")
+        XCTAssertEqual(try Self.scroll(of: managed).1.contentOffset.y, 0, accuracy: 0.5, "the empty strip stayed in view")
         try drag(to: -20)
-        XCTAssertEqual(managed.earlierOutput, .offered, "a scroll away from the strip loaded")
-        try drag(to: -60)
-        XCTAssertEqual(managed.earlierOutput, .loading, "a pull past the strip didn't load")
+        XCTAssertEqual(managed.earlierOutput, .loading, "a scroll into the strip didn't load")
         let first = try await Self.call(harness.transport, "terminal.attach", index: 1)
         XCTAssertEqual(first.params["history"] as? Int, 5_000)
         await Self.answer(first, on: harness.transport, channel: 9, Self.rows(1_001...6_000))
@@ -1027,6 +1026,44 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(scrollView.contentInset.top, strip)
         XCTAssertEqual(scrollView.contentOffset.y, 0, accuracy: 0.5, "an empty strip's room came into view")
         XCTAssertEqual(managed.earlierOutput, .offered)
+    }
+
+    /// Leaving a terminal gives up its load: going back to it, kept at its oldest row, shows that row at the screen's
+    /// top under the empty strip's room, as a person's scroll then brings the strip in and loads.
+    func testAKeptTerminalLeftLoadingAtItsOldestRowComesBackWithThatRowAtTheTop() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
+        let refresh = try await hostViewport(harness)
+        let managed = try XCTUnwrap(shown.managedSurface)
+        try await Self.waitUntil("No load was offered") { managed.earlierOutput == .offered }
+        let (container, scrollView) = try Self.scroll(of: managed)
+        container.scrollViewWillBeginDragging(scrollView)
+        scrollView.contentOffset.y = -scrollView.contentInset.top
+        container.scrollViewDidEndDragging(scrollView, willDecelerate: false)
+        XCTAssertEqual(managed.earlierOutput, .loading)
+        _ = try await Self.call(harness.transport, "terminal.attach", index: 1)
+
+        harness.model.show("t2", by: .sheet)
+        let second = try await Self.call(harness.transport, "terminal.attach", index: 2)
+        await Self.answer(second, on: harness.transport, channel: 9, "$ two", address: "t2")
+        try await Self.waitUntil("t2 didn't come on screen") { harness.model.surface?.address == "t2" }
+        refresh()
+        harness.model.show("t1", by: .sheet)
+        try await Self.waitUntil("t1 didn't come back") {
+            harness.model.surface?.address == "t1" && harness.model.surface?.renderer !== shown
+        }
+        let back = try XCTUnwrap(harness.model.surface?.renderer.managedSurface)
+        try await Self.waitUntil("the strip didn't offer a load again") { back.earlierOutput == .offered }
+        try await Self.waitUntil("the area didn't show t1 again") {
+            refresh()
+            var ancestor = back.view.superview
+            while let view = ancestor, !(view is GhosttyPaneScrollContainerView) { ancestor = view.superview }
+            return ancestor != nil
+        }
+        let (_, backScroll) = try Self.scroll(of: back)
+        XCTAssertEqual(back.scrollState.offset, 0)
+        XCTAssertGreaterThan(backScroll.contentInset.top, 0)
+        XCTAssertEqual(backScroll.contentOffset.y, 0, accuracy: 0.5, "an empty strip's room came into view")
     }
 
     /// The terminal's accessibility action loads earlier output, as a person asks for it, while the history offers a

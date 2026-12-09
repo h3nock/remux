@@ -551,10 +551,12 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
                 cellHeight: cellHeight,
                 maxContentOffsetY: maxOffsetY
             )
-            // At the oldest row, the screen stays where the person left it in the strip above it as output comes: the
-            // surface's position can't say how much of the strip shows.
+            // At the oldest row, the screen stays where the person left it in the strip above it as output comes while
+            // the strip shows the spinner or the circle: the surface's position can't say how much of the strip shows.
+            // An offered strip is empty, and its room stays above the screen at rest.
             let current = scrollView.contentOffset.y
-            if offsetY == 0, current < 0, current >= -scrollView.contentInset.top, surface.scrollState.offset == 0 {
+            if offsetY == 0, current < 0, current >= -scrollView.contentInset.top, surface.scrollState.offset == 0,
+               earlierOutputHoldsControl {
                 offsetY = current
             }
             applyProgrammaticContentOffset(CGPoint(x: 0, y: offsetY))
@@ -759,14 +761,11 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         strip.view.isHidden = !shown
         let inset = shown ? earlierOutputStripHeight : 0
         if scrollView.contentInset.top != inset {
-            // A strip wholly in view at rest stays so as its height changes with the text size, and one whose room comes
-            // back at rest at the oldest row, as a full-screen program gives the screen back there, shows again while
-            // it holds the spinner or the circle: the rows move instead. An offered strip is empty until a scroll
-            // brings it in, so its room comes back above the screen.
-            let holdsControl = surface?.earlierOutput == .loading || surface?.earlierOutput == .failed
-            let staysInView = inset > 0 && !isActiveViewportScrollInteraction
+            // A strip showing the spinner or the circle wholly in view at rest stays so as its height changes with the
+            // text size, and shows again as its room comes back at rest at the oldest row, as a full-screen program
+            // gives the screen back there: the rows move instead.
+            let staysInView = inset > 0 && earlierOutputHoldsControl && !isActiveViewportScrollInteraction
                 && scrollView.contentOffset.y <= 0.5 - scrollView.contentInset.top
-                && (scrollView.contentInset.top > 0 || holdsControl)
             scrollView.contentInset.top = inset
             if staysInView {
                 withProgrammaticScrollSynchronization { applyProgrammaticContentOffset(CGPoint(x: 0, y: -inset)) }
@@ -774,22 +773,24 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         }
     }
 
+    /// The strip shows the spinner or the circle; offered, it is empty until a scroll brings it in and starts a load.
+    private var earlierOutputHoldsControl: Bool {
+        surface?.earlierOutput == .loading || surface?.earlierOutput == .failed
+    }
+
     /// Whether `view` is part of the strip's control, whose taps are its own, not the terminal's.
     func ownsEarlierOutputControl(_ view: UIView) -> Bool {
         earlierOutputStrip.map { view.isDescendant(of: $0.view) } ?? false
     }
 
-    /// A person's scroll starts a load of earlier output as it brings the strip above the oldest row into view, or as it
-    /// pulls on past the strip already in view, as at a terminal shown again at its top: once, since the strip then
-    /// shows the load, and while the history offers one. Not the scroll view's own moves, as the inset's at the
-    /// terminal's first picture, nor a scroll away from the strip.
+    /// A person's scroll starts a load of earlier output as it brings the strip above the oldest row into view: once per
+    /// arrival, since the strip then shows the load, and while the history offers one. Not the scroll view's own moves,
+    /// as the inset's at the terminal's first picture, nor a scroll within the strip already in view.
     private func loadEarlierOutputOnArrival() {
-        let lead = -scrollView.contentOffset.y
         let wasInView = isEarlierOutputInView
-        isEarlierOutputInView = earlierOutputStrip != nil && lead > 0.5
-        guard isEarlierOutputInView, isUserViewportScrolling, !isApplyingProgrammaticUpdate, let surface,
-              surface.scrollRoute == .viewport, surface.earlierOutput == .offered,
-              !wasInView || lead > scrollView.contentInset.top + 0.5
+        isEarlierOutputInView = earlierOutputStrip != nil && scrollView.contentOffset.y < -0.5
+        guard isEarlierOutputInView, !wasInView, isUserViewportScrolling, !isApplyingProgrammaticUpdate, let surface,
+              surface.scrollRoute == .viewport, surface.earlierOutput == .offered
         else { return }
         surface.loadEarlierOutput()
     }
