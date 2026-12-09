@@ -27,7 +27,6 @@ final class HerdrRetainedTerminal: RetainedGhosttyTerminal, @unchecked Sendable 
             text: Array(UnsafeRawBufferPointer(start: start, count: Int(read.len))),
             total: Int(info.total_rows),
             screenRows: Int(info.screen_rows),
-            columns: Int(info.columns),
             top: info.top
         )
     }
@@ -53,7 +52,6 @@ struct HerdrTerminalRows: Sendable {
     let total: Int
     /// The screen's rows, the last of them.
     let screenRows: Int
-    let columns: Int
     /// The terminal's oldest row where it stands: another value once that row goes or moves, as rows are added above it.
     let top: UInt64
 
