@@ -404,9 +404,7 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
 
     /// A tab's row: the terminal it shows, its most recent one.
     func focusTopLevel(_ id: UUID) -> GhosttyTerminalActionOutcome {
-        guard let model, let tab = model.view.tabs.first(where: { topLevelID(for: $0) == id }),
-              let address = model.view.focused(in: tab)
-        else { return .missingTarget(.topLevel(id)) }
+        guard let model, let tab = tab(id), let address = model.view.focused(in: tab) else { return .missingTarget(.topLevel(id)) }
         model.show(address, by: .sheet)
         return .queued
     }
@@ -429,8 +427,6 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
     var canCreateTopLevel: Bool { model?.makesTabs ?? false }
     var canSplitPane: Bool { model?.makesTabs ?? false }
     var canZoomPane: Bool { false }
-    var canCloseTopLevel: Bool { model != nil }
-    var canClosePane: Bool { model != nil }
 
     /// New Tab: a terminal in a new tab of the space (`HerdrCoreScreenModel.newTab`).
     func createTopLevel(inGroup group: UUID?) -> GhosttyTerminalActionOutcome {

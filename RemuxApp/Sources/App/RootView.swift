@@ -235,7 +235,6 @@ private struct RemuxWorkspaceShell: View {
                 herdrScreen: model.herdrScreen(of:),
                 herdrCoreSpaceRenameField: model.herdrCoreSpaceRenameField(in:),
                 onRenameHerdrCoreSpace: model.renameHerdrCoreSpace(to:in:),
-                canCloseHerdrCoreSession: model.canCloseHerdrCoreSession(_:),
                 herdrCoreSessionCloseQuestion: model.herdrCoreSessionCloseQuestion(in:),
                 onCloseHerdrCoreSession: model.closeHerdrCoreSession(_:in:),
                 herdrCoreScreen: model.herdrCoreScreen(of:),
