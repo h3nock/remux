@@ -318,22 +318,29 @@ final class HerdrCoreLiveTests: XCTestCase {
         XCTAssertEqual(state.document?.spaces.map(\.name), ["mine"])
     }
 
-    /// A write core doesn't answer, after which core holds the layout as it was, is dropped with the desktop's notice
-    /// (app `window.rs` `documents_updated`): the screen shows what core holds, and says the edit isn't in it.
+    /// A write core doesn't answer, or answers in a way Remux can't read, after which core holds the layout as it was,
+    /// is dropped with the desktop's notice (app `window.rs` `documents_updated`): the screen shows what core holds,
+    /// and says the edit isn't in it. The connection goes on.
     func testAnUnansweredWriteTheLayoutDoesntHoldIsDropped() async throws {
-        let clock = ManualClock()
-        let (transport, watcher, live) = try await following(version: 7, Self.tabbed, clock: clock)
-        let layout = try Self.layout(7, Self.tabbed)
-        async let outcome = live.write(.renameTab(id: "t", name: "build"), in: layout)
-        try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set"])
-        clock.advance(by: .seconds(11))
-        try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set", "doc.get"])
-        await transport.serve(CoreTest.reply(5, Self.result(version: 7, Self.tabbed)))
-        let dropped = await outcome
-        XCTAssertEqual(dropped, .changedElsewhere)
-        let state = try await watcher.state { _ in true }
-        XCTAssertEqual(state.document?.version, 7)
-        XCTAssertEqual(state.document?.spaces.first?.tabs.first?.name, "")
+        for unreadable in [false, true] {
+            let clock = ManualClock()
+            let (transport, watcher, live) = try await following(version: 7, Self.tabbed, clock: clock)
+            let layout = try Self.layout(7, Self.tabbed)
+            async let outcome = live.write(.renameTab(id: "t", name: "build"), in: layout)
+            try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set"])
+            if unreadable {
+                await transport.serve(CoreTest.reply(4, #"{"version":"eight"}"#))
+            } else {
+                clock.advance(by: .seconds(11))
+            }
+            try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set", "doc.get"])
+            await transport.serve(CoreTest.reply(5, Self.result(version: 7, Self.tabbed)))
+            let dropped = await outcome
+            XCTAssertEqual(dropped, .changedElsewhere, "unreadable: \(unreadable)")
+            let state = try await watcher.state { _ in true }
+            XCTAssertEqual(state.document?.version, 7)
+            XCTAssertEqual(state.document?.spaces.first?.tabs.first?.name, "")
+        }
     }
 
     /// An edit waiting while a read brings another screen's layout is dropped unwritten, as the desktop drops what it

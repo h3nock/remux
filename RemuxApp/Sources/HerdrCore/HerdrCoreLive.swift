@@ -445,7 +445,8 @@ private actor Keeper {
                 return .refused(refusal)
             } catch is HerdrCoreCallError {
                 conflicted = true
-            } catch is HerdrCoreNoReply, is DecodingError {
+            } catch is HerdrCoreNoReply, is HerdrCoreWireError {
+                // No answer in time, or one Remux can't read, which fails this call alone: what came of it isn't known.
                 conflicted = false
             }
             let read = try await HerdrCoreLayoutDocument.read(on: connection)
