@@ -5,6 +5,12 @@ import XCTest
 /// The rows each load of earlier output asks for, and where the history the terminal on screen holds is in the rows a
 /// load brought. Histories are synthetic, shaped like terminals the rule was replayed on.
 final class HerdrCoreEarlierOutputTests: XCTestCase {
+    /// The terminals a join lands in need the terminal library started, which the app's runtime does before any pane.
+    @MainActor
+    override func setUp() async throws {
+        _ = try GhosttyKitRuntime()
+    }
+
     /// Each load asks for the first step more than a screen past the history the terminal holds, so it always brings
     /// more than a screen; past the last step, there is none.
     func testEachLoadAsksForTheFirstStepMoreThanAScreenPastWhatTheTerminalHolds() {
