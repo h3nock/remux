@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import XCTest
 @testable import Remux
 
@@ -413,6 +414,58 @@ enum CoreTest {
         return frames
     }
 
+    struct NotYet: Error {}
+
+    /// A call written after the hello.
+    struct Request: Sendable {
+        let id: UInt64
+        let method: String
+        let params: HerdrCoreJSON
+
+        /// The params as written.
+        var text: String { String(decoding: params.bytes, as: UTF8.self) }
+    }
+
+    /// The calls written after the hello, in order; those of `method` alone when it's given.
+    static func requests(_ transport: FakeBridgeTransport, _ method: String? = nil) async throws -> [Request] {
+        try await writtenFrames(transport).filter { $0.channel == 0 && $0.kind == .data }.compactMap { frame in
+            let request = try HerdrCoreJSON(parsing: frame.payload)
+            guard case .string(let called)? = request["method"], method == nil || called == method,
+                  case .number(let id)? = request["id"], let id = UInt64(id)
+            else { return nil }
+            return Request(id: id, method: called, params: request["params"] ?? .null)
+        }
+    }
+
+    /// The calls written, those of `method` alone when it's given, once they satisfy `done`, waiting up to two seconds.
+    @discardableResult
+    static func waitForRequests(
+        _ transport: FakeBridgeTransport,
+        _ method: String? = nil,
+        until done: @Sendable ([Request]) -> Bool
+    ) async throws -> [Request] {
+        for _ in 0..<200 {
+            let found = try await requests(transport, method)
+            if done(found) { return found }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let found = try await requests(transport, method)
+        XCTFail("written: \(found.map(\.method))")
+        return found
+    }
+
+    /// The `index`th call of `method`, once written.
+    static func request(_ transport: FakeBridgeTransport, _ method: String, index: Int = 0) async throws -> Request {
+        let found = try await waitForRequests(transport, method) { $0.count > index }
+        guard found.count > index else { throw NotYet() }
+        return found[index]
+    }
+
+    /// Core's answer to the subscription, call 1: events channel 3, from `seq`, with the terminals `records`.
+    static func subscribed(_ records: [String], seq: UInt64 = 5) -> [UInt8] {
+        reply(1, #"{"channel":3,"seq":\#(seq),"terminals":[\#(records.joined(separator: ","))]}"#)
+    }
+
     // Lines of an events channel (`events.rs` `notification`).
 
     static func event(_ seq: UInt64, type: String = "status", terminal: String = "t1", data: String = "{}") -> String {
@@ -426,5 +479,54 @@ enum CoreTest {
     static func missed(_ seq: UInt64, terminals: [String]) -> String {
         let records = terminals.map { #"{"address":"\#($0)"}"# }.joined(separator: ",")
         return #"{"jsonrpc":"2.0","method":"missed","params":{"seq":\#(seq),"terminals":[\#(records)]}}"# + "\n"
+    }
+}
+
+/// Every state a subscription's stream gave, as its reader took them, and how the stream ended.
+final class CoreTestWatcher: Sendable {
+    private final class Taken: Sendable {
+        let states = Mutex<[HerdrCoreLive.State]>([])
+        /// Nil until the stream ends; then what it threw, or nil when it finished.
+        let ending = Mutex<(any Error)??>(nil)
+    }
+
+    private let taken: Taken
+    let task: Task<Void, Never>
+
+    init(_ stream: AsyncThrowingStream<HerdrCoreLive.State, Error>) {
+        let taken = Taken()
+        self.taken = taken
+        task = Task {
+            do {
+                for try await state in stream { taken.states.withLock { $0.append(state) } }
+                taken.ending.withLock { $0 = .some(nil) }
+            } catch {
+                taken.ending.withLock { $0 = .some(error) }
+            }
+        }
+    }
+
+    var all: [HerdrCoreLive.State] {
+        taken.states.withLock { $0 }
+    }
+
+    /// The newest state once it satisfies `done`, waiting up to two seconds.
+    func state(_ done: (HerdrCoreLive.State) -> Bool) async throws -> HerdrCoreLive.State {
+        for _ in 0..<200 {
+            if let state = all.last, done(state) { return state }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("no such state: \(String(describing: all.last))")
+        throw CoreTest.NotYet()
+    }
+
+    /// What ended the stream, nil when it finished, waiting up to two seconds.
+    func end() async throws -> (any Error)? {
+        for _ in 0..<200 {
+            if let end = taken.ending.withLock({ $0 }) { return end }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("the stream didn't end")
+        throw CoreTest.NotYet()
     }
 }

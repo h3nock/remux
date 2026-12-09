@@ -15,11 +15,11 @@ final class HerdrCoreLinkAgentsTests: XCTestCase {
         XCTAssertEqual(link.agents["t1"]?.status, .blocked)
         XCTAssertEqual(heard.alerts, [])
 
-        await transport.serve(CoreTest.frame(3, Self.event(6, "status", #"{"status":{"app":"labagent","state":"working"}}"#)))
-        try await Self.wait(link, "work") { $0.agents["t1"]?.status == .working }
-        await transport.serve(CoreTest.frame(3, Self.event(7, "status", #"{"status":{"app":"labagent","state":"done"},"status_ms":1796386830000}"#)
-            + Self.event(8, "turn", #"{"state":"done","turn":1}"#)))
-        try await Self.wait(link, "the turn") { $0.agents["t1"]?.turn == 1 }
+        await transport.serve(CoreTest.frame(3, CoreTest.event(6, type: "status", data: #"{"status":{"app":"labagent","state":"working"}}"#)))
+        try await HerdrCoreLinkTests.wait(link, "work") { $0.agents["t1"]?.status == .working }
+        await transport.serve(CoreTest.frame(3, CoreTest.event(7, type: "status", data: #"{"status":{"app":"labagent","state":"done"},"status_ms":1796386830000}"#)
+            + CoreTest.event(8, type: "turn", data: #"{"state":"done","turn":1}"#)))
+        try await HerdrCoreLinkTests.wait(link, "the turn") { $0.agents["t1"]?.turn == 1 }
         XCTAssertEqual(heard.alerts, [[HerdrCoreAgentAlert(terminal: "t1", status: .done)]])
         XCTAssertEqual(Array(heard.order.suffix(2)), ["change", "alert"], "after the change that brought it")
         XCTAssertEqual(
@@ -38,16 +38,16 @@ final class HerdrCoreLinkAgentsTests: XCTestCase {
             HerdrCoreAgentsTests.record("t1", word: "idle", turn: 2, seen: "1"),
             HerdrCoreAgentsTests.record("t2", word: "idle", turn: 4, seen: "3"),
         ], looking: ["t1"])
-        let first = try await Self.waitForLabelCalls(transport, 1)
-        XCTAssertEqual(first.map(\.params), [#"{"labels":{"herdr.seen":"2"},"terminal":"t1"}"#])
-        try await Self.wait(link, "seen") { $0.agents["t1"]?.seenTurn == 2 }
+        let first = try await CoreTest.waitForRequests(transport, "terminal.label") { $0.count >= 1 }
+        XCTAssertEqual(first.map(\.text), [#"{"labels":{"herdr.seen":"2"},"terminal":"t1"}"#])
+        try await HerdrCoreLinkTests.wait(link, "seen") { $0.agents["t1"]?.seenTurn == 2 }
         XCTAssertEqual(link.agents["t1"]?.status, .idle)
         XCTAssertEqual(link.agents["t2"]?.status, .done)
 
         link.see(["t2"])
-        let second = try await Self.waitForLabelCalls(transport, 2)
-        XCTAssertEqual(second.last?.params, #"{"labels":{"herdr.seen":"4"},"terminal":"t2"}"#)
-        try await Self.wait(link, "seen") { $0.agents["t2"]?.status == .idle }
+        let second = try await CoreTest.waitForRequests(transport, "terminal.label") { $0.count >= 2 }
+        XCTAssertEqual(second.last?.text, #"{"labels":{"herdr.seen":"4"},"terminal":"t2"}"#)
+        try await HerdrCoreLinkTests.wait(link, "seen") { $0.agents["t2"]?.status == .idle }
         link.close()
     }
 
@@ -62,13 +62,13 @@ final class HerdrCoreLinkAgentsTests: XCTestCase {
         // The hello's write went with the subscription: the connection is opening.
         _ = try await transport.written(0)
         link.see([])
-        await transport.serve(try CoreTest.hello() + Self.subscribed([
+        await transport.serve(try CoreTest.hello() + CoreTest.subscribed([
             HerdrCoreAgentsTests.record("t1", word: "idle", turn: 5, seen: "3"),
         ]))
-        try await Self.wait(link, "the agent") { $0.agents["t1"] != nil }
+        try await HerdrCoreLinkTests.wait(link, "the agent") { $0.agents["t1"] != nil }
         try await Task.sleep(for: .milliseconds(100))
-        let calls = try await Self.labelCalls(transport)
-        XCTAssertEqual(calls.map(\.params), [])
+        let calls = try await CoreTest.requests(transport, "terminal.label")
+        XCTAssertEqual(calls.map(\.text), [])
         XCTAssertEqual(link.agents["t1"]?.status, .done)
         XCTAssertEqual(link.agents["t1"]?.seenTurn, 3)
         link.close()
@@ -79,18 +79,18 @@ final class HerdrCoreLinkAgentsTests: XCTestCase {
     func testAPinShowsOnceCoreSendsItBack() async throws {
         let (link, transport, _) = try await connectedLink([HerdrCoreAgentsTests.record("t1", word: "idle")])
         async let pinned = link.pin("t1", true)
-        let calls = try await Self.waitForLabelCalls(transport, 1)
-        XCTAssertEqual(calls[0].params, #"{"labels":{"herdr.pinned":"1"},"terminal":"t1"}"#)
+        let calls = try await CoreTest.waitForRequests(transport, "terminal.label") { $0.count >= 1 }
+        XCTAssertEqual(calls[0].text, #"{"labels":{"herdr.pinned":"1"},"terminal":"t1"}"#)
         XCTAssertEqual(link.agents["t1"]?.isPinned, false)
         await transport.serve(CoreTest.reply(calls[0].id, HerdrCoreAgentsTests.record("t1")))
         let took = await pinned
         XCTAssertTrue(took)
-        await transport.serve(CoreTest.frame(3, Self.event(6, "labels", #"{"labels":{"herdr.pinned":"1"}}"#)))
-        try await Self.wait(link, "the pin") { $0.agents["t1"]?.isPinned == true }
+        await transport.serve(CoreTest.frame(3, CoreTest.event(6, type: "labels", data: #"{"labels":{"herdr.pinned":"1"}}"#)))
+        try await HerdrCoreLinkTests.wait(link, "the pin") { $0.agents["t1"]?.isPinned == true }
 
         async let unpinned = link.pin("t1", false)
-        let unpinning = try await Self.waitForLabelCalls(transport, 2)
-        XCTAssertEqual(unpinning[1].params, #"{"labels":{"herdr.pinned":""},"terminal":"t1"}"#)
+        let unpinning = try await CoreTest.waitForRequests(transport, "terminal.label") { $0.count >= 2 }
+        XCTAssertEqual(unpinning[1].text, #"{"labels":{"herdr.pinned":""},"terminal":"t1"}"#)
         await transport.serve(CoreTest.frame(0, #"{"error":{"code":-32000,"data":{"hint":"","kind":"not_found"},"message":"gone"},"id":\#(unpinning[1].id),"jsonrpc":"2.0"}"#))
         let refused = await unpinned
         XCTAssertFalse(refused)
@@ -110,20 +110,15 @@ final class HerdrCoreLinkAgentsTests: XCTestCase {
         link.pause()
         try await CoreTest.waitForWritten(transport) { $0.contains(.close(3)) }
         link.resume()
-        var again: [Call] = []
-        for _ in 0..<200 where again.isEmpty {
-            again = try await Self.calls("events.subscribe", transport).dropFirst().map { $0 }
-            if again.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
-        }
-        let subscribe = try XCTUnwrap(again.first)
+        let subscribe = try await CoreTest.request(transport, "events.subscribe", index: 1)
         let finished = HerdrCoreAgentsTests.record("t1", word: "idle", turn: 1, seen: "0", space: "s")
         await transport.serve(CoreTest.reply(subscribe.id, #"{"channel":5,"seq":9,"terminals":[\#(finished)]}"#))
-        try await Self.wait(link, "the snapshot") { $0.agents["t1"]?.turn == 1 }
+        try await HerdrCoreLinkTests.wait(link, "the snapshot") { $0.agents["t1"]?.turn == 1 }
         XCTAssertEqual(link.agents["t1"]?.status, .done)
         XCTAssertEqual(heard.alerts, [], "what happened away alerted")
 
-        await transport.serve(CoreTest.frame(5, Self.event(10, "status", #"{"status":{"app":"labagent","state":"blocked"}}"#)))
-        try await Self.wait(link, "the block") { $0.agents["t1"]?.status == .blocked }
+        await transport.serve(CoreTest.frame(5, CoreTest.event(10, type: "status", data: #"{"status":{"app":"labagent","state":"blocked"}}"#)))
+        try await HerdrCoreLinkTests.wait(link, "the block") { $0.agents["t1"]?.status == .blocked }
         XCTAssertEqual(heard.alerts, [[HerdrCoreAgentAlert(terminal: "t1", status: .blocked)]])
         link.close()
     }
@@ -151,61 +146,8 @@ final class HerdrCoreLinkAgentsTests: XCTestCase {
         }
         link.see(looking)
         link.open()
-        await transport.serve(try CoreTest.hello() + Self.subscribed(records))
-        try await Self.wait(link, "the snapshot") { $0.live?.terminals.all.count == records.count }
+        await transport.serve(try CoreTest.hello() + CoreTest.subscribed(records))
+        try await HerdrCoreLinkTests.wait(link, "the snapshot") { $0.live?.terminals.all.count == records.count }
         return (link, transport, heard)
-    }
-
-    private static func subscribed(_ records: [String]) -> [UInt8] {
-        CoreTest.reply(1, #"{"channel":3,"seq":5,"terminals":[\#(records.joined(separator: ","))]}"#)
-    }
-
-    private static func event(_ seq: UInt64, _ type: String, _ data: String) -> String {
-        #"{"jsonrpc":"2.0","method":"event","params":{"data":\#(data),"seq":\#(seq),"terminal":"t1","type":"\#(type)"}}"# + "\n"
-    }
-
-    private struct NotYet: Error {}
-
-    /// Waits up to two seconds for `done`.
-    private static func wait(_ link: HerdrCoreLink, _ what: String, _ done: (HerdrCoreLink) -> Bool) async throws {
-        for _ in 0..<200 {
-            if done(link) { return }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTFail("no \(what): \(link.state)")
-        throw NotYet()
-    }
-
-    private struct Call {
-        let id: UInt64
-        let params: String
-    }
-
-    /// Every `terminal.label` written, in order.
-    private static func labelCalls(_ transport: FakeBridgeTransport) async throws -> [Call] {
-        try await calls("terminal.label", transport)
-    }
-
-    /// Every call of `method` written, in order.
-    private static func calls(_ method: String, _ transport: FakeBridgeTransport) async throws -> [Call] {
-        try await CoreTest.writtenFrames(transport).filter { $0.channel == 0 && $0.kind == .data }.compactMap {
-            let request = try HerdrCoreJSON(parsing: $0.payload)
-            guard case .string(method)? = request["method"], case .number(let id)? = request["id"],
-                  let params = request["params"]
-            else { return nil }
-            return Call(id: UInt64(id) ?? 0, params: String(decoding: params.bytes, as: UTF8.self))
-        }
-    }
-
-    /// The `terminal.label` calls once there are `count`, waiting up to two seconds.
-    private static func waitForLabelCalls(_ transport: FakeBridgeTransport, _ count: Int) async throws -> [Call] {
-        var calls: [Call] = []
-        for _ in 0..<200 {
-            calls = try await labelCalls(transport)
-            if calls.count >= count { return calls }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTFail("\(calls.count) terminal.label calls, not \(count)")
-        return calls
     }
 }

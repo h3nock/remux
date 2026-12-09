@@ -141,8 +141,7 @@ final class HerdrCoreLinkTests: XCTestCase {
         let second = await opener.bridge()
         let link = Self.link(opener)
         link.open()
-        let agent = HerdrCoreAgentsTests.record("t1", word: "idle")
-        await first.serve(try CoreTest.hello() + CoreTest.reply(1, #"{"channel":3,"seq":5,"terminals":[\#(agent)]}"#))
+        await first.serve(try CoreTest.hello() + CoreTest.subscribed([HerdrCoreAgentsTests.record("t1", word: "idle")]))
         try await Self.wait(link, "the agent") { $0.agents["t1"] != nil }
         await first.finishServing()
         _ = try await Self.failure(link)
@@ -249,7 +248,7 @@ final class HerdrCoreLinkTests: XCTestCase {
         let place = HerdrCoreLayoutDocument.Edit.Place.tab(id: "n", name: "docs", space: "s", after: nil)
         let (link, transport) = try await Self.listedLink()
         async let placed = link.place("t9", in: place).value
-        let write = try await Self.request(transport, "doc.set")
+        let write = try await CoreTest.request(transport, "doc.set")
         let pane = try XCTUnwrap(write.params["value"]?["spaces"]?[0]?["tabs"]?[0]?["root"]?["children"]?[0]?.nodeID)
         XCTAssertNotNil(pane.wholeMatch(of: /p[0-9a-f]{32}/), pane)
         XCTAssertEqual(write.params["value"], try HerdrCoreJSON(parsing: Array(#"{"spaces":[{"id":"s","name":"work","tabs":[{"id":"n","name":"docs","root":{"id":"n","type":"row","children":[{"id":"\#(pane)","type":"block","content":{"terminal":"t9"}}]}}]}]}"#.utf8)))
@@ -268,7 +267,7 @@ final class HerdrCoreLinkTests: XCTestCase {
         try await Self.wait(other, "the listing") { $0.listed?.live.documentFailure != nil }
         let none = await other.place("t1", in: place).value
         XCTAssertNil(none)
-        let writes = try await Self.requests(unreadable, "doc.set")
+        let writes = try await CoreTest.requests(unreadable, "doc.set")
         XCTAssertEqual(writes.count, 0)
         other.close()
     }
@@ -280,7 +279,7 @@ final class HerdrCoreLinkTests: XCTestCase {
     func testANewSpaceStartsInItsFolderAndIsPlacedAfterTheOthers() async throws {
         let (link, transport) = try await Self.listedLink()
         let making = link.newSpace(named: "notes", in: "/w/a", grid: (80, 24))
-        let run = try await Self.request(transport, "terminal.run")
+        let run = try await CoreTest.request(transport, "terminal.run")
         guard case .string(let space)? = run.params["labels"]?["herdr.space"], case .string(let tab)? = run.params["labels"]?["herdr.tab"]
         else { return XCTFail("\(run.params)") }
         XCTAssertNotNil(space.wholeMatch(of: /sp[0-9a-f]{32}/), space)
@@ -295,13 +294,13 @@ final class HerdrCoreLinkTests: XCTestCase {
         let core = try await Self.connected(link).hello.core.id
         XCTAssertEqual(outcome, .made(HerdrCoreSessionID(core: core, place: .space(space)), terminal: "t5", folder: "/w/a"))
         XCTAssertEqual(link.namesBeingWritten, [space: "notes"])
-        let write = try await Self.request(transport, "doc.set")
+        let write = try await CoreTest.request(transport, "doc.set")
         let pane = try XCTUnwrap(write.params["value"]?["spaces"]?[1]?["tabs"]?[0]?["root"]?["children"]?[0]?.nodeID)
         XCTAssertEqual(write.params["value"], try HerdrCoreJSON(parsing: Array(#"{"spaces":[{"id":"s","name":"work","tabs":[]},{"id":"\#(space)","name":"notes","folder":"/w/a","tabs":[{"id":"\#(tab)","name":"","root":{"id":"\#(tab)","type":"row","children":[{"id":"\#(pane)","type":"block","content":{"terminal":"t5"}}]}}]}]}"#.utf8)))
         await transport.serve(CoreTest.reply(write.id, #"{"version":4}"#))
         try await Self.wait(link, "the write answered") { $0.namesBeingWritten.isEmpty }
         XCTAssertEqual(link.listed?.live.document?.spaces.last?.name, "notes")
-        let runs = try await Self.requests(transport, "terminal.run")
+        let runs = try await CoreTest.requests(transport, "terminal.run")
         XCTAssertEqual(runs.count, 1)
         link.close()
     }
@@ -313,7 +312,7 @@ final class HerdrCoreLinkTests: XCTestCase {
         await transport.serve(Self.ranHome(3, "/Users/can"))
         try await Self.wait(link, "the home folder") { $0.home == "/Users/can" }
         let made = link.newSpace(named: "", in: nil)
-        let run = try await Self.request(transport, "terminal.run")
+        let run = try await CoreTest.request(transport, "terminal.run")
         XCTAssertEqual(run.params["cwd"], .string("/Users/can"))
         XCTAssertNil(run.params["size"])
         await transport.serve(CoreTest.frame(0, #"{"error":{"code":-32000,"data":{"hint":"","kind":"spawn_failed"},"message":"no shell"},"id":\#(run.id),"jsonrpc":"2.0"}"#))
@@ -324,26 +323,26 @@ final class HerdrCoreLinkTests: XCTestCase {
         let (unknown, second) = try await Self.listedLink()
         await second.serve(Self.ranHome(3, "", code: 1))
         let asked = unknown.newSpace(named: "", in: nil)
-        let ask = try await Self.request(second, "machine.exec", index: 1)
+        let ask = try await CoreTest.request(second, "machine.exec", index: 1)
         await second.serve(Self.ranHome(ask.id, "/home/can"))
-        let started = try await Self.request(second, "terminal.run")
+        let started = try await CoreTest.request(second, "terminal.run")
         XCTAssertEqual(started.params["cwd"], .string("/home/can"))
         guard case .string(let space)? = started.params["labels"]?["herdr.space"],
               case .string(let tab)? = started.params["labels"]?["herdr.tab"] else { return XCTFail("\(started.params)") }
         await second.serve(CoreTest.reply(started.id, #"{"address":"t5"}"#) + CoreTest.frame(3, Self.created("t5", space: space, tab: tab)))
         guard case .made = await asked.value else { return XCTFail("no space") }
-        let write = try await Self.request(second, "doc.set")
+        let write = try await CoreTest.request(second, "doc.set")
         XCTAssertEqual(write.params["value"]?["spaces"]?[1]?["folder"], .string("/home/can"))
         XCTAssertEqual(unknown.home, "/home/can")
         unknown.close()
 
         let (homeless, third) = try await Self.listedLink()
         let failed = homeless.newSpace(named: "", in: nil)
-        let again = try await Self.request(third, "machine.exec", index: 1)
+        let again = try await CoreTest.request(third, "machine.exec", index: 1)
         await third.serve(Self.ranHome(again.id, "", code: 127))
         let outcome = await failed.value
         XCTAssertEqual(outcome, .failed("No session was made: Herdr core didn't say where its home folder is."))
-        let runs = try await Self.requests(third, "terminal.run")
+        let runs = try await CoreTest.requests(third, "terminal.run")
         XCTAssertEqual(runs.count, 0)
         homeless.close()
     }
@@ -365,24 +364,24 @@ final class HerdrCoreLinkTests: XCTestCase {
 
         let (link, transport) = try await homeLink()
         let made = link.newSpace(named: "", in: "/w/gone")
-        let first = try await Self.request(transport, "terminal.run")
+        let first = try await CoreTest.request(transport, "terminal.run")
         XCTAssertEqual(first.params["cwd"], .string("/w/gone"))
         await transport.serve(refusal(first.id, "No such file or directory (os error 2)"))
-        let second = try await Self.request(transport, "terminal.run", index: 1)
+        let second = try await CoreTest.request(transport, "terminal.run", index: 1)
         XCTAssertEqual(second.params["cwd"], .string("/Users/can"))
         XCTAssertEqual(second.params["labels"], first.params["labels"])
         guard case .string(let space)? = second.params["labels"]?["herdr.space"],
               case .string(let tab)? = second.params["labels"]?["herdr.tab"] else { return XCTFail("\(second.params)") }
         await transport.serve(CoreTest.reply(second.id, #"{"address":"t5"}"#) + CoreTest.frame(3, Self.created("t5", space: space, tab: tab)))
         guard case .made(_, _, folder: "/Users/can") = await made.value else { return XCTFail("no space made in the home folder") }
-        let write = try await Self.request(transport, "doc.set")
+        let write = try await CoreTest.request(transport, "doc.set")
         XCTAssertEqual(write.params["value"]?["spaces"]?[1]?["folder"], .string("/Users/can"))
         link.close()
 
         for (folder, message) in [("/w/slow", "the holder did not answer"), ("/Users/can", "no shell")] {
             let (link, transport) = try await homeLink()
             let made = link.newSpace(named: "", in: folder)
-            let run = try await Self.request(transport, "terminal.run")
+            let run = try await CoreTest.request(transport, "terminal.run")
             await transport.serve(refusal(run.id, message))
             let outcome = await made.value
             if folder == "/w/slow" {
@@ -393,7 +392,7 @@ final class HerdrCoreLinkTests: XCTestCase {
             } else {
                 XCTAssertEqual(outcome, .failed("Herdr core didn't start the terminal: \(message)"))
             }
-            let runs = try await Self.requests(transport, "terminal.run")
+            let runs = try await CoreTest.requests(transport, "terminal.run")
             XCTAssertEqual(runs.count, 1, folder)
             link.close()
         }
@@ -410,7 +409,7 @@ final class HerdrCoreLinkTests: XCTestCase {
         _ = try await transport.written(0)
         let connecting = await link.newSpace(named: "", in: "/w").value
         XCTAssertEqual(connecting, .failed("No session was made: not connected to Herdr core."))
-        let runs = try await Self.requests(transport, "terminal.run")
+        let runs = try await CoreTest.requests(transport, "terminal.run")
         XCTAssertEqual(runs.count, 0)
         link.close()
     }
@@ -420,7 +419,7 @@ final class HerdrCoreLinkTests: XCTestCase {
     func testANewSpaceWhoseTerminalFailsToStartSaysWhyAndIsNotPlaced() async throws {
         let (link, transport) = try await Self.listedLink()
         let made = link.newSpace(named: "", in: "/w/a")
-        let run = try await Self.request(transport, "terminal.run")
+        let run = try await CoreTest.request(transport, "terminal.run")
         guard case .string(let space)? = run.params["labels"]?["herdr.space"], case .string(let tab)? = run.params["labels"]?["herdr.tab"]
         else { return XCTFail("\(run.params)") }
         let finished = CoreTest.event(7, type: "finished", terminal: "t5", data: #"{"exit_code":3,"finished_ms":1500,"reason":"exited","signal":null}"#)
@@ -428,14 +427,14 @@ final class HerdrCoreLinkTests: XCTestCase {
         try await Self.wait(link, "the terminal ended") { $0.listed?.live.terminals["t5"]?.isLive == false }
         await transport.serve(CoreTest.reply(run.id, #"{"address":"t5"}"#))
 
-        let read = try await Self.request(transport, "terminal.read")
+        let read = try await CoreTest.request(transport, "terminal.read")
         XCTAssertEqual(read.params["terminal"], .string("t5"))
         await transport.serve(CoreTest.reply(read.id, #"{"complete":true,"how":"screen","text":"no shell here\n\n"}"#))
         let outcome = await made.value
         XCTAssertEqual(outcome, .failed("Terminal failed to start (exit code 3): no shell here"))
-        let writes = try await Self.requests(transport, "doc.set").count
+        let writes = try await CoreTest.requests(transport, "doc.set").count
         XCTAssertEqual(writes, 0)
-        let starts = try await Self.requests(transport, "terminal.run").count
+        let starts = try await CoreTest.requests(transport, "terminal.run").count
         XCTAssertEqual(starts, 1)
         link.close()
     }
@@ -445,23 +444,23 @@ final class HerdrCoreLinkTests: XCTestCase {
     func testANewSpaceWhoseTerminalEndsWhileItIsPlacedIsTakenOutAgain() async throws {
         let (link, transport) = try await Self.listedLink()
         let made = link.newSpace(named: "", in: "/w/a")
-        let run = try await Self.request(transport, "terminal.run")
+        let run = try await CoreTest.request(transport, "terminal.run")
         guard case .string(let space)? = run.params["labels"]?["herdr.space"], case .string(let tab)? = run.params["labels"]?["herdr.tab"]
         else { return XCTFail("\(run.params)") }
         await transport.serve(CoreTest.reply(run.id, #"{"address":"t5"}"#) + CoreTest.frame(3, Self.created("t5", space: space, tab: tab)))
         guard case .made = await made.value else { return XCTFail("no space") }
-        let placement = try await Self.request(transport, "doc.set")
+        let placement = try await CoreTest.request(transport, "doc.set")
         let finished = CoreTest.event(7, type: "finished", terminal: "t5", data: #"{"exit_code":3,"finished_ms":1500,"reason":"exited","signal":null}"#)
         await transport.serve(CoreTest.frame(3, finished))
         try await Self.wait(link, "the terminal ended") { $0.listed?.live.terminals["t5"]?.isLive == false }
         await transport.serve(CoreTest.reply(placement.id, #"{"version":4}"#))
 
-        let tidy = try await Self.request(transport, "doc.set", index: 1)
+        let tidy = try await CoreTest.request(transport, "doc.set", index: 1)
         XCTAssertEqual(tidy.params["version"], .number("4"))
         XCTAssertEqual(tidy.params["value"], try HerdrCoreJSON(parsing: Array(#"{"spaces":[{"id":"s","name":"work","tabs":[]}]}"#.utf8)))
         await transport.serve(CoreTest.reply(tidy.id, #"{"version":5}"#))
         try await Self.wait(link, "the space gone again") { $0.listed?.live.document?.version == 5 }
-        let starts = try await Self.requests(transport, "terminal.run").count
+        let starts = try await CoreTest.requests(transport, "terminal.run").count
         XCTAssertEqual(starts, 1)
         link.close()
     }
@@ -472,7 +471,7 @@ final class HerdrCoreLinkTests: XCTestCase {
         let (link, transport) = try await Self.listedLink()
         let core = try await Self.connected(link).hello.core.id
         let made = link.newSpace(named: "", in: "/w/a")
-        let run = try await Self.request(transport, "terminal.run")
+        let run = try await CoreTest.request(transport, "terminal.run")
         guard case .string(let space)? = run.params["labels"]?["herdr.space"] else { return XCTFail("\(run.params)") }
         await transport.serve(CoreTest.reply(run.id, #"{"address":"t5"}"#))
         await transport.finishServing()
@@ -480,9 +479,9 @@ final class HerdrCoreLinkTests: XCTestCase {
         let outcome = await made.value
         XCTAssertEqual(outcome, .made(HerdrCoreSessionID(core: core, place: .space(space)), terminal: "t5", folder: "/w/a"))
         try await Task.sleep(for: .milliseconds(100))
-        let writes = try await Self.requests(transport, "doc.set").count
+        let writes = try await CoreTest.requests(transport, "doc.set").count
         XCTAssertEqual(writes, 0)
-        let starts = try await Self.requests(transport, "terminal.run").count
+        let starts = try await CoreTest.requests(transport, "terminal.run").count
         XCTAssertEqual(starts, 1)
         link.close()
     }
@@ -514,13 +513,7 @@ final class HerdrCoreLinkTests: XCTestCase {
     }
 
     fileprivate static func subscribed(terminals: [String]) -> [UInt8] {
-        let records = terminals.map { HerdrCoreTerminalsTests.record($0) }.joined(separator: ",")
-        return CoreTest.reply(1, #"{"channel":3,"seq":5,"terminals":[\#(records)]}"#)
-    }
-
-    fileprivate struct Call: Decodable {
-        let id: UInt64
-        let method: String
+        CoreTest.subscribed(terminals.map { HerdrCoreTerminalsTests.record($0) })
     }
 
     /// Core's answer to `machine.exec` call `id` of a program that printed `home`, as core 0.1.23 answers it.
@@ -531,14 +524,7 @@ final class HerdrCoreLinkTests: XCTestCase {
 
     /// Answers every read of the document asked so far with `layout` at `version`.
     fileprivate static func serveDocument(_ transport: FakeBridgeTransport, version: UInt64) async throws {
-        var reads: [Call] = []
-        for _ in 0..<200 where reads.isEmpty {
-            reads = try await CoreTest.writtenFrames(transport).filter { $0.channel == 0 && $0.kind == .data }
-                .map { try JSONDecoder().decode(Call.self, from: Data($0.payload)) }
-                .filter { $0.method == "doc.get" }
-            if reads.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
-        }
-        for read in reads {
+        for read in try await CoreTest.waitForRequests(transport, "doc.get", until: { !$0.isEmpty }) {
             await transport.serve(CoreTest.reply(read.id, #"{"value":\#(layout),"version":\#(version)}"#))
         }
     }
@@ -553,48 +539,21 @@ final class HerdrCoreLinkTests: XCTestCase {
         _ = try await transport.written(0)
         await transport.serve(try CoreTest.hello() + subscribed(terminals: ["t1"]))
         for index in 0..<2 {
-            let read = try await request(transport, "doc.get", index: index)
+            let read = try await CoreTest.request(transport, "doc.get", index: index)
             await transport.serve(CoreTest.reply(read.id, #"{"value":\#(layout),"version":3}"#))
         }
         try await wait(link, "the layout") { $0.editableLayout?.version == 3 }
         return (link, transport)
     }
 
-    struct Request {
-        let id: UInt64
-        let params: HerdrCoreJSON
-    }
-
-    /// The requests of `method` written so far.
-    static func requests(_ transport: FakeBridgeTransport, _ method: String) async throws -> [Request] {
-        try await CoreTest.writtenFrames(transport).filter { $0.channel == 0 && $0.kind == .data }.compactMap { frame in
-            let request = try HerdrCoreJSON(parsing: frame.payload)
-            guard request["method"] == .string(method), case .number(let id)? = request["id"], let id = UInt64(id) else { return nil }
-            return Request(id: id, params: request["params"] ?? .null)
-        }
-    }
-
-    /// The `index`th request of `method`, once written.
-    static func request(_ transport: FakeBridgeTransport, _ method: String, index: Int = 0) async throws -> Request {
-        for _ in 0..<200 {
-            let found = try await requests(transport, method)
-            if found.count > index { return found[index] }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTFail("no \(method) #\(index)")
-        throw NotYet()
-    }
-
-    fileprivate struct NotYet: Error {}
-
     /// Waits up to two seconds for `done`.
-    fileprivate static func wait(_ link: HerdrCoreLink, _ what: String, _ done: (HerdrCoreLink) -> Bool) async throws {
+    static func wait(_ link: HerdrCoreLink, _ what: String, _ done: (HerdrCoreLink) -> Bool) async throws {
         for _ in 0..<200 {
             if done(link) { return }
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTFail("no \(what): \(link.state)")
-        throw NotYet()
+        throw CoreTest.NotYet()
     }
 
     fileprivate static func connected(_ link: HerdrCoreLink) async throws -> HerdrCoreLink.Connected {
@@ -836,7 +795,7 @@ final class HerdrCoreLinksTests: XCTestCase {
         await Self.serveSubscription(transport, subscriptions[1], channel: 5, terminals: ["t1"])
         try await Self.waitUntil { link.listed != nil }
         try await Task.sleep(for: .milliseconds(100))
-        let sent = try await CoreTest.writtenFrames(transport).compactMap(Self.method)
+        let sent = try await CoreTest.requests(transport).map(\.method)
         XCTAssertFalse(sent.contains("doc.set"), "the close went once the listing came")
         XCTAssertFalse(sent.contains("terminal.kill"))
         screen.cancel()
@@ -1343,18 +1302,12 @@ final class HerdrCoreLinksTests: XCTestCase {
     }
 
     private static func subscriptions(_ transport: FakeBridgeTransport) async throws -> Int {
-        try await CoreTest.writtenFrames(transport).filter { method($0) == "events.subscribe" }.count
+        try await CoreTest.requests(transport, "events.subscribe").count
     }
 
     /// The ids of the subscriptions written, in order.
     private static func subscribeIDs(_ transport: FakeBridgeTransport) async throws -> [UInt64] {
-        try await CoreTest.writtenFrames(transport).compactMap { frame in
-            guard frame.channel == 0, frame.kind == .data,
-                  let call = try? JSONDecoder().decode(HerdrCoreLinkTests.Call.self, from: Data(frame.payload)),
-                  call.method == "events.subscribe"
-            else { return nil }
-            return call.id
-        }
+        try await CoreTest.requests(transport, "events.subscribe").map(\.id)
     }
 
     /// Answers the subscription `id` with `terminals` on `channel`, and the read of the layout asked with it, the call
@@ -1368,11 +1321,6 @@ final class HerdrCoreLinksTests: XCTestCase {
     /// The channels Remux closed.
     private static func closedChannels(_ transport: FakeBridgeTransport) async throws -> Set<UInt32> {
         Set(try await CoreTest.writtenFrames(transport).filter { $0.kind == .close }.map(\.channel))
-    }
-
-    private static func method(_ frame: HerdrCoreFrame) -> String? {
-        guard frame.channel == 0, frame.kind == .data else { return nil }
-        return try? JSONDecoder().decode(HerdrCoreLinkTests.Call.self, from: Data(frame.payload)).method
     }
 
     private struct Late: Error {}
