@@ -124,6 +124,14 @@ final class GhosttyManagedSurface {
     /// Set by the scroll container showing the surface, to keep the rows on screen where they are as rows are added
     /// above the oldest (`rowsWereAddedAbove`).
     var onRowsAddedAbove: ((_ count: UInt64, _ top: UInt64) -> Void)?
+    /// Set by the scroll container showing the surface while a person's scroll holds it past its top edge: rows added
+    /// above then would fight UIKit's stretch or spring, so the surface's owner keeps them until this clears
+    /// (`onRowsAboveMayLand`).
+    var holdsRowsAbove = false {
+        didSet { if oldValue, !holdsRowsAbove { onRowsAboveMayLand?() } }
+    }
+    /// Set by the surface's owner: rows kept while `holdsRowsAbove` was set may be added now.
+    var onRowsAboveMayLand: (() -> Void)?
 
     /// What the top of the terminal's history offers of older output, set by the surface's owner; nil where it offers
     /// none, as tmux and Herdr TUI panes, whose servers scroll their history.

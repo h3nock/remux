@@ -1489,6 +1489,8 @@ final class HerdrCoreScreenModel {
         /// The rows of history it asked core for.
         let asked: Int
         var task: Task<Void, Never>?
+        /// What it brought, kept while the terminal's view holds rows above (`GhosttyManagedSurface.holdsRowsAbove`).
+        var waiting: Brought?
 
         init(attempt: Attempt, asked: Int) {
             self.attempt = attempt
@@ -1534,6 +1536,10 @@ final class HerdrCoreScreenModel {
         if managed.earlierOutput != offer { terminalScreenAdapter.objectWillChange.send() }
         managed.earlierOutput = offer
         managed.onLoadEarlierOutput = { [weak self] in self?.loadEarlierOutput() }
+        managed.onRowsAboveMayLand = { [weak self] in
+            guard let self, let load = self.load, let brought = load.waiting else { return }
+            self.land(brought, for: load)
+        }
     }
 
     /// Loads the next step of the terminal on screen's history while it offers one (`earlierOutput`), on the attach's
@@ -1608,6 +1614,14 @@ final class HerdrCoreScreenModel {
     /// added, and the load is offered again.
     private func land(_ brought: Brought, for load: Load) {
         guard !stopped, self.load === load else { return }
+        // Rows added while a person's scroll holds the view past its top edge would fight UIKit's stretch or spring
+        // there: they wait for the view to come back, the load still on its way.
+        if case .rows = brought, let managed = surface?.renderer.managedSurface, surface?.terminal === load.attempt.terminal,
+           managed.holdsRowsAbove {
+            GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "loadWaits", fields: ["terminal": load.attempt.address])
+            load.waiting = brought
+            return
+        }
         self.load = nil
         let attempt = load.attempt
         defer { didChange() }

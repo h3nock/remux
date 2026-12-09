@@ -119,7 +119,9 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     private var isApplyingProgrammaticUpdate = false
     private var lastAppliedScrollRoute: GhosttySurfaceScrollRoute?
     /// A person's scroll of the pane's own history, from the finger's touch until the scroll stops.
-    private var userViewportScroll: UserViewportScroll?
+    private var userViewportScroll: UserViewportScroll? {
+        didSet { synchronizeRowsAboveHold() }
+    }
     private enum UserViewportScroll {
         /// The finger moves the history; `retriedLoad`: its pull tried a failed load again (`loadEarlierOutputOnScroll`).
         case dragging(retriedLoad: Bool)
@@ -325,6 +327,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         surface.onRendererRecoveryChange = nil
         surface.onRowsAddedAbove = nil
         surface.onEarlierOutputChange = nil
+        surface.holdsRowsAbove = false
         self.surface = nil
         synchronizeEarlierOutput()
         submitRouteForwardedMouseScroll = nil
@@ -346,6 +349,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
             return
         }
 
+        defer { synchronizeRowsAboveHold() }
         pinSurfaceToVisibleBounds()
         loadEarlierOutputOnScroll()
         guard !isApplyingProgrammaticUpdate else { return }
@@ -652,7 +656,6 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     }
 
     private func resetViewportScrollInteractionState() {
-        userViewportScroll = nil
         isReturningToLiveRows = false
         lastSentViewportScrollPosition = nil
         lastForwardedScrollAt = nil
@@ -660,6 +663,8 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         pendingContentOffset = nil
         invalidateDisplayLink()
         endLanding(why: "reset")
+        // Last: rows waiting on the scroll's hold land as it ends, with a landing of their own the reset doesn't end.
+        userViewportScroll = nil
     }
 
     private var isActiveViewportScrollInteraction: Bool {
@@ -830,8 +835,17 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         }
     }
 
-    /// Rows landed above the oldest row with the room above it on screen, at rest or in a pull or a bounce: the screen
-    /// goes on from the rows' new place in the content, where the surface's view comes to the screen's top, and its
+    /// Tells the surface whether a person's scroll holds the scroll view past its top edge, a finger stretching it or
+    /// the spring taking it back (`GhosttyManagedSurface.holdsRowsAbove`): rows landing then would move the offset under
+    /// UIKit's stretch or spring, which measure from that edge. The hold ends as the offset comes back inside the edge or
+    /// the scroll ends; the spring's last step puts it on the edge, still held, so the rows land once it has stopped.
+    private func synchronizeRowsAboveHold() {
+        surface?.holdsRowsAbove = userViewportScroll != nil && scrollView.contentOffset.y <= -scrollView.contentInset.top
+    }
+
+    /// Rows landed above the oldest row with the room above it on screen, at rest or in a scroll inside its top edge
+    /// (`synchronizeRowsAboveHold`): the screen goes on from the rows' new place in the content, where the surface's
+    /// view comes to the screen's top, and its
     /// renderer draws the rows there a frame or more later. Until it does, the view stays where the rows of the picture
     /// it shows are, the room above them left bare. GhosttyKit publishes each picture's place in the history with it, in
     /// the step that shows it (`GhosttyIOSurfaceFrame.Place`): a picture drawn before the rows came counts its rows from

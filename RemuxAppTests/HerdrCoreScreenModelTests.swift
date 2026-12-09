@@ -2218,10 +2218,52 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(managed.earlierOutput, .loading, "the next pull didn't try again")
         let load = try await Self.call(harness.transport, "terminal.attach", index: 3)
         await Self.answer(load, on: harness.transport, channel: 11, Self.rows(1_001...6_000))
-        try await Self.waitUntil("the retry didn't land") { managed.earlierOutput == .offered }
+        // Its rows wait for the pull to end (`testRowsComingWhileAScrollHoldsTheViewPastItsTopEdgeWaitForItToComeBack`).
         container.scrollViewDidEndDragging(scrollView, willDecelerate: false)
+        try await Self.waitUntil("the retry didn't land") { managed.earlierOutput == .offered }
         let attaches = try await Self.calls(harness.transport, "terminal.attach")
         XCTAssertEqual(attaches.count, 4, "one load a pull")
+    }
+
+    /// Rows that come while a person's scroll holds the view past its top edge, a finger stretching it or the spring
+    /// taking it back, wait: the spring's last step puts the view on the edge, and the rows land once the scroll has
+    /// stopped; during a drag, they land as the finger brings the view back inside the edge.
+    func testRowsComingWhileAScrollHoldsTheViewPastItsTopEdgeWaitForItToComeBack() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
+        try await hostViewport(harness)
+        let managed = try XCTUnwrap(shown.managedSurface)
+        try await Self.waitUntil("no load was offered") { managed.earlierOutput == .offered }
+        let (container, scrollView) = try Self.scroll(of: managed)
+        let total = managed.scrollState.total
+        func pull(_ index: Int, channel: UInt32, _ picture: String) async throws {
+            managed.loadEarlierOutput()
+            container.layoutIfNeeded()
+            container.scrollViewWillBeginDragging(scrollView)
+            scrollView.contentOffset.y = -scrollView.contentInset.top - 30
+            let load = try await Self.call(harness.transport, "terminal.attach", index: index)
+            await Self.answer(load, on: harness.transport, channel: channel, picture)
+            // The fetch closes its channel once it holds the picture; the rows are found soon after.
+            _ = try await CoreTest.waitForWritten(harness.transport) { $0.contains(.close(channel)) }
+            try await Task.sleep(for: .milliseconds(300))
+            XCTAssertTrue(managed.holdsRowsAbove)
+            XCTAssertEqual(managed.earlierOutput, .loading, "rows landed under the stretch")
+        }
+
+        try await pull(1, channel: 9, Self.rows(1_001...6_000))
+        container.scrollViewDidEndDragging(scrollView, willDecelerate: true)
+        scrollView.contentOffset.y = -scrollView.contentInset.top
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(managed.earlierOutput, .loading, "rows landed under the spring")
+        XCTAssertEqual(managed.scrollState.total, total)
+        container.scrollViewDidEndDecelerating(scrollView)
+        try await Self.waitUntil("the rows didn't land at rest") { managed.scrollState.total == total + 2_000 }
+
+        try await pull(2, channel: 10, Self.rows(1...6_000))
+        XCTAssertEqual(managed.scrollState.total, total + 2_000)
+        scrollView.contentOffset.y = 1 - scrollView.contentInset.top
+        try await Self.waitUntil("the rows didn't land inside the edge") { managed.scrollState.total == total + 3_000 }
+        container.scrollViewDidEndDragging(scrollView, willDecelerate: false)
     }
 
     /// On a core whose pictures begin with CAN, a fetch whose stream doesn't, or whose picture core cut short, ends at
