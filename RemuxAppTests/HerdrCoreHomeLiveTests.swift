@@ -281,12 +281,7 @@ final class HerdrCoreHomeLiveTests: XCTestCase {
         }
         let opener: @Sendable (SessionTarget, TrustedHostStore, RemuxSSHRootService) async throws -> any HerdrBridgeTransport = {
             target, trustedHostStore, sshRootService in
-            let bridge = try await RemuxAppDependencies.liveHerdrCoreBridgeOpener(
-                target: target,
-                program: program,
-                trustedHostStore: trustedHostStore,
-                sshRootService: sshRootService
-            )
+            let bridge = try await RemuxAppDependencies.liveHerdrCoreBridgeOpener(program: program)(target, trustedHostStore, sshRootService)
             return CountedBridge(bridge, bridges)
         }
         let settings = FileBackedTerminalSettingsRepository(rootURL: root)

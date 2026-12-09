@@ -85,7 +85,6 @@ struct HerdrCoreAttachment<Reply: HerdrCoreChannelReply>: Sendable {
 }
 
 struct HerdrCoreSubscription<Snapshot: HerdrCoreSequenced, Event: HerdrCoreSequenced>: Sendable {
-    let channel: UInt32
     let snapshot: Snapshot
     /// The changes after `snapshot`, in order; throws what ended the connection.
     let notifications: HerdrCoreNotifications<Snapshot, Event>
@@ -380,7 +379,7 @@ actor HerdrCoreConnection {
             return Opened(
                 channel: channel,
                 receiver: .events(EventChannel(reader: HerdrCoreEventReader(after: subscribed.snapshot), continuation: continuation)),
-                result: HerdrCoreSubscription(channel: channel, snapshot: subscribed.snapshot, notifications: notifications)
+                result: HerdrCoreSubscription(snapshot: subscribed.snapshot, notifications: notifications)
             )
         })
     }

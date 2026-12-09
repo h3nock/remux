@@ -221,13 +221,4 @@ final class HerdrCoreComputerAgentsTests: XCTestCase {
         XCTAssertEqual(computer.agents.map(\.title), ["Fix tests", nil, nil])
         XCTAssertEqual(computer.agents.map(\.givenName), ["fixer", nil, nil])
     }
-
-    /// Pinned is the shared label.
-    func testPinnedIsShared() throws {
-        let computer = try Self.computer([
-            Self.record("t1", word: "idle", space: "s1", pinned: true),
-            Self.record("t2", word: "idle", space: "s1"),
-        ])
-        XCTAssertEqual(computer.agents.map(\.isPinned), [true, false])
-    }
 }

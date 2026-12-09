@@ -3151,9 +3151,9 @@ final class RemuxRootModelTests: XCTestCase {
         let transport = try await heldHerdrCore(harness, on: pair.server.id, transports: transports)
 
         async let saved = harness.model.saveAndConnect()
-        let home = try await HerdrCoreLinkTests.request(transport, "machine.exec", index: 1)
+        let home = try await CoreTest.request(transport, "machine.exec", index: 1)
         await transport.serve(HerdrCoreLinkTests.ranHome(home.id, "/home/lab"))
-        let run = try await HerdrCoreLinkTests.request(transport, "terminal.run")
+        let run = try await CoreTest.request(transport, "terminal.run")
         XCTAssertEqual(run.params["cwd"], .string("/home/lab"))
         guard case .string(let made)? = run.params["labels"]?["herdr.space"], case .string(let tab)? = run.params["labels"]?["herdr.tab"]
         else { return XCTFail("\(run.params)") }
@@ -3180,7 +3180,7 @@ final class RemuxRootModelTests: XCTestCase {
         let inside = HerdrCoreNewSessionStart(folder: "~/src/api", name: "api")
         XCTAssertEqual(harness.model.herdrCoreNewSessionStart(on: pair.server.id), inside)
         async let again = harness.model.saveAndConnect()
-        let next = try await HerdrCoreLinkTests.request(transport, "terminal.run", index: 1)
+        let next = try await CoreTest.request(transport, "terminal.run", index: 1)
         XCTAssertEqual(next.params["cwd"], .string("/home/lab/src/api"))
         await transport.serve(CoreTest.frame(0, #"{"error":{"code":-32000,"data":{"hint":"","kind":"spawn_failed"},"message":"the holder did not answer"},"id":\#(next.id),"jsonrpc":"2.0"}"#))
         _ = await again
@@ -3189,7 +3189,7 @@ final class RemuxRootModelTests: XCTestCase {
             harness.model.connectionSetup?.startFailure,
             "Herdr core didn't answer. If the session started, it’s listed with the others."
         )
-        let homeAsks = try await HerdrCoreLinkTests.requests(transport, "machine.exec")
+        let homeAsks = try await CoreTest.requests(transport, "machine.exec")
         XCTAssertEqual(homeAsks.count, 2, "a start where the terminal is needs no home folder")
     }
 
@@ -3222,9 +3222,9 @@ final class RemuxRootModelTests: XCTestCase {
 
         let transport = try await heldHerdrCore(harness, on: pair.server.id, transports: transports)
         async let saved = harness.model.saveAndConnect()
-        let home = try await HerdrCoreLinkTests.request(transport, "machine.exec", index: 1)
+        let home = try await CoreTest.request(transport, "machine.exec", index: 1)
         await transport.serve(HerdrCoreLinkTests.ranHome(home.id, "/home/lab"))
-        let run = try await HerdrCoreLinkTests.request(transport, "terminal.run")
+        let run = try await CoreTest.request(transport, "terminal.run")
         await transport.serve(CoreTest.frame(0, #"{"error":{"code":-32000,"data":{"hint":"","kind":"spawn_failed"},"message":"no shell"},"id":\#(run.id),"jsonrpc":"2.0"}"#))
         _ = await saved
 
@@ -3263,9 +3263,9 @@ final class RemuxRootModelTests: XCTestCase {
         try await answerSecondLayoutRead(transport)
 
         async let saved = harness.model.saveAndConnect()
-        let home = try await HerdrCoreLinkTests.request(transport, "machine.exec", index: 1)
+        let home = try await CoreTest.request(transport, "machine.exec", index: 1)
         await transport.serve(HerdrCoreLinkTests.ranHome(home.id, "/home/lab"))
-        let run = try await HerdrCoreLinkTests.request(transport, "terminal.run")
+        let run = try await CoreTest.request(transport, "terminal.run")
         guard case .string(let made)? = run.params["labels"]?["herdr.space"], case .string(let tab)? = run.params["labels"]?["herdr.tab"]
         else { return XCTFail("\(run.params)") }
         let created = HerdrCoreLinkTests.created("t5", space: made, tab: tab).replacingOccurrences(of: #""cwd":"/""#, with: #""cwd":"/home/lab""#)
@@ -3281,11 +3281,11 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertEqual(harness.model.activeSessions.first?.target.workspace.sessionName, "notes")
         XCTAssertEqual(harness.model.library.workspace(id: session.id)?.sessionName, "notes")
 
-        let placement = try await HerdrCoreLinkTests.request(transport, "doc.set")
+        let placement = try await CoreTest.request(transport, "doc.set")
         await transport.serve(CoreTest.reply(placement.id, #"{"version":2}"#))
         let finished = CoreTest.event(8, type: "finished", terminal: "t5", data: #"{"exit_code":127,"finished_ms":1500,"reason":"exited","signal":null}"#)
         await transport.serve(CoreTest.frame(3, finished))
-        let read = try await HerdrCoreLinkTests.request(transport, "terminal.read")
+        let read = try await CoreTest.request(transport, "terminal.read")
         guard case .herdrCore(let screen) = harness.model.terminalRuntime(for: session) else { return XCTFail() }
         let known = await waitUntil { screen.failure?.detail == "Terminal failed to start (exit code 127)" }
         XCTAssertTrue(known, "the screen didn't say what core listed before the read: \(String(describing: screen.failure))")
@@ -3298,7 +3298,7 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertEqual(harness.model.state, .terminal(session.id))
         let forgotten = await waitUntil { harness.model.library.workspace(id: session.id) == nil }
         XCTAssertTrue(forgotten, "the session's entry stayed")
-        let starts = try await HerdrCoreLinkTests.requests(transport, "terminal.run")
+        let starts = try await CoreTest.requests(transport, "terminal.run")
         XCTAssertEqual(starts.count, 1)
 
         harness.model.disconnectActiveSession(session.id)
@@ -3333,9 +3333,9 @@ final class RemuxRootModelTests: XCTestCase {
         try await answerSecondLayoutRead(transport)
 
         async let saved = harness.model.saveAndConnect()
-        let home = try await HerdrCoreLinkTests.request(transport, "machine.exec", index: 1)
+        let home = try await CoreTest.request(transport, "machine.exec", index: 1)
         await transport.serve(HerdrCoreLinkTests.ranHome(home.id, "/home/lab"))
-        let run = try await HerdrCoreLinkTests.request(transport, "terminal.run")
+        let run = try await CoreTest.request(transport, "terminal.run")
         guard case .string(let made)? = run.params["labels"]?["herdr.space"], case .string(let tab)? = run.params["labels"]?["herdr.tab"]
         else { return XCTFail("\(run.params)") }
         let created = HerdrCoreLinkTests.created("t5", space: made, tab: tab).replacingOccurrences(of: #""cwd":"/""#, with: #""cwd":"/home/lab""#)
@@ -3343,12 +3343,12 @@ final class RemuxRootModelTests: XCTestCase {
         _ = await saved
         let session = try XCTUnwrap(harness.model.activeSessions.first)
         XCTAssertNotNil(harness.model.library.workspace(id: session.id))
-        let placement = try await HerdrCoreLinkTests.request(transport, "doc.set")
+        let placement = try await CoreTest.request(transport, "doc.set")
         await transport.serve(CoreTest.reply(placement.id, #"{"version":2}"#))
 
         let finished = CoreTest.event(7, type: "finished", terminal: "t5", data: #"{"exit_code":127,"finished_ms":1500,"reason":"exited","signal":null}"#)
         await transport.serve(CoreTest.frame(3, finished))
-        let read = try await HerdrCoreLinkTests.request(transport, "terminal.read")
+        let read = try await CoreTest.request(transport, "terminal.read")
         guard case .herdrCore(let screen) = harness.model.terminalRuntime(for: session) else { return XCTFail() }
         let ended = await waitUntil {
             screen.failure?.kind == .sessionEnded && screen.failure?.detail == "Terminal failed to start (exit code 127)"
@@ -3389,9 +3389,9 @@ final class RemuxRootModelTests: XCTestCase {
         let transport = try await heldHerdrCore(harness, on: pair.server.id, transports: transports)
         try await answerSecondLayoutRead(transport)
         async let saved = harness.model.saveAndConnect()
-        let home = try await HerdrCoreLinkTests.request(transport, "machine.exec", index: 1)
+        let home = try await CoreTest.request(transport, "machine.exec", index: 1)
         await transport.serve(HerdrCoreLinkTests.ranHome(home.id, "/home/lab"))
-        let run = try await HerdrCoreLinkTests.request(transport, "terminal.run")
+        let run = try await CoreTest.request(transport, "terminal.run")
         guard case .string(let space)? = run.params["labels"]?["herdr.space"], case .string(let tab)? = run.params["labels"]?["herdr.tab"]
         else { return XCTFail("\(run.params)") }
         await transport.serve(CoreTest.frame(3, HerdrCoreLinkTests.created("t5", space: space, tab: tab)) + CoreTest.reply(run.id, #"{"address":"t5"}"#))
@@ -3408,7 +3408,7 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertTrue(harness.model.beginNewWorkspace(for: pair.server.id))
         harness.model.updateDraft { $0.herdrCoreSessionName = "notes" }
         async let again = harness.model.saveAndConnect()
-        let next = try await HerdrCoreLinkTests.request(transport, "terminal.run", index: 1)
+        let next = try await CoreTest.request(transport, "terminal.run", index: 1)
         XCTAssertEqual(next.params["size"], try HerdrCoreJSON(parsing: Array(#"{"cols":\#(grid.columns),"rows":\#(grid.rows)}"#.utf8)))
         guard case .string(let made)? = next.params["labels"]?["herdr.space"], case .string(let madeTab)? = next.params["labels"]?["herdr.tab"]
         else { return XCTFail("\(next.params)") }
@@ -3422,7 +3422,7 @@ final class RemuxRootModelTests: XCTestCase {
 
         let finished = CoreTest.event(8, type: "finished", terminal: "t6", data: #"{"exit_code":1,"finished_ms":1500,"reason":"exited","signal":null}"#)
         await transport.serve(CoreTest.frame(3, finished))
-        let read = try await HerdrCoreLinkTests.request(transport, "terminal.read")
+        let read = try await CoreTest.request(transport, "terminal.read")
         await transport.serve(CoreTest.reply(read.id, #"{"complete":true,"how":"screen","text":"no shell\n"}"#))
         let said = await waitUntil { secondScreen.failure?.detail == "Terminal failed to start (exit code 1): no shell" }
         XCTAssertTrue(said, "the screen didn't say why: \(String(describing: secondScreen.failure))")
@@ -3522,9 +3522,9 @@ final class RemuxRootModelTests: XCTestCase {
         let transport = try await heldHerdrCore(harness, on: pair.server.id, transports: transports)
         try await answerSecondLayoutRead(transport)
         async let saved = harness.model.saveAndConnect()
-        let home = try await HerdrCoreLinkTests.request(transport, "machine.exec", index: 1)
+        let home = try await CoreTest.request(transport, "machine.exec", index: 1)
         await transport.serve(HerdrCoreLinkTests.ranHome(home.id, "/home/lab"))
-        let run = try await HerdrCoreLinkTests.request(transport, "terminal.run")
+        let run = try await CoreTest.request(transport, "terminal.run")
         XCTAssertEqual(run.params["cwd"], .string("/home/lab"))
         guard case .string(let space)? = run.params["labels"]?["herdr.space"], case .string(let tab)? = run.params["labels"]?["herdr.tab"]
         else { return XCTFail("\(run.params)") }
@@ -3558,7 +3558,7 @@ final class RemuxRootModelTests: XCTestCase {
         // Listed once the link reads the layout again after the subscription.
         for _ in 0..<200 {
             if await transports.count > before, let transport = await transports.last,
-               try await HerdrCoreLinkTests.requests(transport, "doc.get").count >= 2 {
+               try await CoreTest.requests(transport, "doc.get").count >= 2 {
                 return transport
             }
             try await Task.sleep(for: .milliseconds(10))
@@ -3569,7 +3569,7 @@ final class RemuxRootModelTests: XCTestCase {
 
     /// Answers the link's second read of the layout, after it subscribes, with no spaces: a layout it can write in.
     private func answerSecondLayoutRead(_ transport: FakeBridgeTransport) async throws {
-        let read = try await HerdrCoreLinkTests.request(transport, "doc.get", index: 1)
+        let read = try await CoreTest.request(transport, "doc.get", index: 1)
         await transport.serve(CoreTest.reply(read.id, #"{"value":{"spaces":[]},"version":1}"#))
     }
 

@@ -445,7 +445,8 @@ private actor Keeper {
                 return .refused(refusal)
             } catch is HerdrCoreCallError {
                 conflicted = true
-            } catch is HerdrCoreNoReply, is DecodingError {
+            } catch is HerdrCoreNoReply, is HerdrCoreWireError {
+                // No answer in time, or one Remux can't read, which fails this call alone: what came of it isn't known.
                 conflicted = false
             }
             let read = try await HerdrCoreLayoutDocument.read(on: connection)
@@ -481,7 +482,7 @@ private actor Keeper {
     /// A close the layout took: the plan carried out, and each terminal asked to end, with its call.
     private enum Ending: Sendable {
         case done(HerdrCoreCloseOutcome)
-        case ending(HerdrCoreClosePlan, [(address: String, call: HerdrCoreCall<Ended>)])
+        case ending(HerdrCoreClosePlan, [(address: String, call: HerdrCoreCall<HerdrCoreUnreadResult>)])
     }
 
     /// Works `asked` out again in the terminals and layout as they are now and, unless that does more than the person
@@ -508,9 +509,9 @@ private actor Keeper {
             yield()
         }
         // All asked at once, as the desktop's go one after another without waiting for the programs to go.
-        var kills: [(address: String, call: HerdrCoreCall<Ended>)] = []
+        var kills: [(address: String, call: HerdrCoreCall<HerdrCoreUnreadResult>)] = []
         for address in plan.kills {
-            kills.append((address, try await connection.call("terminal.kill", Kill(terminal: address), returning: Ended.self)))
+            kills.append((address, try await connection.call("terminal.kill", Kill(terminal: address), returning: HerdrCoreUnreadResult.self)))
         }
         return .ending(plan, kills)
     }
@@ -518,7 +519,7 @@ private actor Keeper {
     /// Core's answer to each kill. A terminal core refused to end, or didn't answer for, isn't closing any more: it is
     /// listed again where it is, as the desktop forgets a close it couldn't make (app `window.rs` `kill`), and core's
     /// events say whether it ended after all. It isn't asked again.
-    private func ended(_ plan: HerdrCoreClosePlan, _ kills: [(address: String, call: HerdrCoreCall<Ended>)]) async -> HerdrCoreCloseOutcome {
+    private func ended(_ plan: HerdrCoreClosePlan, _ kills: [(address: String, call: HerdrCoreCall<HerdrCoreUnreadResult>)]) async -> HerdrCoreCloseOutcome {
         var refused: [String: HerdrCoreCallError] = [:]
         var isConnected = true
         for kill in kills {
@@ -540,10 +541,5 @@ private actor Keeper {
 
     private struct Kill: Encodable, Sendable {
         let terminal: String
-    }
-
-    /// `terminal.kill`'s result, the terminal's record, which nothing reads: how it ended comes as an event.
-    private struct Ended: Decodable, Sendable {
-        init(from decoder: Decoder) {}
     }
 }

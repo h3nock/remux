@@ -991,8 +991,9 @@ enum TmuxConnectionDraftValidator {
             validation.sessionName = herdrSessionNameProblem(sessionName)
             savedName = sessionName
         case .herdrCore:
-            // Herdr core's spaces are made in Herdr's desktop; Remux lists them.
-            validation.sessionName = "Remux can't make a Herdr core session."
+            // A Herdr core session is one of core's spaces, saved by its ids once core makes it
+            // (`RemuxRootModel.submitSetup`), never from a form.
+            validation.sessionName = "A Herdr core session is saved once Herdr core makes it."
             savedName = sessionName
         }
 

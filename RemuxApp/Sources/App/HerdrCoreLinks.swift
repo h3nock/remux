@@ -102,11 +102,6 @@ final class HerdrCoreLinks {
         return entry.link
     }
 
-    /// Ends a use `use(_:)` took.
-    func release(_ serverID: SavedServer.ID) {
-        give(serverID)
-    }
-
     /// The server's link now, while something uses it.
     func link(_ serverID: SavedServer.ID) -> HerdrCoreLink? {
         entries[serverID]?.link
@@ -123,11 +118,7 @@ final class HerdrCoreLinks {
     func retry(_ serverID: SavedServer.ID) {
         guard isActive, let entry = entries[serverID], entry.uses > 0 else { return }
         entry.failures = 0
-        switch entry.link.state {
-        case .idle: entry.link.open()
-        case .failed: entry.link.retry()
-        case .connecting, .connected: break
-        }
+        entry.link.retry()
     }
 
     /// Every link waiting to be opened again opens now, and its waits start over: the network became usable again, or
@@ -159,15 +150,11 @@ final class HerdrCoreLinks {
         let entry = take(serverID)
         entry.refreshes += 1
         defer {
-            give(serverID)
+            release(serverID)
             entry.refreshes -= 1
         }
         guard isActive else { return }
-        switch entry.link.state {
-        case .idle: entry.link.open()
-        case .failed: entry.link.retry()
-        case .connecting, .connected: break
-        }
+        entry.link.retry()
         await settled(serverID)
     }
 
@@ -191,11 +178,8 @@ final class HerdrCoreLinks {
             entry.failures = 0
             entry.link.resume()
             guard entry.uses > 0 else { continue }
-            switch entry.link.state {
-            case .idle: entry.link.open()
-            case .failed: if !Self.waitsForThePerson(entry.link) { entry.link.retry() }
-            case .connecting, .connected: break
-            }
+            if case .failed(let error) = entry.link.state, !Self.retries(after: error) { continue }
+            entry.link.retry()
         }
     }
 
@@ -232,7 +216,8 @@ final class HerdrCoreLinks {
         return entry
     }
 
-    private func give(_ serverID: SavedServer.ID) {
+    /// Ends a use `use(_:)` took.
+    func release(_ serverID: SavedServer.ID) {
         guard let entry = entries[serverID] else { return }
         entry.uses -= 1
         GhosttyRuntimeTrace.flowEvent(Self.flow(serverID), event: "release", fields: ["uses": "\(entry.uses)"])
@@ -292,8 +277,7 @@ final class HerdrCoreLinks {
         }
         let stayedUp = entry.connected.map { now() - $0.at >= timing.stable } ?? false
         entry.connected = nil
-        let holders = entry.uses - entry.waiters.count
-        guard isActive, holders > 0, entry.hasConnected, Self.retries(after: error) else { return }
+        guard isActive, entry.uses > entry.refreshes, entry.hasConnected, Self.retries(after: error) else { return }
         // At once after a connection that stayed up, as core dials again at once: most drops are a restart there.
         entry.failures = stayedUp ? 0 : entry.failures + 1
         let delay = stayedUp ? Duration.zero : backoff(entry.failures)
@@ -321,11 +305,6 @@ final class HerdrCoreLinks {
             delay = min(delay * 2, timing.longest)
         }
         return min(delay, timing.longest)
-    }
-
-    /// Failed with what the person must fix.
-    private static func waitsForThePerson(_ link: HerdrCoreLink) -> Bool {
-        if case .failed(let error) = link.state { !retries(after: error) } else { false }
     }
 
     /// Whether a link that failed with `error` may open again by itself. Not when the person must act first: sign in,

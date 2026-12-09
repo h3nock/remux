@@ -204,9 +204,8 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
     /// What renaming a Herdr core session's space from its row starts with; nil when its row doesn't offer it.
     let herdrCoreSpaceRenameField: (SavedWorkspace.ID) -> TerminalRenameField?
     let onRenameHerdrCoreSpace: (String, SavedWorkspace.ID) -> Void
-    /// Whether a Herdr core session's row offers Close, and what closing it asks; nil, with the sheet saying why,
-    /// when it can't close.
-    let canCloseHerdrCoreSession: (SavedWorkspace.ID) -> Bool
+    /// What closing a Herdr core session from its row asks, which the row offers while the session is on screen
+    /// (`herdrCoreScreen`); nil, with the sheet saying why, when it can't close.
     let herdrCoreSessionCloseQuestion: (SavedWorkspace.ID) -> HerdrCoreCloseQuestion?
     let onCloseHerdrCoreSession: (HerdrCoreCloseQuestion, SavedWorkspace.ID) -> Void
     let herdrCoreScreen: (SavedWorkspace.ID) -> HerdrCoreTerminalScreenAdapter?
@@ -519,7 +518,7 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
     /// session says why when it can't close.
     @ViewBuilder
     private func closeCoreSessionAction(_ session: ActiveSessionSwitcherItem) -> some View {
-        if session.runtimeState.disconnectedReason == nil, canCloseHerdrCoreSession(session.id) {
+        if session.runtimeState.disconnectedReason == nil, herdrCoreScreen(session.id) != nil {
             Button(role: .destructive) {
                 guard let question = herdrCoreSessionCloseQuestion(session.id) else { return }
                 Haptic.warning()
@@ -979,17 +978,9 @@ private struct AvailableSessionSwitcherRow: View {
             SessionBackendLogo(backend: session.id.locator.backend, size: 28)
 
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 7) {
-                    Text(session.name)
-                        .font(.headline)
-                        .foregroundStyle(TerminalSelectionSheetPalette.primary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-
-                    if let agentDot {
-                        TerminalAgentDot(status: agentDot.status, size: 9, isStale: agentDot.isStale)
-                    }
-                }
+                SessionRowName(name: session.name, agentDot: agentDot)
+                    .foregroundStyle(TerminalSelectionSheetPalette.primary)
+                    .truncationMode(.middle)
 
                 if let detail {
                     Text(detail)
@@ -1032,17 +1023,9 @@ private struct RecentSessionSwitcherRow: View {
             SessionBackendLogo(backend: session.backend, size: 28)
 
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 7) {
-                    Text(session.sessionName)
-                        .font(.headline)
-                        .foregroundStyle(TerminalSelectionSheetPalette.primary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-
-                    if let agentDot {
-                        TerminalAgentDot(status: agentDot.status, size: 9, isStale: agentDot.isStale)
-                    }
-                }
+                SessionRowName(name: session.sessionName, agentDot: agentDot)
+                    .foregroundStyle(TerminalSelectionSheetPalette.primary)
+                    .truncationMode(.middle)
 
                 HStack(spacing: 6) {
                     if session.unavailableReason != nil {

@@ -443,12 +443,12 @@ final class HerdrCoreScreenModel {
         Task { await attempt.pane.detach() }
     }
 
-    /// Takes the screen off an attach but keeps it attached, off screen (`HerdrCorePane.hide()`): its picture stays
+    /// Takes the screen off its attach but keeps it attached, off screen (`HerdrCorePane.hide()`): its picture stays
     /// until the next terminal has drawn, one not on screen yet goes, and the attach kept longest goes past
     /// `keptLimit`. One whose stream ended has nothing to keep.
     private func keep(_ attempt: Attempt) {
         guard attempt.ending == nil else { return leave(attempt) }
-        if self.attempt === attempt { self.attempt = nil }
+        self.attempt = nil
         if let incoming, incoming.terminal === attempt.terminal {
             self.incoming = nil
             close(incoming.renderer)
@@ -457,7 +457,6 @@ final class HerdrCoreScreenModel {
             attempt.leftAt = GhosttyPaneScrollGeometry.position(for: scrolled)
         }
         attempt.pane.hide()
-        kept.removeAll { $0 === attempt }
         kept.append(attempt)
         while kept.count > Self.keptLimit {
             leave(kept[0])
@@ -467,9 +466,9 @@ final class HerdrCoreScreenModel {
         ])
     }
 
-    /// Puts a kept attach back on screen: core is credited what came while it was off and hears the phone's grid and
-    /// keys again, which change nothing on core while its grid is still the phone's; its terminal, as it was left,
-    /// gets a renderer, unless the one on screen is still its own.
+    /// Puts a kept attach back on screen: core hears the phone's grid and keys again, which change nothing on core while
+    /// its grid is still the phone's; its terminal, as it was left, gets a renderer, unless the one on screen is still
+    /// its own.
     private func restore(_ attempt: Attempt) {
         self.attempt = attempt
         attempt.pane.show()

@@ -66,12 +66,6 @@ struct HerdrCoreFrame: Equatable, Sendable {
     let kind: Kind
     let payload: [UInt8]
 
-    var bytes: [UInt8] {
-        var bytes: [UInt8] = []
-        append(to: &bytes)
-        return bytes
-    }
-
     func append(to bytes: inout [UInt8]) {
         Self.append(channel, to: &bytes)
         bytes.append(kind.rawValue)
@@ -192,6 +186,12 @@ struct HerdrCoreFrameSplitter {
 /// Params for a call that takes none.
 struct HerdrCoreNoParams: Encodable, Sendable {}
 
+/// A call's result that nothing reads, such as a terminal's record whose change comes as an event: whatever core
+/// answers decodes as it.
+struct HerdrCoreUnreadResult: Decodable, Sendable {
+    init(from decoder: Decoder) {}
+}
+
 /// JSON-RPC 2.0 on channel 0 (`rpc.rs`).
 enum HerdrCoreRPC {
     struct Request<Params: Encodable>: Encodable {
@@ -299,22 +299,11 @@ struct HerdrCoreHello: Decodable, Equatable, Sendable {
     let methods: Set<String>
     /// What this core's protocol offers beyond generation 1's base, as `automatic_input`; nil where it lists none.
     let features: Set<String>?
-    /// False when the core's programs stop at the account's last logout, true when systemd keeps them; nil where
-    /// that doesn't apply or core can't tell.
-    let keepsRunningAfterLogout: Bool?
-    /// The account an administrator's `loginctl enable-linger` would name.
-    let logoutLingerUser: String?
 
     /// The oldest core Herdr's desktop works with (app `distribution/core-version`).
     static let oldestVersion = "0.1.11"
     /// The methods Remux calls.
     static let requiredMethods: Set<String> = ["terminal.list", "terminal.attach", "events.subscribe", "doc.get"]
-
-    private enum CodingKeys: String, CodingKey {
-        case version, core, methods, features
-        case keepsRunningAfterLogout = "keeps_running_after_logout"
-        case logoutLingerUser = "logout_linger_user"
-    }
 
     /// The oldest core Remux closes on: from it, a sub-agent ends with its parent unless it was started to outlive it
     /// (core CHANGELOG 0.1.13), as the desktop counts on (app `hc.rs` `legacy_child_lifetime`).

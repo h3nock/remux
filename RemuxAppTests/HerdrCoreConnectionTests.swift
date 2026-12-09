@@ -53,20 +53,6 @@ final class HerdrCoreConnectionTests: XCTestCase {
         XCTAssertEqual(ends.reasons, [.closed])
     }
 
-    /// A cancelled opener hears that it was cancelled, even when the connection had already ended.
-    func testACancelledOpenThrowsCancellationEvenAfterTheEnd() async throws {
-        let transport = FakeBridgeTransport()
-        let connection = HerdrCoreConnection(transport: transport, timing: relaxed)
-        await connection.close()
-        let opening = Task {
-            withUnsafeCurrentTask { $0?.cancel() }
-            return try await connection.open()
-        }
-        await Self.assertThrows(CancellationError.self) { _ = try await opening.value }
-        let writes = await transport.writtenCount
-        XCTAssertEqual(writes, 0)
-    }
-
     func testARefusedHelloFailsTheOpenAndTheQueuedCalls() async throws {
         let transport = FakeBridgeTransport()
         let ends = EndRecorder()
@@ -115,8 +101,11 @@ final class HerdrCoreConnectionTests: XCTestCase {
 
         let payloads = recording.expected.server.frames.map(\.bytes)
         let first = CoreTestAttachReply(channel: 1, terminal: .init(address: "t1", cols: 60, rows: 12), automaticInput: true, resizeNotifications: false)
+        let recorded = recording.expected.hello
         XCTAssertEqual(whole, Replayed(
-            version: recording.expected.hello.version,
+            version: recorded.version,
+            core: HerdrCoreHello.Core(id: recorded.core_id, name: recorded.core_name),
+            methods: Set(recorded.methods),
             attaches: [first, CoreTestAttachReply(channel: 2, terminal: first.terminal, automaticInput: true, resizeNotifications: false)],
             streams: [
                 [.data(payloads[1]), .closed(nil)],
@@ -135,6 +124,8 @@ final class HerdrCoreConnectionTests: XCTestCase {
 
     private struct Replayed: Equatable {
         let version: String
+        let core: HerdrCoreHello.Core
+        let methods: Set<String>
         let attaches: [CoreTestAttachReply]
         let streams: [[HerdrCoreStreamEvent]]
         let snapshot: CoreTestSnapshot
@@ -168,6 +159,8 @@ final class HerdrCoreConnectionTests: XCTestCase {
         await connection.close()
         return Replayed(
             version: hello.version,
+            core: hello.core,
+            methods: hello.methods,
             attaches: attaches.map(\.reply),
             streams: streams,
             snapshot: subscription.snapshot,
@@ -473,7 +466,14 @@ final class HerdrCoreConnectionTests: XCTestCase {
     /// Only a hello out and unanswered leaves the path in doubt.
     func testTheBridgeHearsWhetherTheHelloWasOutWhenTheConnectionIsGivenUp() async throws {
         let unopened = FakeBridgeTransport()
-        await HerdrCoreConnection(transport: unopened, timing: relaxed).close()
+        let unopenedConnection = HerdrCoreConnection(transport: unopened, timing: relaxed)
+        await unopenedConnection.close()
+        // A cancelled opener hears that it was cancelled, even when the connection had already ended.
+        let late = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await unopenedConnection.open()
+        }
+        await Self.assertThrows(CancellationError.self) { _ = try await late.value }
         let unopenedCloses = await unopened.closes
         let unopenedWrites = await unopened.writtenCount
         XCTAssertEqual(unopenedCloses, [.finished])

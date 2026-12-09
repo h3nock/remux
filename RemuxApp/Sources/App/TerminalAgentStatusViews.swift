@@ -55,6 +55,26 @@ struct TerminalAgentDot: View {
     }
 }
 
+/// A session row's name, with its Herdr core space's most urgent agent beside it. The dot's word is for a row that
+/// combines what it holds for VoiceOver.
+struct SessionRowName: View {
+    let name: String
+    let agentDot: HerdrCoreAgentStore.Dot?
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Text(name)
+                .font(.headline)
+                .lineLimit(1)
+
+            if let agentDot {
+                TerminalAgentDot(status: agentDot.status, size: 9, isStale: agentDot.isStale)
+                    .accessibilityLabel("agent \(agentDot.status.word)")
+            }
+        }
+    }
+}
+
 /// An agent's state as a pane tile adds it: the dot and the word, in the state's colour.
 struct TerminalAgentStateLine: View {
     let state: TerminalAgentState

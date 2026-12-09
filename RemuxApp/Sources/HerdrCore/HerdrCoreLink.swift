@@ -399,10 +399,12 @@ final class HerdrCoreLink {
         begin()
     }
 
-    /// Opens core again after a failure.
+    /// Opens core again after a failure, or from idle; one connecting or connected stays as it is.
     func retry() {
-        guard case .failed = state else { return }
-        begin()
+        switch state {
+        case .idle, .failed: begin()
+        case .connecting, .connected: break
+        }
     }
 
     /// Ends the attempt or the connection, and the link is idle.
