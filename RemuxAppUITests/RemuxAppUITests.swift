@@ -3121,6 +3121,7 @@ final class RemuxAppUITests: XCTestCase {
                 // where: marks the offset. approach: flings into the history at `id` pixels a second (8,000 by
                 // default; much faster moves nothing), `seconds` apart, until the oldest row is `index` points (0, the top, by default) or less
                 // above the screen's top: a reader's quick way up, each fling waiting only for the last to settle.
+                // `text` "load": until rows land above instead (the offset grows by 5,000 points or more).
                 // arrive: to the top from there. `text` "fling": a fast drag
                 // whose finger lifts 150 points before the oldest row reaches the screen's top, the rest coasting;
                 // "held": a slow drag 250 points past it, held there `seconds` (3 by default) before the finger lifts.
@@ -3150,7 +3151,10 @@ final class RemuxAppUITests: XCTestCase {
                     let target = CGFloat(step.index ?? 0)
                     let fling = XCUIGestureVelocity(rawValue: CGFloat(step.id.flatMap(Double.init) ?? 8_000))
                     var moves = 0
+                    var last: CGFloat?
                     while let now = offset(), now > target, moves < 30 {
+                        if step.text == "load", let last, now > last + 5_000 { break }
+                        last = now
                         mark("approach offset=\(now)")
                         drag(0.15, 0.85, fling, hold: 0)
                         moves += 1
