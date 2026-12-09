@@ -20,6 +20,9 @@ struct GhosttyCompositeViewportView: View {
     /// The terminal's size, which the area this view is given may be shorter than, as while the keyboard or the
     /// composer covers the bottom of the screen; nil to fill the area.
     var canvasSize: CGSize? = nil
+    /// Whether a grid taller than the canvas makes the canvas as tall, so the keyboard's slide shows the rows about its
+    /// cursor (`GhosttyTerminalRenderingModeling.slidesTallerGrid`); otherwise the canvas shows its top rows.
+    var slidesTallerGrid = false
     /// Called when the user scrolls a pane or the popup back, toward older content.
     var onScrollBack: (() -> Void)? = nil
     /// Called when the way to the input surface's live rows is offered or withdrawn.
@@ -41,6 +44,7 @@ struct GhosttyCompositeViewportView: View {
             surfaceLookup: surfaceLookup,
             projection: projection,
             canvasSize: canvasSize,
+            slidesTallerGrid: slidesTallerGrid,
             onScrollBack: onScrollBack,
             onLiveRowsOffer: onLiveRowsOffer,
             terminalTheme: terminalTheme,
@@ -63,6 +67,7 @@ private struct GhosttyCompositeViewportRepresentable: UIViewRepresentable {
     let surfaceLookup: GhosttyManagedSurfaceLookup
     let projection: GhosttyTerminalViewportPresentationProjection
     let canvasSize: CGSize?
+    let slidesTallerGrid: Bool
     let onScrollBack: (() -> Void)?
     let onLiveRowsOffer: ((Bool) -> Void)?
     let terminalTheme: TerminalTheme
@@ -88,6 +93,7 @@ private struct GhosttyCompositeViewportRepresentable: UIViewRepresentable {
     func updateUIView(_ host: GhosttyCompositeViewportHostView, context: Context) {
         host.backgroundColor = terminalTheme.terminalBackgroundUIColor
         host.canvasSize = canvasSize
+        host.gridHeight = slidesTallerGrid ? Self.gridHeight(of: projection) : nil
         let view = host.viewport
         view.onScrollBack = onScrollBack
         view.onLiveRowsOffer = onLiveRowsOffer
@@ -107,6 +113,12 @@ private struct GhosttyCompositeViewportRepresentable: UIViewRepresentable {
             submitMouseScroll: submitMouseScroll,
             selectionSource: selectionSource
         )
+    }
+
+    /// The height the projection's grid takes at its cell; nil without either.
+    private static func gridHeight(of projection: GhosttyTerminalViewportPresentationProjection) -> CGFloat? {
+        guard let grid = projection.windowGrid, let cell = projection.cellMetrics else { return nil }
+        return GhosttyCompositeViewportLayout(bounds: .zero, grid: grid, cellMetrics: cell)?.canvasSize.height
     }
 
     static func dismantleUIView(
@@ -189,6 +201,13 @@ private final class GhosttyCompositeViewportHostView: UIView {
             setNeedsLayout()
         }
     }
+    /// The height of a grid the canvas grows to when it is taller (`GhosttyCompositeViewportView.slidesTallerGrid`).
+    var gridHeight: CGFloat? {
+        didSet {
+            guard gridHeight != oldValue else { return }
+            setNeedsLayout()
+        }
+    }
     /// The slide shown.
     private var slide: GhosttyKeyboardSlide?
 
@@ -222,7 +241,8 @@ private final class GhosttyCompositeViewportHostView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let size = canvasSize ?? bounds.size
+        var size = canvasSize ?? bounds.size
+        if let gridHeight, gridHeight > size.height { size.height = gridHeight }
         let pan = updateSlide(canvasHeight: size.height, reason: "layout")
         viewport.frame = CGRect(origin: CGPoint(x: 0, y: -pan), size: size)
         // The input surface only moves the canvas while the area covers part of it.
