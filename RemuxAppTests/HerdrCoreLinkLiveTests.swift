@@ -348,12 +348,7 @@ final class HerdrCoreLinkLiveTests: XCTestCase {
         let roots = roots!
         let link = HerdrCoreLink {
             timeline.opening()
-            let bridge = try await RemuxAppDependencies.liveHerdrCoreBridgeOpener(
-                target: target,
-                program: program,
-                trustedHostStore: trustedHostStore,
-                sshRootService: roots
-            )
+            let bridge = try await RemuxAppDependencies.liveHerdrCoreBridgeOpener(program: program)(target, trustedHostStore, roots)
             return TimelineTransport(bridge, timeline)
         }
         return (link, timeline)
