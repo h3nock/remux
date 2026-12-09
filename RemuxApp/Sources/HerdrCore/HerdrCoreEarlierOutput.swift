@@ -147,10 +147,11 @@ enum HerdrCoreEarlierOutput {
         // many as the load has there, so the row above doesn't end with them again.
         let spaces = held.line(0).prefix(while: isSpace).count
         let inRow = line[..<seam].reversed().prefix(while: isSpace).count
+        let fromRow = min(spaces, inRow)
         let fromAbove = row > 0 && seam - inRow == line.startIndex
-            ? min(spaces - min(spaces, inRow), brought.line(row - 1).reversed().prefix(while: isSpace).count)
+            ? min(spaces - fromRow, brought.line(row - 1).reversed().prefix(while: isSpace).count)
             : 0
-        guard fromAbove > 0 else { return Join(rows: row, offset: seam - min(spaces, inRow) - line.startIndex) }
+        guard fromAbove > 0 else { return Join(rows: row, offset: seam - fromRow - line.startIndex) }
         return Join(rows: row - 1, offset: brought.line(row - 1).count - fromAbove)
     }
 

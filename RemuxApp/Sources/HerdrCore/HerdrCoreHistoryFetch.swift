@@ -51,28 +51,30 @@ enum HerdrCoreHistoryFetch {
         } catch {
             throw Failure.connectionLost
         }
-        let channel = attachment.reply.channel
-        let deadline = Task {
-            do { try await Task.sleep(for: marksPictures ? firstByteLimit : pictureLimit) } catch { return }
-            await connection.closeChannel(channel)
-        }
-        let result = await picture(of: attachment, marksPictures: marksPictures, on: connection, makeProducer: makeProducer) {
-            if marksPictures { deadline.cancel() }
-        }
-        deadline.cancel()
-        await connection.closeChannel(channel)
+        let result = await picture(
+            of: attachment, marksPictures: marksPictures, limit: marksPictures ? firstByteLimit : pictureLimit,
+            on: connection, makeProducer: makeProducer
+        )
+        await connection.closeChannel(attachment.reply.channel)
         return try result.get()
     }
 
-    /// Feeds the stream into a new terminal up to the picture's end, and no further.
+    /// Feeds the stream into a new terminal up to the picture's end, and no further. The stream closes at `limit`
+    /// unless the picture has ended by then, or, where pictures are marked, begun.
     private static func picture(
         of attachment: HerdrCoreAttachment<HerdrCoreAttached>,
         marksPictures: Bool,
+        limit: Duration,
         on connection: HerdrCoreConnection,
-        makeProducer: HerdrCorePane.ProducerFactory,
-        started: () -> Void
+        makeProducer: HerdrCorePane.ProducerFactory
     ) async -> Result<HerdrRetainedTerminal, Failure> {
         let reply = attachment.reply
+        let channel = reply.channel
+        let deadline = Task {
+            do { try await Task.sleep(for: limit) } catch { return }
+            await connection.closeChannel(channel)
+        }
+        defer { deadline.cancel() }
         let producer: any HerdrPaneProducing
         let terminal: HerdrRetainedTerminal
         do {
@@ -87,9 +89,9 @@ enum HerdrCoreHistoryFetch {
             for try await event in attachment.events {
                 switch event {
                 case .data(let bytes):
-                    if fed == 0 {
-                        if marksPictures, bytes.first != 0x18 { return .failure(.noPicture("noPicture")) }
-                        started()
+                    if fed == 0, marksPictures {
+                        guard bytes.first == 0x18 else { return .failure(.noPicture("noPicture")) }
+                        deadline.cancel()
                     }
                     let end = paintEnd.ends(in: bytes)
                     // Core painted the terminal again, without history, over a picture it cut short.
