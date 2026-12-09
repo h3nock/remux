@@ -109,6 +109,10 @@ protocol GhosttyTerminalRenderingModeling: ObservableObject {
     /// Whether something presented over the terminal keeps it from being read: a sheet, a preview or a picker. A
     /// backend that shares what a person has read (Herdr core's `herdr.seen`) doesn't count it read under one.
     func setTerminalCovered(_ covered: Bool)
+
+    /// Whether a grid taller than the terminal's area shows where its cursor is, as the terminal shows above the
+    /// keyboard (`GhosttyKeyboardSlide`), rather than from its top row down.
+    var slidesTallerGrid: Bool { get }
 }
 
 /// The area above the software keyboard.
@@ -127,6 +131,8 @@ extension GhosttyTerminalRenderingModeling {
     }
 
     func setTerminalCovered(_ covered: Bool) {}
+
+    var slidesTallerGrid: Bool { false }
 }
 
 @MainActor

@@ -297,6 +297,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                             surfaceLookup: model.terminalManagedSurfaceLookup,
                             projection: screenProjection.viewport,
                             canvasSize: terminalViewportSize,
+                            slidesTallerGrid: model.slidesTallerGrid,
                             onScrollBack: handleScrollBack,
                             onLiveRowsOffer: model.offersLatestOutput ? { isLiveRowsOffered = $0 } : nil,
                             hidesEarlierOutput: Self.showsTopNotice(screenProjection.statusOverlay),

@@ -792,6 +792,37 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(after.count, 1, "the phone answered core's size")
     }
 
+    /// Another client took the size with a grid taller than the phone's screen, as a desktop's pane taller than the
+    /// phone gives, and its output reached the grid's last row: the prompt there is on screen.
+    func testThePromptOnATallerGridCoreGivesIsOnScreen() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(1...100))
+        let refresh = try await hostViewport(harness)
+        let phone = try XCTUnwrap(harness.model.grid)
+        let managed = try XCTUnwrap(shown.managedSurface)
+        let taller = phone.rows + 11
+
+        await harness.transport.serve(CoreTest.frame(3, Self.sized(6, columns: phone.columns, rows: taller)))
+        try await Self.waitUntil("the terminal didn't follow core's grid") { harness.model.grid?.rows == taller }
+        await harness.transport.serve(CoreTest.frame(4, "\r\n" + Self.rows(101...200)))
+        // The 202 lines written are in and the terminal is at core's grid, so the prompt is on the grid's last row.
+        try await Self.waitUntil("the output didn't reach the grid's last row") {
+            managed.refreshInteractionState()
+            return managed.scrollState.len == UInt64(taller) && managed.scrollState.total >= 202
+        }
+        refresh()
+
+        let cell = try XCTUnwrap(harness.model.measurement?.cellMetrics)
+        let row = CGFloat(cell.pixelHeight) / CGFloat(cell.contentScale)
+        let promptBottom = { managed.view.convert(CGPoint(x: 0, y: CGFloat(taller) * row), to: nil).y }
+        // The test's window has no scene, so no frame lays out what the update asked for: the test does, as the app's
+        // next frame does.
+        try await Self.waitUntil("the prompt stayed below the screen") {
+            managed.view.window?.layoutIfNeeded()
+            return promptBottom() <= Self.screen.height + 0.5
+        }
+    }
+
     // MARK: - Scrolling
 
     /// The terminal's scroll follows its output with no touch between, as a tmux pane's does: rows that scroll off are
@@ -2222,6 +2253,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
 
     // MARK: - Harness
 
+    /// Numbered rows, then a prompt, as core paints a terminal's history and screen.
     private static func rows(_ numbers: ClosedRange<Int>, _ word: String = "row") -> String {
         numbers.map { "\(word) \($0)" }.joined(separator: "\r\n") + "\r\n$ "
     }
@@ -2251,6 +2283,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
             GhosttyCompositeViewportView(
                 surfaceLookup: adapter.terminalManagedSurfaceLookup,
                 projection: adapter.terminalScreenPresentationProjection.viewport,
+                slidesTallerGrid: adapter.slidesTallerGrid,
                 onLiveRowsOffer: onLiveRowsOffer,
                 terminalTheme: TerminalTheme.allCases[0],
                 trackpadDriver: GhosttyKeyboardCursorTrackpadDriver(),
