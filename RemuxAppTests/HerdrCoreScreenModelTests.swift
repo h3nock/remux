@@ -2331,6 +2331,159 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(managed.earlierOutput, .failed, "the circle from before stays, and no other")
     }
 
+    /// A load goes on as the screen goes to another terminal and keeps the one it left: its rows are added to that
+    /// terminal off screen, or under its picture while that still shows, and going back shows them above the rows left on
+    /// screen, which stay where they were to the part of a row, with nothing attached again.
+    func testALoadGoesOnAfterASwitchAndItsRowsAreThereOnReturn() async throws {
+        for landsUnderTheLastPicture in [false, true] {
+            let harness = try await makeHarness()
+            let renderer = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
+            let managed = try XCTUnwrap(renderer.managedSurface)
+            try await Self.waitUntil("no load was offered") { managed.earlierOutput == .offered }
+            let terminal = try XCTUnwrap(harness.model.surface?.terminal)
+            managed.scrollToPosition(row: 100, cellOffset: 0.5)
+            let reading = try Self.viewportText(terminal, managed)
+            let total = try XCTUnwrap(terminal.readRows()).total
+            managed.loadEarlierOutput()
+            let load = try await Self.call(harness.transport, "terminal.attach", index: 1)
+
+            harness.model.show("t2", by: .sheet)
+            let second = try await Self.call(harness.transport, "terminal.attach", index: 2)
+            XCTAssertEqual(second.params["terminal"] as? String, "t2")
+            if landsUnderTheLastPicture {
+                await Self.answer(load, on: harness.transport, channel: 9, Self.rows(1_001...6_000))
+                try await Self.waitUntil("the rows weren't added") { terminal.readRows()?.total == total + 2_000 }
+                XCTAssertTrue(harness.model.surface?.terminal === terminal, "t1's picture went before t2 drew")
+            }
+            await Self.answer(second, on: harness.transport, channel: 10, "$ two", address: "t2")
+            try await Self.waitUntil("t2 didn't come on screen") { harness.model.surface?.address == "t2" }
+            if !landsUnderTheLastPicture {
+                await Self.answer(load, on: harness.transport, channel: 9, Self.rows(1_001...6_000))
+                try await Self.waitUntil("the rows weren't added off screen") { terminal.readRows()?.total == total + 2_000 }
+            }
+
+            harness.model.show("t1", by: .sheet)
+            try await Self.waitUntil("t1 didn't come back") {
+                harness.model.surface?.terminal === terminal && harness.model.surface?.renderer !== renderer
+            }
+            let back = try XCTUnwrap(harness.model.surface?.renderer.managedSurface)
+            XCTAssertEqual(back.scrollState.offset, 2_100, "lands under the last picture: \(landsUnderTheLastPicture)")
+            XCTAssertEqual(back.scrollState.cellOffset, 0.5, accuracy: 0.01)
+            XCTAssertEqual(try Self.viewportText(terminal, back), reading)
+            XCTAssertEqual(back.earlierOutput, .offered)
+            let attaches = try await Self.calls(harness.transport, "terminal.attach")
+            XCTAssertEqual(attaches.count, 3, "going back loaded or attached again")
+            await harness.model.stop()
+        }
+    }
+
+    /// A grid of another width drops a load on its way, whose rows were drawn at the old one, and the load starts again
+    /// by itself at the new width while the reader is still near the top, once; further down, the next load waits for
+    /// a scroll, as any does. A grid of other rows alone keeps a load: its rows land, the rows on screen where they were.
+    func testANewWidthStartsALoadAgainAndNewRowsAloneKeepIt() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
+        let managed = try XCTUnwrap(shown.managedSurface)
+        try await Self.waitUntil("no load was offered") { managed.earlierOutput == .offered }
+        let terminal = try XCTUnwrap(harness.model.surface?.terminal)
+        let first = try await Self.call(harness.transport, "terminal.attach")
+        let columns = try XCTUnwrap(first.params["cols"] as? Int), rows = try XCTUnwrap(first.params["rows"] as? Int)
+        managed.scrollToPosition(row: 100, cellOffset: 0)
+        let top = try XCTUnwrap(Self.viewportText(terminal, managed).first)
+
+        managed.loadEarlierOutput()
+        _ = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        await harness.transport.serve(CoreTest.frame(3, Self.sized(6, columns: UInt16(columns + 10), rows: UInt16(rows))))
+        let again = try await Self.call(harness.transport, "terminal.attach", index: 2)
+        XCTAssertEqual(again.params["cols"] as? Int, columns + 10)
+        XCTAssertEqual(again.params["observe"] as? Bool, true)
+        await Self.answer(again, on: harness.transport, channel: 10, Self.rows(1_001...6_000))
+        try await Self.waitUntil("the load at the new width didn't land") { managed.earlierOutput == .offered }
+        XCTAssertEqual(managed.scrollState.offset, 2_100)
+        XCTAssertEqual(try Self.viewportText(terminal, managed).first, top)
+
+        managed.loadEarlierOutput()
+        _ = try await Self.call(harness.transport, "terminal.attach", index: 3)
+        await harness.transport.serve(CoreTest.frame(3, Self.sized(7, columns: UInt16(columns), rows: UInt16(rows))))
+        try await Self.waitUntil("a new width far from the top didn't drop the load") { managed.earlierOutput == .offered }
+        try await Task.sleep(for: .milliseconds(200))
+        var attaches = try await Self.calls(harness.transport, "terminal.attach")
+        XCTAssertEqual(attaches.count, 4, "a load started by itself far from the top")
+
+        let total = try XCTUnwrap(terminal.readRows()).total
+        managed.loadEarlierOutput()
+        let load = try await Self.call(harness.transport, "terminal.attach", index: 4)
+        await harness.transport.serve(CoreTest.frame(3, Self.sized(8, columns: UInt16(columns), rows: UInt16(rows + 6))))
+        try await Self.waitUntil("core's new rows didn't come") { harness.model.grid?.rows == UInt16(rows + 6) }
+        XCTAssertEqual(managed.earlierOutput, .loading, "new rows alone dropped the load")
+        await Self.answer(load, on: harness.transport, channel: 11, Self.rows(1...6_000))
+        try await Self.waitUntil("the load didn't land") { managed.earlierOutput != .loading }
+        XCTAssertEqual(terminal.readRows()?.total, total + 1_000)
+        XCTAssertEqual(try Self.viewportText(terminal, managed).first, top)
+        attaches = try await Self.calls(harness.transport, "terminal.attach")
+        XCTAssertEqual(attaches.count, 5)
+    }
+
+    /// Rows that come while a program shows its alternate screen aren't added, and the load starts again by itself as the
+    /// program hands the screen back while the reader is still near the top, once: one that fails then shows the circle,
+    /// which starts nothing more by itself.
+    func testALoadRefusedUnderAFullScreenProgramStartsAgainAsTheProgramLeaves() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
+        let managed = try XCTUnwrap(shown.managedSurface)
+        try await Self.waitUntil("no load was offered") { managed.earlierOutput == .offered }
+        let terminal = try XCTUnwrap(harness.model.surface?.terminal)
+        managed.scrollToPosition(row: 100, cellOffset: 0)
+        let total = try XCTUnwrap(terminal.readRows()).total
+
+        managed.loadEarlierOutput()
+        let load = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        await harness.transport.serve(CoreTest.frame(4, "\u{1b}[?1049h"))
+        try await Self.waitUntil("a full-screen program left the offer") { managed.earlierOutput == nil }
+        await Self.answer(load, on: harness.transport, channel: 9, Self.rows(1_001...6_000))
+        _ = try await CoreTest.waitForWritten(harness.transport) { $0.contains(.close(9)) }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(terminal.readRows()?.total, total, "rows were added under the program")
+
+        await harness.transport.serve(CoreTest.frame(4, "\u{1b}[?1049l"))
+        let again = try await Self.call(harness.transport, "terminal.attach", index: 2)
+        XCTAssertEqual(again.params["observe"] as? Bool, true)
+        await Self.answer(again, on: harness.transport, channel: 10, "$ ")
+        try await Self.waitUntil("the load didn't fail") { managed.earlierOutput == .failed }
+        await harness.transport.serve(CoreTest.frame(4, "output\r\n"))
+        try await Task.sleep(for: .milliseconds(200))
+        let attaches = try await Self.calls(harness.transport, "terminal.attach")
+        XCTAssertEqual(attaches.count, 3, "a failed load started again by itself")
+        XCTAssertEqual(managed.scrollState.offset, 100)
+    }
+
+    /// A load whose terminal's oldest row went meanwhile, as output past the history's limit or a clear takes it, is
+    /// offered again and waits for a scroll: starting again by itself, it could be dropped again at each row output takes.
+    func testALoadWhoseOldestRowWentWaitsForAScroll() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
+        let managed = try XCTUnwrap(shown.managedSurface)
+        try await Self.waitUntil("no load was offered") { managed.earlierOutput == .offered }
+        managed.scrollToPosition(row: 100, cellOffset: 0)
+
+        let terminal = try XCTUnwrap(harness.model.surface?.terminal)
+        managed.loadEarlierOutput()
+        let load = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        await harness.transport.serve(CoreTest.frame(4, "\u{1b}[3J" + Self.rows(7_001...10_000)))
+        try await Self.waitUntil("the output didn't come") {
+            terminal.readRows().map { String(decoding: $0.text, as: UTF8.self).contains("row 10000") } ?? false
+        }
+        let total = try XCTUnwrap(terminal.readRows()).total
+        await Self.answer(load, on: harness.transport, channel: 9, Self.rows(1_001...6_000))
+        try await Self.waitUntil("the load wasn't dropped") { managed.earlierOutput == .offered }
+        XCTAssertEqual(terminal.readRows()?.total, total, "rows were added above a cleared history")
+        managed.scrollToPosition(row: 100, cellOffset: 0)
+        await harness.transport.serve(CoreTest.frame(4, "output\r\n"))
+        try await Task.sleep(for: .milliseconds(200))
+        let attaches = try await Self.calls(harness.transport, "terminal.attach")
+        XCTAssertEqual(attaches.count, 2, "a dropped load started again by itself")
+    }
+
     // MARK: - Harness
 
     /// Numbered rows, then a prompt, as core paints a terminal's history and screen.

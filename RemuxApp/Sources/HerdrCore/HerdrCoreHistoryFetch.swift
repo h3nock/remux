@@ -103,7 +103,7 @@ enum HerdrCoreHistoryFetch {
                     if end != nil { return .success(terminal) }
                 case .resize:
                     // The picture is drawn at the grid core answered with, whatever grid core gives meanwhile; the
-                    // load the fetch is for goes with the terminal on screen's new grid (`HerdrCoreScreenModel`).
+                    // load the fetch is for goes with a new width of its terminal's (`HerdrCoreScreenModel`).
                     continue
                 case .closed:
                     return .failure(.noPicture("closed"))
