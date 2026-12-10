@@ -2177,10 +2177,10 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(managed.scrollState.total, total + 2_000)
     }
 
-    /// After a load failed, a pull that brings the whole circle into view tries again, as a tap on it does, once a pull:
-    /// a retry that fails during the same pull waits for the next one. Scrolling with the circle part in view, or a
-    /// fling coasting past it, starts nothing.
-    func testAPullThatBringsTheCircleIntoViewTriesAFailedLoadAgainOnceAPull() async throws {
+    /// After a load failed, a finger pulling the screen past the top tries again, as a tap on the circle does, once a
+    /// pull: a retry that fails during the same pull waits for the next one. A scroll to the top edge that doesn't pull
+    /// past it, a pull while a notice covers the top, or a fling coasting past it starts nothing.
+    func testAPullPastTheTopTriesAFailedLoadAgainOnceAPull() async throws {
         let harness = try await makeHarness()
         let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
         try await hostViewport(harness)
@@ -2194,27 +2194,28 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         }
         managed.loadEarlierOutput()
         try await fail(1, channel: 9)
-        container.layoutIfNeeded()
-        let strip = scrollView.contentInset.top
-        XCTAssertGreaterThan(strip, 0, "no room for the circle")
 
         container.scrollViewWillBeginDragging(scrollView)
         scrollView.contentOffset.y = 100
-        scrollView.contentOffset.y = 1 - strip
-        XCTAssertEqual(managed.earlierOutput, .failed, "a load with the circle part in view")
-        scrollView.contentOffset.y = -strip
+        scrollView.contentOffset.y = 0
+        XCTAssertEqual(managed.earlierOutput, .failed, "a load at the top edge")
+        container.hidesEarlierOutput = true
+        scrollView.contentOffset.y = -30
+        XCTAssertEqual(managed.earlierOutput, .failed, "a load under the screen's notice")
+        container.hidesEarlierOutput = false
+        scrollView.contentOffset.y = -1
         XCTAssertEqual(managed.earlierOutput, .loading)
         try await fail(2, channel: 10)
         scrollView.contentOffset.y = 100
-        scrollView.contentOffset.y = -strip - 30
+        scrollView.contentOffset.y = -30
         XCTAssertEqual(managed.earlierOutput, .failed, "a second load in one pull")
         container.scrollViewDidEndDragging(scrollView, willDecelerate: true)
-        scrollView.contentOffset.y = -strip - 40
+        scrollView.contentOffset.y = -40
         XCTAssertEqual(managed.earlierOutput, .failed, "a load from a fling")
         container.scrollViewDidEndDecelerating(scrollView)
 
         container.scrollViewWillBeginDragging(scrollView)
-        scrollView.contentOffset.y = -strip - 10
+        scrollView.contentOffset.y = -10
         XCTAssertEqual(managed.earlierOutput, .loading, "the next pull didn't try again")
         let load = try await Self.call(harness.transport, "terminal.attach", index: 3)
         await Self.answer(load, on: harness.transport, channel: 11, Self.rows(1_001...6_000))
@@ -2238,9 +2239,8 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         let total = managed.scrollState.total
         func pull(_ index: Int, channel: UInt32, _ picture: String) async throws {
             managed.loadEarlierOutput()
-            container.layoutIfNeeded()
             container.scrollViewWillBeginDragging(scrollView)
-            scrollView.contentOffset.y = -scrollView.contentInset.top - 30
+            scrollView.contentOffset.y = -30
             let load = try await Self.call(harness.transport, "terminal.attach", index: index)
             await Self.answer(load, on: harness.transport, channel: channel, picture)
             // The fetch closes its channel once it holds the picture; the rows are found soon after.
@@ -2252,7 +2252,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
 
         try await pull(1, channel: 9, Self.rows(1_001...6_000))
         container.scrollViewDidEndDragging(scrollView, willDecelerate: true)
-        scrollView.contentOffset.y = -scrollView.contentInset.top
+        scrollView.contentOffset.y = 0
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(managed.earlierOutput, .loading, "rows landed under the spring")
         XCTAssertEqual(managed.scrollState.total, total)
@@ -2261,15 +2261,15 @@ final class HerdrCoreScreenModelTests: XCTestCase {
 
         try await pull(2, channel: 10, Self.rows(1...6_000))
         XCTAssertEqual(managed.scrollState.total, total + 2_000)
-        scrollView.contentOffset.y = 1 - scrollView.contentInset.top
+        scrollView.contentOffset.y = 1
         try await Self.waitUntil("the rows didn't land inside the edge") { managed.scrollState.total == total + 3_000 }
         container.scrollViewDidEndDragging(scrollView, willDecelerate: false)
     }
 
-    /// Rows that waited on a pull land as the finger lifts without a fling, in the turn UIKit tells the drag ended,
-    /// still reporting the touch: the screen keeps the part of the strip that showed, now the added rows, and keeps it
-    /// through the first step after that takes the screen's place from the terminal, before the screen's next frame.
-    func testRowsLandingAsAPullEndsWithoutAFlingKeepTheStripsPartOnScreen() async throws {
+    /// Rows that waited on a pull land as the finger lifts at the top edge without a fling, in the turn UIKit tells the
+    /// drag ended, still reporting the touch: the screen keeps the same rows, through the first step after that takes
+    /// the screen's place from the terminal, before the screen's next frame.
+    func testRowsLandingAsAPullEndsWithoutAFlingKeepTheRowsOnScreen() async throws {
         let harness = try await makeHarness()
         let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
         try await hostViewport(harness)
@@ -2278,11 +2278,8 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         let (container, scrollView) = try Self.scroll(of: managed)
         let total = managed.scrollState.total
         managed.loadEarlierOutput()
-        container.layoutIfNeeded()
         container.scrollViewWillBeginDragging(scrollView)
-        let edge = -scrollView.contentInset.top
-        XCTAssertLessThan(edge, 0, "no room for the strip")
-        scrollView.contentOffset.y = edge
+        scrollView.contentOffset.y = 0
         let load = try await Self.call(harness.transport, "terminal.attach", index: 1)
         await Self.answer(load, on: harness.transport, channel: 9, Self.rows(1_001...6_000))
         _ = try await CoreTest.waitForWritten(harness.transport) { $0.contains(.close(9)) }
@@ -2301,7 +2298,84 @@ final class HerdrCoreScreenModelTests: XCTestCase {
 
         container.setNeedsLayout()
         container.layoutIfNeeded()
-        XCTAssertEqual(scrollView.contentOffset.y, edge + grown, accuracy: 1, "the text jumped by the strip's part")
+        XCTAssertEqual(scrollView.contentOffset.y, grown, accuracy: 1, "the text jumped")
+    }
+
+    /// Rows that come while a finger still stretches the screen past the top, after a stop ended its scroll and with it
+    /// the hold, land at once: the screen showed the oldest row at its top, and goes on from the edge with that row
+    /// there, not with the stretch's part of the rows added above it.
+    func testRowsLandingUnderAStretchAStopLeftGoOnFromTheEdge() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
+        try await hostViewport(harness)
+        let managed = try XCTUnwrap(shown.managedSurface)
+        try await Self.waitUntil("no load was offered") { managed.earlierOutput == .offered }
+        let (container, scrollView) = try Self.scroll(of: managed)
+        let total = managed.scrollState.total
+        managed.loadEarlierOutput()
+        container.scrollViewWillBeginDragging(scrollView)
+        scrollView.contentOffset.y = -30
+        try await Self.waitUntil("the terminal didn't follow the scroll") { managed.scrollState.offset == 0 }
+        let height = scrollView.contentSize.height
+
+        let plain: AnyClass = try XCTUnwrap(object_getClass(scrollView))
+        XCTAssertTrue(plain == UIScrollView.self, "the scroll view isn't a plain one to stand in for")
+        object_setClass(scrollView, TouchReportingScrollView.self)
+        defer { object_setClass(scrollView, plain) }
+        managed.stopScrolling()
+        XCTAssertFalse(managed.holdsRowsAbove)
+        XCTAssertEqual(scrollView.contentOffset.y, -30, "the stop let go of the stretch")
+        let load = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        await Self.answer(load, on: harness.transport, channel: 9, Self.rows(1_001...6_000))
+        try await Self.waitUntil("the rows didn't land") { managed.scrollState.total == total + 2_000 }
+        let grown = scrollView.contentSize.height - height
+        XCTAssertGreaterThan(grown, 0)
+        XCTAssertEqual(scrollView.contentOffset.y, grown, accuracy: 1, "the text moved by the stretch")
+        XCTAssertEqual(managed.scrollState.offset, 2_000)
+    }
+
+    /// The top of the terminal shows a load on its way, or one that failed, only while its oldest row is on screen: not
+    /// while a scroll further down starts the load, nor below the top, nor once the rows have landed.
+    func testTheTopShowsALoadOnlyWhileTheOldestRowIsOnScreen() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
+        var changes: [GhosttyEarlierOutput?] = []
+        try await hostViewport(harness, onEarlierOutputChange: { changes.append($0) })
+        let managed = try XCTUnwrap(shown.managedSurface)
+        try await Self.waitUntil("no load was offered") { managed.earlierOutput == .offered }
+        let (container, scrollView) = try Self.scroll(of: managed)
+        let cell = CGFloat(managed.controlSurface.currentSize().cell_height_px) / scrollView.traitCollection.displayScale
+        func scroll(to offset: CGFloat, row: UInt64) async throws {
+            scrollView.contentOffset.y = offset
+            try await Self.waitUntil("the terminal didn't follow the scroll") { managed.scrollState.offset == row }
+        }
+
+        container.scrollViewWillBeginDragging(scrollView)
+        try await scroll(to: CGFloat(GhosttyEarlierOutput.lead - 10) * cell, row: GhosttyEarlierOutput.lead - 10)
+        XCTAssertEqual(managed.earlierOutput, .loading)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(changes, [], "the top showed a load started further down")
+        try await scroll(to: cell / 2, row: 0)
+        try await Self.waitUntil("the top didn't show the load") { changes == [.loading] }
+        let load = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        await Self.answer(load, on: harness.transport, channel: 9, "$ ")
+        try await Self.waitUntil("the top didn't show the failure") { changes == [.loading, .failed] }
+        try await scroll(to: 5 * cell, row: 5)
+        try await Self.waitUntil("the top showed the failure below the top") { changes == [.loading, .failed, nil] }
+        try await scroll(to: 0, row: 0)
+        try await Self.waitUntil("the top didn't show the failure again") { changes == [.loading, .failed, nil, .failed] }
+
+        scrollView.contentOffset.y = -10
+        XCTAssertEqual(managed.earlierOutput, .loading, "the pull didn't try again")
+        try await Self.waitUntil("the top didn't show the retry") { changes.last == .loading }
+        let retry = try await Self.call(harness.transport, "terminal.attach", index: 2)
+        await Self.answer(retry, on: harness.transport, channel: 10, Self.rows(1_001...6_000))
+        _ = try await CoreTest.waitForWritten(harness.transport) { $0.contains(.close(10)) }
+        container.scrollViewDidEndDragging(scrollView, willDecelerate: false)
+        try await Self.waitUntil("the rows didn't land") { managed.scrollState.offset == 2_000 }
+        try await Self.waitUntil("the top still showed the load") {
+            changes == [.loading, .failed, nil, .failed, .loading, nil]
+        }
     }
 
     /// On a core whose pictures begin with CAN, a fetch whose stream doesn't, or whose picture core cut short, ends at
@@ -2565,9 +2639,8 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         let (container, scrollView) = try Self.scroll(of: managed)
         let total = try XCTUnwrap(terminal.readRows()).total
         managed.loadEarlierOutput()
-        container.layoutIfNeeded()
         container.scrollViewWillBeginDragging(scrollView)
-        scrollView.contentOffset.y = -scrollView.contentInset.top - 30
+        scrollView.contentOffset.y = -30
         let load = try await Self.call(harness.transport, "terminal.attach", index: 1)
         await Self.answer(load, on: harness.transport, channel: 9, Self.rows(1_001...6_000))
         _ = try await CoreTest.waitForWritten(harness.transport) { $0.contains(.close(9)) }
@@ -2675,7 +2748,11 @@ final class HerdrCoreScreenModelTests: XCTestCase {
     /// The terminal screen's viewport as the app draws it, in a window, over the terminal on screen; the closure draws
     /// it again for what the session shows now, as the app's view is on each change.
     @discardableResult
-    private func hostViewport(_ harness: Harness, onLiveRowsOffer: @escaping (Bool) -> Void = { _ in }) async throws -> () -> Void {
+    private func hostViewport(
+        _ harness: Harness,
+        onLiveRowsOffer: @escaping (Bool) -> Void = { _ in },
+        onEarlierOutputChange: @escaping (GhosttyEarlierOutput?) -> Void = { _ in }
+    ) async throws -> () -> Void {
         let adapter = harness.model.terminalScreenAdapter
         let view = {
             GhosttyCompositeViewportView(
@@ -2683,6 +2760,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
                 projection: adapter.terminalScreenPresentationProjection.viewport,
                 slidesTallerGrid: adapter.slidesTallerGrid,
                 onLiveRowsOffer: onLiveRowsOffer,
+                onEarlierOutputChange: onEarlierOutputChange,
                 terminalTheme: TerminalTheme.allCases[0],
                 trackpadDriver: GhosttyKeyboardCursorTrackpadDriver(),
                 onSurfaceTap: nil,

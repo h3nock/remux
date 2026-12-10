@@ -27,7 +27,9 @@ struct GhosttyCompositeViewportView: View {
     var onScrollBack: (() -> Void)? = nil
     /// Called when the way to the input surface's live rows is offered or withdrawn.
     var onLiveRowsOffer: ((Bool) -> Void)? = nil
-    /// While set, the strip at the top of a pane's history gives way to what the screen shows over it.
+    /// Called when what shows over the top of the input surface's history changes, nil for nothing.
+    var onEarlierOutputChange: ((GhosttyEarlierOutput?) -> Void)? = nil
+    /// While set, the control over the top of a pane's history gives way to what the screen shows there.
     var hidesEarlierOutput = false
     let terminalTheme: TerminalTheme
     let trackpadDriver: GhosttyKeyboardCursorTrackpadDriver
@@ -49,6 +51,7 @@ struct GhosttyCompositeViewportView: View {
             slidesTallerGrid: slidesTallerGrid,
             onScrollBack: onScrollBack,
             onLiveRowsOffer: onLiveRowsOffer,
+            onEarlierOutputChange: onEarlierOutputChange,
             hidesEarlierOutput: hidesEarlierOutput,
             terminalTheme: terminalTheme,
             trackpadDriver: trackpadDriver,
@@ -73,6 +76,7 @@ private struct GhosttyCompositeViewportRepresentable: UIViewRepresentable {
     let slidesTallerGrid: Bool
     let onScrollBack: (() -> Void)?
     let onLiveRowsOffer: ((Bool) -> Void)?
+    let onEarlierOutputChange: ((GhosttyEarlierOutput?) -> Void)?
     let hidesEarlierOutput: Bool
     let terminalTheme: TerminalTheme
     let trackpadDriver: GhosttyKeyboardCursorTrackpadDriver
@@ -101,6 +105,7 @@ private struct GhosttyCompositeViewportRepresentable: UIViewRepresentable {
         let view = host.viewport
         view.onScrollBack = onScrollBack
         view.onLiveRowsOffer = onLiveRowsOffer
+        view.onEarlierOutputChange = onEarlierOutputChange
         view.hidesEarlierOutput = hidesEarlierOutput
         view.backgroundColor = terminalTheme.terminalBackgroundUIColor
         view.updateSeparatorColor(terminalTheme.terminalCompositeSeparatorUIColor)
@@ -341,7 +346,10 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     var onLiveRowsOffer: ((Bool) -> Void)?
     private var offersLiveRows = false
     private weak var liveRowsOfferSurface: GhosttyManagedSurface?
-    /// While set, every pane's strip at the top of its history gives way to what the screen shows over it.
+    /// Called when what shows over the top of the input surface's history changes (`earlierOutputShown`).
+    var onEarlierOutputChange: ((GhosttyEarlierOutput?) -> Void)?
+    private var shownEarlierOutput: GhosttyEarlierOutput?
+    /// While set, the control over the top of every pane's history gives way to what the screen shows there.
     var hidesEarlierOutput = false {
         didSet {
             guard hidesEarlierOutput != oldValue else { return }
@@ -522,6 +530,7 @@ private final class GhosttyCompositeViewportContainerView: UIView,
         // After the panes and the popup are placed, so a surface taking the input is measured where it shows.
         observeSlideInputs(notifying: true)
         withdrawStaleLiveRowsOffer()
+        noteEarlierOutputChange()
     }
 
     func dismantle() {
@@ -632,6 +641,7 @@ private final class GhosttyCompositeViewportContainerView: UIView,
         let container = GhosttyPaneScrollContainerView()
         container.hidesEarlierOutput = hidesEarlierOutput
         container.onSurfaceScrollStateChange = { [weak self] in self?.noteInputScrollStateChange() }
+        container.onEarlierOutputChange = { [weak self] in self?.noteEarlierOutputChange() }
         container.onScrollBack = { [weak self] in
             self?.offerLiveRows(false)
             self?.onScrollBack?()
@@ -666,10 +676,32 @@ private final class GhosttyCompositeViewportContainerView: UIView,
         }
     }
 
+    /// What shows over the top of the input surface's history: a load of older output on its way, or one that failed,
+    /// while its oldest row is on screen; nothing otherwise, as while a scroll further down starts a load.
+    private var earlierOutputShown: GhosttyEarlierOutput? {
+        guard let surface = inputSurface, surface.scrollRoute == .viewport, surface.scrollState.offset == 0,
+              let state = surface.earlierOutput, state != .offered
+        else { return nil }
+        return state
+    }
+
+    /// Tells `onEarlierOutputChange` of a change of `earlierOutputShown` at the main queue's next turn: the change can
+    /// come inside an update of the screen, whose state can't change there.
+    private func noteEarlierOutputChange() {
+        let shown = earlierOutputShown
+        guard shown != shownEarlierOutput else { return }
+        shownEarlierOutput = shown
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.shownEarlierOutput == shown else { return }
+            self.onEarlierOutputChange?(shown)
+        }
+    }
+
     /// Returning to the live rows, or leaving them, can leave the published rows as they were, as for a program that
     /// hides its cursor with output down to the last row: the slide hears of it here.
     private func noteInputScrollStateChange() {
         if offersLiveRows, inputSurface?.scrollState.isScrolledBack != true { offerLiveRows(false) }
+        noteEarlierOutputChange()
         guard onSlideInputChange != nil else { return }
         let isScrolledBack = inputSurface?.scrollState.isScrolledBack ?? false
         guard isScrolledBack != isInputScrolledBack else { return }
@@ -1326,11 +1358,8 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     ) -> Bool {
         _ = gestureRecognizer
         guard let touchedView = touch.view else { return true }
-        // A tap on the strip's control is the control's alone: as a tap on the terminal it would give core the phone's
-        // grid.
         return !touchedView.isDescendant(of: startSelectionHandle)
             && !touchedView.isDescendant(of: endSelectionHandle)
-            && !containersBySurfaceID.values.contains { $0.ownsEarlierOutputControl(touchedView) }
     }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {

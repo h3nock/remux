@@ -143,7 +143,7 @@ final class GhosttyManagedSurface {
     }
     /// Set by the surface's owner: a load of older output starts.
     var onLoadEarlierOutput: (() -> Void)?
-    /// Set by the scroll container showing the surface, which draws `earlierOutput`.
+    /// Set by the scroll container showing the surface, which tells the screen showing `earlierOutput` over it.
     var onEarlierOutputChange: (() -> Void)?
 
     init(
