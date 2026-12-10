@@ -21,11 +21,24 @@ final class RemuxDeepLinkTests: XCTestCase {
         XCTAssertNil(link.port)
     }
 
+    func testKeepsTheSpacesAroundASessionName() throws {
+        let link = try XCTUnwrap(RemuxDeepLink(url: url("remux://open?host=mac&session=%20ops%20")))
+        XCTAssertEqual(link.locator.name, " ops ")
+    }
+
+    func testKeepsDotsInHerdrNamesButNotTmuxTargets() throws {
+        let herdr = try XCTUnwrap(RemuxDeepLink(url: url("remux://open?host=mac&session=v1.2&backend=herdr")))
+        XCTAssertEqual(herdr.locator, SessionLocator(backend: .herdr, name: "v1.2"))
+        XCTAssertNil(RemuxDeepLink(url: url("remux://open?host=mac&session=ops%3A1")))
+        XCTAssertNil(RemuxDeepLink(url: url("remux://open?host=mac&session=ops.1")))
+    }
+
     func testRejectsLinksMissingWhatTheyNeedOrNamingSomethingElse() {
         for text in [
             "remux://open?session=ops",
             "remux://open?host=mac",
             "remux://open?host=mac&session=",
+            "remux://open?host=mac&session=%20%20",
             "remux://connect?host=mac&session=ops",
             "https://open?host=mac&session=ops",
             "remux://open?host=mac&session=ops&backend=screen",

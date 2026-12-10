@@ -173,6 +173,10 @@ private struct RemuxWorkspaceShell: View {
 
             retainedTerminalID = ids[0]
         }
+        // A link opens its session over whatever the shell shows; the model takes none while a form is open.
+        .onChange(of: model.acceptedDeepLinkCount) {
+            isSessionSwitcherPresented = false
+        }
         .onChange(of: model.state) { _, state in
             switch state {
             case .library:

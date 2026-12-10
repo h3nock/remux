@@ -564,6 +564,10 @@ final class RemuxRootModel: ObservableObject {
     private var preferredServerOrder: [SavedServer.ID]?
     /// A link opened before the library loaded, opened once it has.
     private var pendingDeepLink: RemuxDeepLink?
+    /// The sessions links are opening, so a second link to one is dropped instead of opening another.
+    private var deepLinksOpening: Set<DeepLinkTarget> = []
+    /// Counts the links that opened or showed a session, for the screen to close what covers it.
+    @Published private(set) var acceptedDeepLinkCount = 0
     private var pendingServerOrder: [SavedServer.ID]?
     private var isSavingServerOrder = false
 
@@ -1491,14 +1495,26 @@ final class RemuxRootModel: ObservableObject {
             pendingDeepLink = link
             return
         }
+        // A failed load leaves the library as it was before: a link must not reach a server as it was saved then.
+        if case .failed = state { return }
         guard connectionSetup == nil, let server = link.server(in: library.servers) else { return }
+        let target = DeepLinkTarget(serverID: server.id, locator: link.locator)
+        guard !deepLinksOpening.contains(target) else { return }
+        acceptedDeepLinkCount += 1
         if let open = activeSessions.first(where: {
             $0.target.server.id == server.id && $0.target.locator == link.locator
         }) {
             showActiveSession(open.id)
             return
         }
+        deepLinksOpening.insert(target)
+        defer { deepLinksOpening.remove(target) }
         await connectToDiscoveredSession(link.locator, on: server.id)
+    }
+
+    private struct DeepLinkTarget: Hashable {
+        let serverID: SavedServer.ID
+        let locator: SessionLocator
     }
 
     /// Opens a session that discovery found on a server, through its saved session if there is one.

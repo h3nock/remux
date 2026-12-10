@@ -36,7 +36,12 @@ struct RemuxDeepLink: Equatable, Sendable {
             return value
         }
 
-        guard let host = value("host"), let session = value("session") else { return nil }
+        // The session name is read as sent: discovery keeps a name's surrounding spaces, and so does the match.
+        guard let host = value("host"),
+              let session = items.first(where: { $0.name == "session" })?.value,
+              !session.trimmingCharacters(in: .whitespaces).isEmpty else {
+            return nil
+        }
         let backend: SessionBackend
         if let name = value("backend") {
             guard let named = SessionBackend(rawValue: name.lowercased()) else { return nil }
@@ -44,6 +49,9 @@ struct RemuxDeepLink: Equatable, Sendable {
         } else {
             backend = .tmux
         }
+        // tmux reads `:` and `.` in a target as a window and a pane, even after `=`, and never puts them in a
+        // session's name, so a tmux link carrying them would move the desktop client to another window.
+        if backend == .tmux, session.contains(where: { $0 == ":" || $0 == "." }) { return nil }
         var port: Int?
         if let text = value("port") {
             guard let number = Int(text), (1...65535).contains(number) else { return nil }

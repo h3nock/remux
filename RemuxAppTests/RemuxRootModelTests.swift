@@ -203,6 +203,7 @@ final class RemuxRootModelTests: XCTestCase {
 
         XCTAssertEqual(harness.model.activeSessions.map(\.id), [opened.id])
         XCTAssertEqual(harness.model.state, .terminal(opened.id))
+        XCTAssertEqual(harness.model.acceptedDeepLinkCount, 2)
     }
 
     func testAutomaticReconnectLeavesAnotherShownSessionInFront() async throws {
@@ -237,6 +238,7 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertTrue(harness.model.activeSessions.isEmpty)
         XCTAssertEqual(harness.model.state, .library)
         XCTAssertEqual(harness.model.library.servers.map(\.id), [pair.server.id])
+        XCTAssertEqual(harness.model.acceptedDeepLinkCount, 0)
     }
 
     func testLaunchDiscoveryStartsForEverySavedServer() async throws {
