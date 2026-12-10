@@ -1129,8 +1129,8 @@ final class RemuxRootModel: ObservableObject {
 
     /// Start in a setup sheet: saves what the setup says and opens what it made, as the task returned does, with what
     /// `saveAndConnect()` returns. The action is taken before this returns, so a second tap starts nothing, and a Herdr
-    /// core New Session's start goes to core then too (`HerdrCoreLink.newSpace`), without waiting for the rest of the
-    /// tap, such as the keyboard going down.
+    /// core New Session's start goes to core then too while its link is listed (`startHerdrCoreSession`), without
+    /// waiting for the rest of the tap, such as the keyboard going down.
     func submitSetup() -> Task<SavedServer.ID?, Never> {
         guard let setup = connectionSetup, let action = beginSetupAction() else { return Task { nil } }
         if case .newWorkspace(let serverID) = setup.mode, setup.draft.backend == .herdrCore {
@@ -1233,7 +1233,7 @@ final class RemuxRootModel: ObservableObject {
             } catch {
                 guard isCurrentSetupAction(action) else { return nil }
                 connectionSetup = setupWithSubmissionIssue(
-                    .verificationFailed(Self.newServerVerificationMessage(for: error, server: server)),
+                    .verificationFailed(Self.connectionFailureMessage(for: error, server: server)),
                     from: setup
                 )
                 return nil
@@ -1562,13 +1562,16 @@ final class RemuxRootModel: ObservableObject {
 
     /// New Session's Start for a Herdr core session: a space made on the server's core (`HerdrCoreLink.newSpace`), named
     /// as typed, else by the folder it started in, starting in the setup's `startFolder`, else the home folder, at
-    /// `herdrCoreStartSize()`. The start goes now, and the server's sign-in is read while core answers. Once core
-    /// lists its terminal running, the sheet closes and the session opens, as a new tmux session does, its screen
-    /// measured already, so it attaches at once while the layout takes the space; and once the session is saved, its
-    /// screen hears the terminal it was made with, which may still fail to start: the screen says so, and the session
-    /// goes from the library as a closed space goes (`HerdrCoreScreenModel.made(with:forget:)`). Otherwise the sheet
-    /// stays, with what was typed, and says why: nothing was asked, core refused the start, or its terminal ended as it
-    /// started; or core didn't answer, or may start it yet, and the start isn't asked again.
+    /// `herdrCoreStartSize()`. The start goes now while the server's core link is listed, and the server's sign-in is
+    /// read while core answers; otherwise the tap opens the link again if it failed, and the start goes once it lists,
+    /// unless the setup moved on meanwhile. The action uses the link until the session's screen does, so it isn't
+    /// closed between the sheet's use and the screen's. Once core lists its terminal running, the sheet closes and the
+    /// session opens, as a new tmux session does, its screen measured already, so it attaches at once while the layout
+    /// takes the space; and once the session is saved, its screen hears the terminal it was made with, which may still
+    /// fail to start: the screen says so, and the session goes from the library as a closed space goes
+    /// (`HerdrCoreScreenModel.made(with:forget:)`). Otherwise the sheet stays, with what was typed, and says why: the
+    /// link failed, core refused the start, or its terminal ended as it started; or core didn't answer, or may start it
+    /// yet, and the start isn't asked again.
     private func startHerdrCoreSession(_ setup: ConnectionSetupState, serverID: SavedServer.ID, action: SetupAction) -> Task<Void, Never> {
         guard let server = library.server(id: serverID) else { return Task {} }
         var asking = setup
@@ -1576,12 +1579,27 @@ final class RemuxRootModel: ObservableObject {
         connectionSetup = asking
         let start = herdrCoreStartSize()
         let named = setup.draft.herdrCoreSessionName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let making = herdrCoreLinks.link(serverID)?.newSpace(
-            named: named, in: setup.startFolder, grid: start?.size?.grid, display: start?.size?.display
-        )
+        let newSpace = { (link: HerdrCoreLink) in
+            link.newSpace(named: named, in: setup.startFolder, grid: start?.size?.grid, display: start?.size?.display)
+        }
+        let link = herdrCoreLinks.use(serverID)
+        let making = link.listed == nil ? nil : newSpace(link)
         let signing = Task { try await resolveSSHAuth(for: server) }
         return Task {
-            let made = await making?.value ?? .failed(HerdrCoreNewSpace.disconnected)
+            defer { herdrCoreLinks.release(serverID) }
+            let made: HerdrCoreNewSpace
+            if let making {
+                made = await making.value
+            } else {
+                await herdrCoreLinks.list(serverID)
+                guard isCurrentSetupAction(action) else { return }
+                let link = herdrCoreLinks.link(serverID)
+                if case .failed(let error)? = link?.state {
+                    made = .failed(Self.connectionFailureMessage(for: error, server: server))
+                } else {
+                    made = await link.map(newSpace)?.value ?? .failed(HerdrCoreNewSpace.disconnected)
+                }
+            }
             GhosttyRuntimeTrace.flowEvent(HerdrCoreLinks.flow(serverID), event: "newSession", fields: ["outcome": "\(made)"])
             guard isCurrentSetupAction(action) else { return }
             let failure: String
@@ -2626,9 +2644,9 @@ final class RemuxRootModel: ObservableObject {
         }
     }
 
-    /// What Add Server says when the new server's check fails. A failure whose cause Remux knows says what the
-    /// session's panel says.
-    private static func newServerVerificationMessage(for error: any Error, server: SavedServer) -> String {
+    /// What a sheet says when a connection it made fails: Add Server's check of the new server, or the Herdr core link
+    /// New Session's Start waited for. A failure whose cause Remux knows says what the session's panel says.
+    private static func connectionFailureMessage(for error: any Error, server: SavedServer) -> String {
         let reason = GhosttyTerminalDisconnectReasonClassifier.transportStartFailure(error)
         if let causeMessage = reason.causeMessage(serverName: server.displayName) {
             return causeMessage

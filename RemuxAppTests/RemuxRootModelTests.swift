@@ -3151,7 +3151,7 @@ final class RemuxRootModelTests: XCTestCase {
         let transport = try await heldHerdrCore(harness, on: pair.server.id, transports: transports)
 
         async let saved = harness.model.saveAndConnect()
-        let home = try await CoreTest.request(transport, "machine.exec", index: 1)
+        let home = try await CoreTest.request(transport, "machine.exec")
         await transport.serve(HerdrCoreLinkTests.ranHome(home.id, "/home/lab"))
         let run = try await CoreTest.request(transport, "terminal.run")
         XCTAssertEqual(run.params["cwd"], .string("/home/lab"))
@@ -3190,11 +3190,11 @@ final class RemuxRootModelTests: XCTestCase {
             "Herdr core didn't answer. If the session started, it’s listed with the others."
         )
         let homeAsks = try await CoreTest.requests(transport, "machine.exec")
-        XCTAssertEqual(homeAsks.count, 2, "a start where the terminal is needs no home folder")
+        XCTAssertEqual(homeAsks.count, 1, "the hello's ask is the only one, and a start where the terminal is needs none")
     }
 
     /// A start core refuses leaves the sheet up, saying so in core's words, with the name typed kept, and opens
-    /// nothing; Start while the link isn't connected asks core nothing and says why.
+    /// nothing.
     func testAHerdrCoreStartThatFailsStaysOnTheSheet() async throws {
         let pair = makePasswordBackedServer()
         let transports = HerdrCoreTransports()
@@ -3216,13 +3216,9 @@ final class RemuxRootModelTests: XCTestCase {
             $0.herdrCoreSessionName = "notes"
         }
 
-        try await refreshLetGo(transports)
-        _ = await harness.model.saveAndConnect()
-        XCTAssertEqual(harness.model.connectionSetup?.startFailure, "No session was made: not connected to Herdr core.")
-
         let transport = try await heldHerdrCore(harness, on: pair.server.id, transports: transports)
         async let saved = harness.model.saveAndConnect()
-        let home = try await CoreTest.request(transport, "machine.exec", index: 1)
+        let home = try await CoreTest.request(transport, "machine.exec")
         await transport.serve(HerdrCoreLinkTests.ranHome(home.id, "/home/lab"))
         let run = try await CoreTest.request(transport, "terminal.run")
         await transport.serve(CoreTest.frame(0, #"{"error":{"code":-32000,"data":{"hint":"","kind":"spawn_failed"},"message":"no shell"},"id":\#(run.id),"jsonrpc":"2.0"}"#))
@@ -3234,6 +3230,115 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertEqual(setup.draft.backend, .herdrCore)
         XCTAssertTrue(harness.model.activeSessions.isEmpty)
         XCTAssertEqual(harness.model.state, .library)
+    }
+
+    /// Start while the sheet's link is still opening says nothing and waits under its spinner, the sheet's own use of
+    /// the link ending meanwhile; once the link lists, the start goes, in the home folder the hello asked for, and the
+    /// session opens on that same connection: the tap opened nothing, and nothing closed between the action and the
+    /// screen.
+    func testAHerdrCoreStartWhileTheLinkOpensWaitsForItAndStarts() async throws {
+        let pair = makePasswordBackedServer()
+        let opener = FakeOpener()
+        try await Self.serveListing(await opener.bridge())
+        let harness = makeHarness(
+            servers: [pair.server],
+            identities: [pair.identity],
+            herdrCoreBridgeOpener: { _, _, _ in try await opener.open() }
+        )
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        await harness.model.load()
+        await harness.model.refreshSessionsAndWait(for: pair.server.id)
+        XCTAssertTrue(harness.model.beginNewWorkspace(for: pair.server.id))
+        harness.model.updateDraft { $0.backend = .herdrCore }
+        let transport = await opener.bridge()
+        await opener.hold()
+        let sheet = Task { await harness.model.holdHerdrCore(on: pair.server.id) }
+        try await opener.waitForOpenings(2)
+
+        let saving = harness.model.submitSetup()
+        sheet.cancel()
+        await sheet.value
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(harness.model.isSetupActionInProgress)
+        XCTAssertNil(harness.model.connectionSetup?.startFailure)
+        var opened = await opener.opened
+        XCTAssertEqual(opened, 2, "the tap opened the link again")
+
+        await opener.release()
+        try await Self.serveListing(transport)
+        let home = try await CoreTest.request(transport, "machine.exec")
+        await transport.serve(HerdrCoreLinkTests.ranHome(home.id, "/home/lab"))
+        let run = try await CoreTest.request(transport, "terminal.run")
+        XCTAssertEqual(run.params["cwd"], .string("/home/lab"))
+        guard case .string(let space)? = run.params["labels"]?["herdr.space"], case .string(let tab)? = run.params["labels"]?["herdr.tab"]
+        else { return XCTFail("\(run.params)") }
+        await transport.serve(CoreTest.frame(3, HerdrCoreLinkTests.created("t5", space: space, tab: tab)) + CoreTest.reply(run.id, #"{"address":"t5"}"#))
+        _ = await saving.value
+
+        XCTAssertNil(harness.model.connectionSetup)
+        let session = try XCTUnwrap(harness.model.activeSessions.first)
+        XCTAssertEqual(session.target.workspace.core?.place, .space(space))
+        opened = await opener.opened
+        XCTAssertEqual(opened, 2)
+        let closed = await transport.isClosed
+        XCTAssertFalse(closed, "the link closed between the action and the session's screen")
+        let asks = try await CoreTest.requests(transport, "machine.exec")
+        XCTAssertEqual(asks.count, 1)
+        let runs = try await CoreTest.requests(transport, "terminal.run")
+        XCTAssertEqual(runs.count, 1)
+    }
+
+    /// Nothing is said on the sheet of a link that failed before Start. Start tries it once more and waits for that
+    /// try; one that fails leaves the sheet up with what was typed, saying why that try failed; each further Start is
+    /// one more try, and one that connects starts the session.
+    func testAHerdrCoreStartOnAFailedLinkTriesItOnceMoreAndSaysWhyItFailed() async throws {
+        let pair = makePasswordBackedServer()
+        let opener = FakeOpener()
+        try await Self.serveListing(await opener.bridge())
+        let printed = #"{"error":{"kind":"unavailable","message":"the core is stopping","hint":"stop it first"}}"#
+        await opener.bridge().finishServing(throwing: HerdrBridgeError.program(.failed(printed)))
+        await opener.fail(RemuxSSHConnectError.noSSHResponse)
+        let transport = await opener.bridge()
+        let harness = makeHarness(
+            servers: [pair.server],
+            identities: [pair.identity],
+            herdrCoreBridgeOpener: { _, _, _ in try await opener.open() }
+        )
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        await harness.model.load()
+        await harness.model.refreshSessionsAndWait(for: pair.server.id)
+        XCTAssertTrue(harness.model.beginNewWorkspace(for: pair.server.id))
+        harness.model.updateDraft {
+            $0.backend = .herdrCore
+            $0.herdrCoreSessionName = "notes"
+        }
+        let sheet = Task { await harness.model.holdHerdrCore(on: pair.server.id) }
+        addTeardownBlock { sheet.cancel() }
+        let failed = await waitUntil(timeout: 5) { harness.model.sessionDiscovery(for: pair.server.id).herdrCore.phase == .failed }
+        XCTAssertTrue(failed, "the sheet's link didn't fail")
+        XCTAssertNil(harness.model.connectionSetup?.startFailure)
+
+        _ = await harness.model.saveAndConnect()
+        var opened = await opener.opened
+        XCTAssertEqual(opened, 3)
+        let setup = try XCTUnwrap(harness.model.connectionSetup)
+        XCTAssertEqual(setup.startFailure, "Remux reached Build Host, but the SSH connection timed out.")
+        XCTAssertEqual(setup.draft.herdrCoreSessionName, "notes")
+        XCTAssertTrue(harness.model.activeSessions.isEmpty)
+
+        async let saved = harness.model.saveAndConnect()
+        try await Self.serveListing(transport)
+        let home = try await CoreTest.request(transport, "machine.exec")
+        await transport.serve(HerdrCoreLinkTests.ranHome(home.id, "/home/lab"))
+        let run = try await CoreTest.request(transport, "terminal.run")
+        guard case .string(let space)? = run.params["labels"]?["herdr.space"], case .string(let tab)? = run.params["labels"]?["herdr.tab"]
+        else { return XCTFail("\(run.params)") }
+        await transport.serve(CoreTest.frame(3, HerdrCoreLinkTests.created("t5", space: space, tab: tab)) + CoreTest.reply(run.id, #"{"address":"t5"}"#))
+        _ = await saved
+        opened = await opener.opened
+        XCTAssertEqual(opened, 4)
+        XCTAssertNil(harness.model.connectionSetup)
+        XCTAssertEqual(harness.model.activeSessions.first?.target.workspace.sessionName, "notes")
     }
 
     /// A named session opens on core's answer, keeping its name while the layout write that names it is on its way,
@@ -3263,7 +3368,7 @@ final class RemuxRootModelTests: XCTestCase {
         try await answerSecondLayoutRead(transport)
 
         async let saved = harness.model.saveAndConnect()
-        let home = try await CoreTest.request(transport, "machine.exec", index: 1)
+        let home = try await CoreTest.request(transport, "machine.exec")
         await transport.serve(HerdrCoreLinkTests.ranHome(home.id, "/home/lab"))
         let run = try await CoreTest.request(transport, "terminal.run")
         guard case .string(let made)? = run.params["labels"]?["herdr.space"], case .string(let tab)? = run.params["labels"]?["herdr.tab"]
@@ -3333,7 +3438,7 @@ final class RemuxRootModelTests: XCTestCase {
         try await answerSecondLayoutRead(transport)
 
         async let saved = harness.model.saveAndConnect()
-        let home = try await CoreTest.request(transport, "machine.exec", index: 1)
+        let home = try await CoreTest.request(transport, "machine.exec")
         await transport.serve(HerdrCoreLinkTests.ranHome(home.id, "/home/lab"))
         let run = try await CoreTest.request(transport, "terminal.run")
         guard case .string(let made)? = run.params["labels"]?["herdr.space"], case .string(let tab)? = run.params["labels"]?["herdr.tab"]
@@ -3389,7 +3494,7 @@ final class RemuxRootModelTests: XCTestCase {
         let transport = try await heldHerdrCore(harness, on: pair.server.id, transports: transports)
         try await answerSecondLayoutRead(transport)
         async let saved = harness.model.saveAndConnect()
-        let home = try await CoreTest.request(transport, "machine.exec", index: 1)
+        let home = try await CoreTest.request(transport, "machine.exec")
         await transport.serve(HerdrCoreLinkTests.ranHome(home.id, "/home/lab"))
         let run = try await CoreTest.request(transport, "terminal.run")
         guard case .string(let space)? = run.params["labels"]?["herdr.space"], case .string(let tab)? = run.params["labels"]?["herdr.tab"]
@@ -3522,7 +3627,7 @@ final class RemuxRootModelTests: XCTestCase {
         let transport = try await heldHerdrCore(harness, on: pair.server.id, transports: transports)
         try await answerSecondLayoutRead(transport)
         async let saved = harness.model.saveAndConnect()
-        let home = try await CoreTest.request(transport, "machine.exec", index: 1)
+        let home = try await CoreTest.request(transport, "machine.exec")
         await transport.serve(HerdrCoreLinkTests.ranHome(home.id, "/home/lab"))
         let run = try await CoreTest.request(transport, "terminal.run")
         XCTAssertEqual(run.params["cwd"], .string("/home/lab"))
@@ -5732,6 +5837,12 @@ final class RemuxRootModelTests: XCTestCase {
                 + CoreTest.reply(2, #"{"value":\#(layout),"version":1}"#)
         )
         return transport
+    }
+
+    /// Serves core's answers to a connection's hello, its subscription and its first read of the layout, which has no
+    /// spaces: the link lists once it reads them.
+    private nonisolated static func serveListing(_ transport: FakeBridgeTransport) async throws {
+        await transport.serve(try CoreTest.hello() + CoreTest.subscribed([]) + CoreTest.reply(2, #"{"value":{"spaces":[]},"version":1}"#))
     }
 
     /// A core link whose bridge ends with `failure`, as `connect` failing on the server ends it.

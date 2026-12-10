@@ -305,8 +305,8 @@ final class HerdrCoreLinkTests: XCTestCase {
         link.close()
     }
 
-    /// With no folder, a space starts in the home folder core said with the hello, else asks it then; where core
-    /// doesn't say it, nothing starts and the space says why.
+    /// With no folder, a space starts in the home folder core said with the hello, else asks it again when the hello's
+    /// ask didn't say it; where core doesn't say it, nothing starts and the space says why.
     func testANewSpaceWithNoFolderStartsInTheHomeFolder() async throws {
         let (link, transport) = try await Self.listedLink()
         await transport.serve(Self.ranHome(3, "/Users/can"))
@@ -338,6 +338,7 @@ final class HerdrCoreLinkTests: XCTestCase {
 
         let (homeless, third) = try await Self.listedLink()
         let failed = homeless.newSpace(named: "", in: nil)
+        await third.serve(Self.ranHome(3, "", code: 127))
         let again = try await CoreTest.request(third, "machine.exec", index: 1)
         await third.serve(Self.ranHome(again.id, "", code: 127))
         let outcome = await failed.value
@@ -345,6 +346,28 @@ final class HerdrCoreLinkTests: XCTestCase {
         let runs = try await CoreTest.requests(third, "terminal.run")
         XCTAssertEqual(runs.count, 0)
         homeless.close()
+    }
+
+    /// A space asked for before core answers the hello's ask for the home folder waits for that answer instead of
+    /// asking again: one `machine.exec` on the wire, and the start goes once it is answered.
+    func testANewSpaceBeforeTheHomeFolderIsSaidWaitsForTheHellosAsk() async throws {
+        let (link, transport) = try await Self.listedLink()
+        let made = link.newSpace(named: "", in: nil)
+        try await Task.sleep(for: .milliseconds(50))
+        let waiting = try await CoreTest.requests(transport)
+        XCTAssertEqual(waiting.filter { $0.method == "machine.exec" }.map(\.id), [3])
+        XCTAssertFalse(waiting.contains { $0.method == "terminal.run" }, "started before its folder was known")
+
+        await transport.serve(Self.ranHome(3, "/Users/can"))
+        let run = try await CoreTest.request(transport, "terminal.run")
+        XCTAssertEqual(run.params["cwd"], .string("/Users/can"))
+        guard case .string(let space)? = run.params["labels"]?["herdr.space"],
+              case .string(let tab)? = run.params["labels"]?["herdr.tab"] else { return XCTFail("\(run.params)") }
+        await transport.serve(CoreTest.reply(run.id, #"{"address":"t5"}"#) + CoreTest.frame(3, Self.created("t5", space: space, tab: tab)))
+        guard case .made(_, _, folder: "/Users/can") = await made.value else { return XCTFail("no space in the home folder") }
+        let asks = try await CoreTest.requests(transport, "machine.exec")
+        XCTAssertEqual(asks.count, 1)
+        link.close()
     }
 
     /// A start core refuses for good in the folder followed, as it refuses one that is gone, goes once more in the home
