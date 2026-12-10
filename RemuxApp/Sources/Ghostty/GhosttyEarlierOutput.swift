@@ -28,8 +28,7 @@ struct GhosttyEarlierOutputButton: View {
             Label {
                 Text(isLoading ? "Loading Earlier Output" : "Retry Loading Earlier Output")
             } icon: {
-                // The arrow keeps the circle's size, which grows with the text size, while the spinner shows in its
-                // place.
+                // The arrow keeps the circle's size while the spinner shows in its place.
                 Image(systemName: "arrow.clockwise")
                     .opacity(isLoading ? 0 : 1)
                     .overlay {
@@ -39,7 +38,7 @@ struct GhosttyEarlierOutputButton: View {
         }
         .labelStyle(.iconOnly)
         .buttonBorderShape(.circle)
-        // Regular is smaller than a 44 pt touch target at the default text size.
+        // Regular is smaller than a 44 pt touch target.
         .controlSize(.large)
         .modifier(GhosttyFloatingButtonStyle(shape: Circle()))
         // While a load is on its way, the circle only shows it: not a button, its touches the terminal's.
