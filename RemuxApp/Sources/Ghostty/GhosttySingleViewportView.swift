@@ -789,8 +789,7 @@ private final class GhosttyCompositeViewportContainerView: UIView,
             self?.refreshLocalSelectionGeometry()
         }
         arrowSurface = surface
-        // Window coordinates: the window turns with the screen and never slides, while this canvas slides with the
-        // keyboard. A recognizer's location in nil stays in the screen's portrait frame after a rotation.
+        // The window turns with the screen, unlike nil, and stays put while this canvas slides with the keyboard.
         driver.begin(
             owner: self,
             at: recognizer.location(in: window),

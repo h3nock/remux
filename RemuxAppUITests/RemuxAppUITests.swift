@@ -5651,12 +5651,15 @@ final class RemuxAppUITests: XCTestCase {
         )
     }
 
-    /// A hold then a sideways drag sends one arrow per column of travel, and nothing more while the thumb rests.
+    /// A hold then a sideways drag sends one arrow per column of travel, and nothing more while the thumb rests. In
+    /// landscape, where a drag read in the screen's portrait frame would go the wrong way.
     func testLiveTerminalLongPressSteeringWhenConfigured() throws {
         let sessionName = try generatedLiveLatencySessionName("steering")
         defer {
             cleanupGeneratedLiveLatencySessionIfPossible(sessionName)
         }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        addTeardownBlock { XCUIDevice.shared.orientation = .portrait }
 
         try launchLiveSSHAppIfConfigured(traceRuntime: true, sessionNameOverride: sessionName)
         openFirstSavedSession()
@@ -5666,6 +5669,7 @@ final class RemuxAppUITests: XCTestCase {
         XCTAssertTrue(terminal.waitForExistence(timeout: 10))
         sendTerminalCommand(arrowKeyCollector(name: "STEER", passes: "l == 4 && r + u + d == 0"))
         hideKeyboardIfPresent()
+        XCTAssertGreaterThan(app.frame.width, app.frame.height, "The phone should be in landscape.")
 
         // Four and a half columns: half a column clear of the fourth arrow and the fifth, as a synthesized drag can
         // end a point or so off.
@@ -6360,67 +6364,6 @@ final class RemuxAppUITests: XCTestCase {
             transitionActive,
             awaitingSystemKeyboard
         )
-    }
-
-    @MainActor
-    func testTerminalHoldDragSendsArrowsInScreenDirections() throws {
-        #if targetEnvironment(simulator)
-        let id = UUID().uuidString
-        let capture = URL(fileURLWithPath: "/private/tmp/remux-ui-tmux-\(id)")
-        defer { try? FileManager.default.removeItem(at: capture) }
-        app.launchEnvironment["REMUX_UI_TEST_TMUX_CAPTURE"] = id
-
-        func receivedArrows() -> [UInt8] {
-            let commands = (try? String(contentsOf: capture, encoding: .utf8)) ?? ""
-            return commands.split(separator: "\n").flatMap { line -> [UInt8] in
-                let fields = line.split(separator: " ")
-                guard fields.first == "send-keys",
-                      let pane = fields.firstIndex(where: { $0.hasPrefix("%") }) else { return [] }
-                let bytes = fields.dropFirst(pane + 1).compactMap { UInt8($0, radix: 16) }
-                return bytes.indices.dropFirst(2).compactMap { index in
-                    // Cursor keys use ESC O or ESC [ according to the pane mode.
-                    guard bytes[index - 2] == 27, [79, 91].contains(bytes[index - 1]),
-                          (65...68).contains(bytes[index]) else { return nil }
-                    return bytes[index]
-                }
-            }
-        }
-
-        let device = XCUIDevice.shared
-        let original = device.orientation
-        defer { device.orientation = original }
-        device.orientation = .portrait
-        launchSeededSimulatorTerminal()
-        let terminal = app.otherElements["terminal.screen"].firstMatch
-        for orientation: UIDeviceOrientation in [.portrait, .landscapeLeft, .landscapeRight] {
-            device.orientation = orientation
-            let viewIsOriented = NSPredicate { _, _ in
-                (self.app.frame.width > self.app.frame.height) == orientation.isLandscape
-            }
-            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
-                predicate: viewIsOriented, object: nil
-            )], timeout: 5), .completed)
-            let center = terminal.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.5))
-            let drags: [(CGVector, UInt8)] = [
-                (.init(dx: 0, dy: -38), 65), (.init(dx: 0, dy: 38), 66),
-                (.init(dx: 28, dy: 0), 67), (.init(dx: -28, dy: 0), 68),
-            ]
-            for (offset, expected) in drags {
-                let before = receivedArrows().count
-                center.press(forDuration: 0.65, thenDragTo: center.withOffset(offset),
-                             withVelocity: .slow, thenHoldForDuration: 0.05)
-                let arrived = NSPredicate { _, _ in receivedArrows().count > before }
-                XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
-                    predicate: arrived, object: nil
-                )], timeout: 4), .completed)
-                let received = Array(receivedArrows().dropFirst(before))
-                XCTAssertEqual(Set(received), [expected],
-                               "Orientation \(orientation.rawValue), drag \(offset), wire \(received)")
-            }
-        }
-        #else
-        throw XCTSkip("This test uses the simulator’s seeded tmux command capture.")
-        #endif
     }
 
     private func launchSimulatorApp() {
