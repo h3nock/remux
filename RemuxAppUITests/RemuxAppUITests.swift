@@ -5651,12 +5651,15 @@ final class RemuxAppUITests: XCTestCase {
         )
     }
 
-    /// A hold then a sideways drag sends one arrow per column of travel, and nothing more while the thumb rests.
+    /// A hold then a sideways drag sends one arrow per column of travel, and nothing more while the thumb rests. In
+    /// landscape, where a drag read in the screen's portrait frame would go the wrong way.
     func testLiveTerminalLongPressSteeringWhenConfigured() throws {
         let sessionName = try generatedLiveLatencySessionName("steering")
         defer {
             cleanupGeneratedLiveLatencySessionIfPossible(sessionName)
         }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        addTeardownBlock { XCUIDevice.shared.orientation = .portrait }
 
         try launchLiveSSHAppIfConfigured(traceRuntime: true, sessionNameOverride: sessionName)
         openFirstSavedSession()
@@ -5666,6 +5669,7 @@ final class RemuxAppUITests: XCTestCase {
         XCTAssertTrue(terminal.waitForExistence(timeout: 10))
         sendTerminalCommand(arrowKeyCollector(name: "STEER", passes: "l == 4 && r + u + d == 0"))
         hideKeyboardIfPresent()
+        XCTAssertGreaterThan(app.frame.width, app.frame.height, "The phone should be in landscape.")
 
         // Four and a half columns: half a column clear of the fourth arrow and the fifth, as a synthesized drag can
         // end a point or so off.
