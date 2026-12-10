@@ -123,7 +123,7 @@ final class GhosttyManagedSurface {
     var onRendererRecoveryChange: (() -> Void)?
     /// Set by the scroll container showing the surface, to keep the rows on screen where they are as rows are added
     /// above the oldest (`rowsWereAddedAbove`).
-    var onRowsAddedAbove: ((_ count: UInt64, _ top: UInt64) -> Void)?
+    var onRowsAddedAbove: ((_ count: UInt64) -> Void)?
     /// Set by the scroll container showing the surface while a person's scroll holds it past its top edge: rows added
     /// above then would fight UIKit's stretch or spring, so the surface's owner keeps them until this clears
     /// (`onRowsAboveMayLand`).
@@ -239,13 +239,12 @@ final class GhosttyManagedSurface {
     }
 
     /// The terminal took `count` rows above its oldest, keeping the rows it showed on its rows: its renderer draws them,
-    /// and the scroll container showing it moves with them, so they stay where they are on screen. `top` named the
-    /// history's oldest row before (`ghostty_terminal_rows_info_s.top`), as a picture drawn before them does.
-    func rowsWereAddedAbove(_ count: UInt64, belowTop top: UInt64) {
+    /// and the scroll container showing it moves with them, so they stay where they are on screen.
+    func rowsWereAddedAbove(_ count: UInt64) {
         guard count > 0 else { return }
         if rendererIsAvailable { controlSurface.terminalChanged() }
         guard let onRowsAddedAbove else { return refreshInteractionState() }
-        onRowsAddedAbove(count, top)
+        onRowsAddedAbove(count)
     }
 
     func prepareForPermanentRemoval() {

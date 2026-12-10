@@ -1663,7 +1663,7 @@ final class HerdrCoreScreenModel {
         let added = terminal.prepend(join.rows, offset: join.offset, from: source, expectedTop: top)
         if added.rows > 0 {
             if let managed = surface?.renderer.managedSurface, surface?.terminal === terminal {
-                managed.rowsWereAddedAbove(UInt64(added.rows), belowTop: top)
+                managed.rowsWereAddedAbove(UInt64(added.rows))
             }
             attempt.leftAt = attempt.leftAt.map {
                 GhosttyPaneScrollPosition(row: $0.row + UInt64(added.rows), cellOffset: $0.cellOffset)

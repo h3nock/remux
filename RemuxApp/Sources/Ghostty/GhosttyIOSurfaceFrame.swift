@@ -30,56 +30,25 @@ struct GhosttyIOSurfaceFrame: Sendable {
         return layers.count == 1 ? layers[0] : nil
     }
 
-    /// What GhosttyKit published with the frame a layer shows (`FrameRows`).
-    struct PublishedRows: Equatable {
-        /// The cursor's row and the bottom of the lowest row holding anything, in the layer's points from its top
-        /// edge; each nil when the frame has none.
-        var cursor: ClosedRange<CGFloat>?
-        var contentBottom: CGFloat?
-        /// The rows of the primary screen's history the frame shows; nil for a frame of the alternate screen.
-        var place: Place?
-    }
-
-    /// Where a frame's first row is in the primary screen's history: `row` rows below the oldest row `top` names (the
-    /// `top` of `ghostty_terminal_read_rows`, which rows added above or the oldest ones pruned replace), with
-    /// `rowOffset` of it, in rows, scrolled away above the frame's top edge.
-    struct Place: Equatable {
-        var top: UInt64
-        var row: UInt64
-        var rowOffset: CGFloat
-    }
-
-    /// The rows GhosttyKit published with the frame this layer shows; nil before the first frame. GhosttyKit sets them
-    /// on the layer in the same main-thread step that sets `contents`, as 40 bytes read by offset: three Float32 values
-    /// in surface pixels, -1 for none (the cursor's top and bottom, the content's bottom), a UInt32 layout version
-    /// (2), then the history's top and the rows above the frame (UInt64 each), the part of a row scrolled away
-    /// (Float32) and the screen (UInt32, 0 the primary).
-    static func publishedRows(in layer: CALayer) -> PublishedRows? {
-        publishedRows(layer.value(forKey: publishedRowsKey) as? Data, scale: layer.contentsScale)
-    }
-
-    static func publishedRows(_ data: Data?, scale: CGFloat) -> PublishedRows? {
-        guard let data, data.count >= 40 else { return nil }
-        return data.withUnsafeBytes { raw -> PublishedRows? in
-            guard raw.loadUnaligned(fromByteOffset: 12, as: UInt32.self) == 2 else { return nil }
-            let cursorTop = raw.loadUnaligned(fromByteOffset: 0, as: Float32.self)
-            let cursorBottom = raw.loadUnaligned(fromByteOffset: 4, as: Float32.self)
-            let contentBottom = raw.loadUnaligned(fromByteOffset: 8, as: Float32.self)
-            let scale = max(scale, 1)
-            // A row scrolled partly off the top starts above 0, so a cursor is told apart from none (-1 and -1) by its
-            // height.
-            return PublishedRows(
-                cursor: cursorBottom > cursorTop ? CGFloat(cursorTop) / scale...CGFloat(cursorBottom) / scale : nil,
-                contentBottom: contentBottom > 0 ? CGFloat(contentBottom) / scale : nil,
-                place: raw.loadUnaligned(fromByteOffset: 36, as: UInt32.self) == 0
-                    ? Place(
-                        top: raw.loadUnaligned(fromByteOffset: 16, as: UInt64.self),
-                        row: raw.loadUnaligned(fromByteOffset: 24, as: UInt64.self),
-                        rowOffset: CGFloat(raw.loadUnaligned(fromByteOffset: 32, as: Float32.self))
-                    )
-                    : nil
-            )
+    /// The rows GhosttyKit published with the frame this layer shows: the cursor's row and the bottom of the lowest
+    /// row holding anything, in the layer's points from its top edge; each nil when the frame has none. Nil before
+    /// the first frame. GhosttyKit sets them on the layer in the same main-thread step that sets `contents`, as 16
+    /// bytes: three Float32 values in surface pixels, -1 for none, then a UInt32 layout version.
+    static func publishedRows(in layer: CALayer) -> (cursor: ClosedRange<CGFloat>?, contentBottom: CGFloat?)? {
+        guard let data = layer.value(forKey: publishedRowsKey) as? Data, data.count >= 16 else { return nil }
+        let values = data.withUnsafeBytes { raw in
+            (raw.loadUnaligned(fromByteOffset: 0, as: Float32.self),
+             raw.loadUnaligned(fromByteOffset: 4, as: Float32.self),
+             raw.loadUnaligned(fromByteOffset: 8, as: Float32.self),
+             raw.loadUnaligned(fromByteOffset: 12, as: UInt32.self))
         }
+        guard values.3 == 1 else { return nil }
+        let scale = max(layer.contentsScale, 1)
+        // A row scrolled partly off the top starts above 0, so a cursor is told apart from none (-1 and -1) by its height.
+        let cursor: ClosedRange<CGFloat>? = values.1 > values.0
+            ? CGFloat(values.0) / scale...CGFloat(values.1) / scale
+            : nil
+        return (cursor, values.2 > 0 ? CGFloat(values.2) / scale : nil)
     }
 
     /// The layer key GhosttyKit sets the rows on, only when they differ from the frame before.
@@ -209,32 +178,17 @@ struct GhosttyIOSurfaceFrame: Sendable {
     }
 }
 
-/// Calls `onChange` when GhosttyKit publishes rows on a renderer layer that differ from the last in the part followed.
-/// GhosttyKit sets them on the main thread, in the same step that sets the frame's picture, so a move made in
-/// `onChange` shows with that picture. A frame that scrolls publishes a new place, so following the cursor and the
-/// content's bottom alone leaves a scroll at a comparison per frame.
+/// Calls `onChange` when GhosttyKit publishes different rows on a renderer layer. GhosttyKit sets them on the main
+/// thread, in the same step that sets the frame's picture, so a move made in `onChange` shows with that picture.
 final class GhosttyFrameRowsObserver: NSObject {
-    enum Part {
-        /// The cursor and the content's bottom.
-        case extent
-        /// The rows of the history the frame shows.
-        case place
-    }
-
     let layer: CALayer
-    private let part: Part
-    private let onChange: @MainActor (GhosttyIOSurfaceFrame.PublishedRows?) -> Void
-    private var rows: GhosttyIOSurfaceFrame.PublishedRows?
+    private let onChange: @MainActor () -> Void
+    private var rows: Data?
 
-    init(
-        layer: CALayer,
-        following part: Part,
-        onChange: @escaping @MainActor (GhosttyIOSurfaceFrame.PublishedRows?) -> Void
-    ) {
+    init(layer: CALayer, onChange: @escaping @MainActor () -> Void) {
         self.layer = layer
-        self.part = part
         self.onChange = onChange
-        rows = GhosttyIOSurfaceFrame.publishedRows(in: layer)
+        rows = layer.value(forKey: GhosttyIOSurfaceFrame.publishedRowsKey) as? Data
         super.init()
         layer.addObserver(self, forKeyPath: GhosttyIOSurfaceFrame.publishedRowsKey, options: [.new], context: nil)
     }
@@ -250,16 +204,10 @@ final class GhosttyFrameRowsObserver: NSObject {
         context: UnsafeMutableRawPointer?
     ) {
         // A layer notifies twice for each value set on a key it stores.
-        let rows = GhosttyIOSurfaceFrame.publishedRows(change?[.newKey] as? Data, scale: layer.contentsScale)
-        let changed = switch part {
-        case .extent: rows?.cursor != self.rows?.cursor || rows?.contentBottom != self.rows?.contentBottom
-            || (rows == nil) != (self.rows == nil)
-        case .place: rows?.place != self.rows?.place || (rows == nil) != (self.rows == nil)
-        }
+        let rows = change?[.newKey] as? Data
+        guard rows != self.rows else { return }
         self.rows = rows
-        guard changed else { return }
         let onChange = onChange
-        // `onChange` may let go of this observer, which stays until the call returns.
-        withExtendedLifetime(self) { MainActor.assumeIsolated { onChange(rows) } }
+        MainActor.assumeIsolated { onChange() }
     }
 }
