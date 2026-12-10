@@ -2485,6 +2485,74 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(attaches.count, 4, "a failed try started again by itself")
     }
 
+    /// One request starts again by itself once: the start again that a second new width undoes too, as two turns of the
+    /// phone during a slow load, waits for the reader's scroll, offered as before, since nothing failed.
+    func testALoadUndoneTwiceStartsAgainByItselfOnce() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
+        let managed = try XCTUnwrap(shown.managedSurface)
+        try await Self.waitUntil("no load was offered") { managed.earlierOutput == .offered }
+        let first = try await Self.call(harness.transport, "terminal.attach")
+        let columns = try XCTUnwrap(first.params["cols"] as? Int), rows = try XCTUnwrap(first.params["rows"] as? Int)
+        managed.scrollToPosition(row: 100, cellOffset: 0)
+
+        managed.loadEarlierOutput()
+        _ = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        await harness.transport.serve(CoreTest.frame(3, Self.sized(6, columns: UInt16(columns + 10), rows: UInt16(rows))))
+        let again = try await Self.call(harness.transport, "terminal.attach", index: 2)
+        XCTAssertEqual(again.params["cols"] as? Int, columns + 10)
+        await harness.transport.serve(CoreTest.frame(3, Self.sized(7, columns: UInt16(columns), rows: UInt16(rows))))
+        try await Self.waitUntil("core's second width didn't come") { harness.model.grid?.columns == UInt16(columns) }
+        try await Task.sleep(for: .milliseconds(300))
+        var attaches = try await Self.calls(harness.transport, "terminal.attach")
+        XCTAssertEqual(attaches.count, 3, "a start again that a new width undid started again by itself")
+        XCTAssertEqual(managed.earlierOutput, .offered)
+
+        // The reader's next request has its own start again.
+        managed.loadEarlierOutput()
+        _ = try await Self.call(harness.transport, "terminal.attach", index: 3)
+        await harness.transport.serve(CoreTest.frame(3, Self.sized(8, columns: UInt16(columns + 10), rows: UInt16(rows))))
+        _ = try await Self.call(harness.transport, "terminal.attach", index: 4)
+        attaches = try await Self.calls(harness.transport, "terminal.attach")
+        XCTAssertEqual(attaches.count, 5)
+    }
+
+    /// Each terminal's load is its own: one asked for on another terminal while the first's is still on its way lands
+    /// in that terminal, and the first's, answered after, in the first, kept off screen.
+    func testTwoTerminalsLoadsOnTheirWayAtOnceLandEachInItsOwn() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4, picture: Self.rows(3_001...6_000))
+        let managed = try XCTUnwrap(shown.managedSurface)
+        try await Self.waitUntil("no load was offered") { managed.earlierOutput == .offered }
+        let one = try XCTUnwrap(harness.model.surface?.terminal)
+        let oneTotal = try XCTUnwrap(one.readRows()).total
+        managed.loadEarlierOutput()
+        let oneLoad = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        XCTAssertEqual(oneLoad.params["terminal"] as? String, "t1")
+
+        harness.model.show("t2", by: .sheet)
+        let second = try await Self.call(harness.transport, "terminal.attach", index: 2)
+        await Self.answer(second, on: harness.transport, channel: 10, Self.rows(3_001...6_000), address: "t2")
+        try await Self.waitUntil("t2 didn't come on screen offering a load") {
+            harness.model.surface?.address == "t2" && harness.model.surface?.renderer.managedSurface?.earlierOutput == .offered
+        }
+        let two = try XCTUnwrap(harness.model.surface?.terminal)
+        let twoTotal = try XCTUnwrap(two.readRows()).total
+        try XCTUnwrap(harness.model.surface?.renderer.managedSurface).loadEarlierOutput()
+        let twoLoad = try await Self.call(harness.transport, "terminal.attach", index: 3)
+        XCTAssertEqual(twoLoad.params["terminal"] as? String, "t2")
+        XCTAssertEqual(one.readRows()?.total, oneTotal)
+
+        await Self.answer(twoLoad, on: harness.transport, channel: 11, Self.rows(1_001...6_000), address: "t2")
+        try await Self.waitUntil("t2's load didn't land") { two.readRows()?.total == twoTotal + 2_000 }
+        XCTAssertEqual(one.readRows()?.total, oneTotal, "t2's rows went to t1")
+        await Self.answer(oneLoad, on: harness.transport, channel: 12, Self.rows(1_001...6_000))
+        try await Self.waitUntil("t1's load didn't land") { one.readRows()?.total == oneTotal + 2_000 }
+        XCTAssertEqual(two.readRows()?.total, twoTotal + 2_000)
+        let attaches = try await Self.calls(harness.transport, "terminal.attach")
+        XCTAssertEqual(attaches.count, 4)
+    }
+
     /// Rows that wait for a pull past the top edge land as the screen goes to another terminal, under the picture left,
     /// so the terminal kept offers loads again on return instead of waiting on a pull that will never end.
     func testRowsWaitingOnAPullLandAsTheScreenGoesElsewhere() async throws {
