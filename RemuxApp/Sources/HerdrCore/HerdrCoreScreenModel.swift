@@ -109,6 +109,26 @@ final class HerdrCoreScreenModel {
         /// The rows the keyboard gives its program while that program is full screen (`reconcileKeyboardRows`), nil for
         /// the screen's own: each terminal's own, so the one the screen goes to never hears another's.
         var keyboardRows: UInt16?
+        /// Core's pictures begin with CAN, as that attach's did.
+        var marksPictures = false
+        /// The rows of history its terminal held once core's whole picture was in (`HerdrCorePane.Event.pictured`);
+        /// nil until then.
+        var pictureHistory: UInt64?
+        /// Its terminal holds all the history it will: a load found core holds nothing older, or the terminal's limit
+        /// stopped one.
+        var holdsAllHistory = false
+        /// The step whose full reply brought nothing older than its terminal held: the next load asks for more.
+        var stepAddingNothing: Int?
+        /// A load for it couldn't be done: none starts by itself again while it lasts, but for one a change of the
+        /// terminal undid (`reloads`), so a link or a picture that keeps failing isn't asked again at every return to the
+        /// top.
+        var loadFailed = false
+        /// A load of earlier output for its terminal, on screen or kept, until its rows land or the attach ends.
+        var load: Load?
+        /// A change of its terminal undid a load that wasn't itself a start again, a new width or a program's alternate
+        /// screen as its rows came (`loadUndone`): the next starts by itself if, once the terminal offers one again, its
+        /// reader is still near the top (`reconcileEarlierOutput`).
+        var reloads = false
 
         init(
             generation: UInt64,
@@ -186,6 +206,7 @@ final class HerdrCoreScreenModel {
     private(set) var measurement: GhosttyTerminalViewportMeasurement?
     /// The rows above the software keyboard while it is up.
     private var keyboardTargetRows: UInt16?
+    /// The attach of the terminal on screen or going there.
     private var attempt: Attempt?
     /// Attaches of terminals the screen left while the session is on screen, still attached and off screen, the one
     /// left last at the end (`keep`).
@@ -416,6 +437,7 @@ final class HerdrCoreScreenModel {
     private func leave(_ attempt: Attempt) {
         if self.attempt === attempt { self.attempt = nil }
         kept.removeAll { $0 === attempt }
+        dropLoad(of: attempt, because: "left")
         if let incoming, incoming.terminal === attempt.terminal {
             self.incoming = nil
             close(incoming.renderer)
@@ -425,7 +447,7 @@ final class HerdrCoreScreenModel {
 
     /// Takes the screen off its attach but keeps it attached, off screen (`HerdrCorePane.hide()`): its picture stays
     /// until the next terminal has drawn, one not on screen yet goes, and the attach kept longest goes past
-    /// `keptLimit`. One whose stream ended has nothing to keep.
+    /// `keptLimit`. One whose stream ended has nothing to keep. A load on its way goes on, and its rows land off screen.
     private func keep(_ attempt: Attempt) {
         guard attempt.ending == nil else { return leave(attempt) }
         self.attempt = nil
@@ -436,6 +458,8 @@ final class HerdrCoreScreenModel {
         if let shown = surface, shown.terminal === attempt.terminal, let scrolled = shown.renderer.managedSurface?.scrollState {
             attempt.leftAt = GhosttyPaneScrollGeometry.position(for: scrolled)
         }
+        // Rows that waited for the view to come back from past its top edge land now (`land`).
+        if let load = attempt.load, let brought = load.waiting { land(brought, for: load) }
         attempt.pane.hide()
         kept.append(attempt)
         while kept.count > Self.keptLimit {
@@ -507,6 +531,8 @@ final class HerdrCoreScreenModel {
             pane: pane,
             grid: (geometry.columns, geometry.rows)
         )
+        // The attach it replaces, of the same terminal, ended or ends with its connection.
+        if let replaced = self.attempt { dropLoad(of: replaced, because: "left") }
         self.attempt = attempt
         Task { [weak self] in
             async let run: Void = pane.run()
@@ -531,8 +557,13 @@ final class HerdrCoreScreenModel {
             remembered = attempt.address
             onShown(attempt.address)
             createRenderer(over: terminal, for: attempt)
+        case .pictured(let history, let marksPictures):
+            attempt.pictureHistory = history
+            attempt.marksPictures = marksPictures
+            reconcileEarlierOutput()
+            return
         case .resized(let columns, let rows):
-            attempt.grid = (columns, rows)
+            gridChanged(attempt, columns: columns, rows: rows)
             attachedSurface?.grid = (columns, rows)
             attachedSurface?.renderer.refreshInteractionState()
             updatePane()
@@ -545,6 +576,7 @@ final class HerdrCoreScreenModel {
             // changes nothing else the screen shows.
             attachedSurface?.renderer.refreshInteractionState()
             reconcileProgramKeyboardRows()
+            reconcileEarlierOutput()
             return
         case .copied(let text):
             // As the desktop writes its clipboard, without a notice (app `terminal.rs` `ingest`).
@@ -552,6 +584,7 @@ final class HerdrCoreScreenModel {
             return
         case .ended(let ending):
             attempt.ending = ending
+            dropLoad(of: attempt, because: "ended")
             switch ending {
             case .detached, .lost:
                 // The link says what happened to the connection.
@@ -593,14 +626,18 @@ final class HerdrCoreScreenModel {
         case .terminal(let terminal, let columns, let rows):
             attempt.terminal = terminal
             attempt.grid = (columns, rows)
+        case .pictured(let history, let marksPictures):
+            attempt.pictureHistory = history
+            attempt.marksPictures = marksPictures
         case .resized(let columns, let rows):
-            attempt.grid = (columns, rows)
+            gridChanged(attempt, columns: columns, rows: rows)
         case .changed:
             break
         case .copied(let text):
             _ = clipboard.write(text)
         case .ended(let ending):
             attempt.ending = ending
+            dropLoad(of: attempt, because: "ended")
             kept.removeAll { $0 === attempt }
             GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "keptEnded", fields: [
                 "terminal": attempt.address, "ending": String(describing: ending),
@@ -1323,6 +1360,7 @@ final class HerdrCoreScreenModel {
         let attempts = [attempt].compactMap { $0 } + kept
         attempt = nil
         kept.removeAll()
+        for attempt in attempts { dropLoad(of: attempt, because: "stopped") }
         for surface in [surface, incoming].compactMap({ $0 }) + retired {
             close(surface.renderer)
         }
@@ -1445,6 +1483,239 @@ final class HerdrCoreScreenModel {
     private func write(_ bytes: Data, to pane: HerdrCorePane) -> Bool {
         guard isInputAvailable, attempt?.pane === pane else { return false }
         return pane.send(bytes)
+    }
+
+    // MARK: - Earlier output
+
+    /// A load of earlier output for an attach's terminal: a fetch of more of its history than the terminal holds
+    /// (`HerdrCoreHistoryFetch`), whose rows above the terminal's oldest are found off the main thread
+    /// (`HerdrCoreEarlierOutput.join`) and then added there (`land`).
+    private final class Load {
+        let attempt: Attempt
+        /// The rows of history it asked core for.
+        let asked: Int
+        /// It is the one start again of a load a change of its terminal undid (`Attempt.reloads`).
+        let isRestart: Bool
+        var task: Task<Void, Never>?
+        /// What it brought, kept while the terminal's view holds rows above (`GhosttyManagedSurface.holdsRowsAbove`).
+        var waiting: Brought?
+
+        init(attempt: Attempt, asked: Int, isRestart: Bool) {
+            self.attempt = attempt
+            self.asked = asked
+            self.isRestart = isRestart
+        }
+    }
+
+    /// What a load brought, ready to land.
+    private enum Brought: Sendable {
+        /// The fetch's terminal, where the terminal on screen's history is in it, the terminal on screen's oldest row
+        /// as the load began (`HerdrTerminalRows.top`), and whether core held nothing older than the fetch brought.
+        case rows(HerdrRetainedTerminal, HerdrCoreEarlierOutput.Join, top: UInt64, holdsAll: Bool)
+        /// The load couldn't be done, for the trace.
+        case failed(String)
+        /// The terminal on screen's oldest row went or moved during the load, as at its history's limit: the rows it
+        /// brought have no place to go, and it is offered again.
+        case dropped
+    }
+
+    /// What the top of the terminal on screen offers (`GhosttyManagedSurface.earlierOutput`): a load on its way, or one
+    /// a person's scroll near the top starts while core may hold older output than the terminal does, and a step brings
+    /// more than a screen of it (`HerdrCoreEarlierOutput.step`), unless one failed on this attach; nothing while a
+    /// program shows its alternate screen, which has no history, nor once the terminal holds all it will.
+    var earlierOutput: GhosttyEarlierOutput? {
+        guard let attempt, let surface, attempt.terminal === surface.terminal, failure == nil,
+              let state = surface.renderer.interactionState, !state.alternateScreen
+        else { return nil }
+        if attempt.load != nil { return .loading }
+        let scroll = state.scrollState
+        guard !attempt.holdsAllHistory, let pictureHistory = attempt.pictureHistory,
+              !HerdrCoreEarlierOutput.holdsAll(pictureHistory: pictureHistory, asked: HerdrCorePane.historyRows, screenRows: scroll.len),
+              HerdrCoreEarlierOutput.step(holding: scroll.total - scroll.len, screenRows: scroll.len, after: attempt.stepAddingNothing) != nil
+        else { return nil }
+        return attempt.loadFailed ? .failed : .offered
+    }
+
+    /// The control on the terminal on screen shows what it offers now.
+    private func reconcileEarlierOutput() {
+        guard let managed = surface?.renderer.managedSurface else { return }
+        let offer = earlierOutput
+        // The terminal's accessibility action follows the offer (`loadFocusedPaneEarlierOutput`), which the terminal's
+        // output changes too, as a program leaves its alternate screen.
+        if managed.earlierOutput != offer { terminalScreenAdapter.objectWillChange.send() }
+        managed.earlierOutput = offer
+        managed.onLoadEarlierOutput = { [weak self] in self?.loadEarlierOutput() }
+        managed.onRowsAboveMayLand = { [weak self] in
+            guard let self, let load = self.attempt?.load, let brought = load.waiting else { return }
+            self.land(brought, for: load)
+        }
+        // Once, if the reader is still where a scroll starts a load (`GhosttyPaneScrollContainerView`) as the terminal
+        // offers one again, a try from the circle too: the person asked for it.
+        if let attempt, attempt.reloads, let offer, offer != .loading {
+            if managed.scrollState.offset >= GhosttyEarlierOutput.lead {
+                attempt.reloads = false
+            } else if isInputAvailable {
+                loadEarlierOutput()
+            }
+        }
+    }
+
+    /// Loads the next step of the terminal on screen's history while it offers one (`earlierOutput`), on the attach's
+    /// own connection. Nothing is asked while the terminal isn't live on the link, whose own state on screen says
+    /// enough.
+    func loadEarlierOutput() {
+        guard !stopped, let offer = earlierOutput, offer != .loading, let attempt, let surface,
+              let terminal = attempt.terminal, let state = surface.renderer.interactionState?.scrollState,
+              let step = HerdrCoreEarlierOutput.step(
+                  holding: state.total - state.len, screenRows: state.len, after: attempt.stepAddingNothing
+              )
+        else { return }
+        guard isInputAvailable, case .connected(let connected)? = link?.state, connected.generation == attempt.generation
+        else {
+            GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "load", fields: ["asked": "false"])
+            return
+        }
+        let load = Load(attempt: attempt, asked: step, isRestart: attempt.reloads)
+        attempt.load = load
+        attempt.reloads = false
+        GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "load", fields: [
+            "terminal": attempt.address, "history": "\(step)", "held": "\(state.total - state.len)",
+        ])
+        let connection = connected.connection, address = attempt.address, grid = attempt.grid
+        let marksPictures = attempt.marksPictures
+        load.task = Task { [weak self] in
+            let brought = await Self.bring(
+                step, of: terminal, address: address, grid: grid, marksPictures: marksPictures, on: connection
+            )
+            self?.land(brought, for: load)
+        }
+        didChange()
+    }
+
+    /// Fetches `asked` rows of the terminal's history and finds where the history `terminal` holds now is in them, off
+    /// the main thread.
+    private nonisolated static func bring(
+        _ asked: Int,
+        of terminal: HerdrRetainedTerminal,
+        address: String,
+        grid: (columns: UInt16, rows: UInt16),
+        marksPictures: Bool,
+        on connection: HerdrCoreConnection
+    ) async -> Brought {
+        // The history to find, with the oldest row it starts at, as one read.
+        guard let held = terminal.readRows() else { return .failed("unreadable") }
+        let source: HerdrRetainedTerminal
+        do {
+            source = try await HerdrCoreHistoryFetch.fetch(
+                address, history: asked, grid: grid, marksPictures: marksPictures, on: connection
+            )
+        } catch {
+            return .failed("\(error)")
+        }
+        guard let fetched = source.readRows(), let now = terminal.readRows() else { return .failed("unreadable") }
+        guard now.top == held.top else { return .dropped }
+        let heldRows = HerdrCoreEarlierOutput.Rows(held.text), fetchedRows = HerdrCoreEarlierOutput.Rows(fetched.text)
+        guard heldRows.count == held.total, fetchedRows.count == fetched.total,
+              let join = HerdrCoreEarlierOutput.join(
+                  held: heldRows, historyRows: held.historyRows, inkNow: HerdrCoreEarlierOutput.Rows(now.text).ink.count,
+                  in: fetchedRows
+              )
+        else { return .failed("noPlace") }
+        let holdsAll = HerdrCoreEarlierOutput.holdsAll(
+            pictureHistory: UInt64(fetched.historyRows), asked: asked, screenRows: UInt64(fetched.screenRows)
+        )
+        return .rows(source, join, top: held.top, holdsAll: holdsAll)
+    }
+
+    /// Adds the rows a load brought above the terminal's oldest, in one turn with the scroll container's move that
+    /// keeps the rows on screen where they are (`GhosttyManagedSurface.rowsWereAddedAbove`), or off screen, where a
+    /// kept terminal goes back to the rows it was left at. The terminal changed meanwhile, its oldest row gone or moved,
+    /// a program on its alternate screen or the width another: nothing is added, and the load is offered again, and
+    /// starts again by itself once if the terminal refused the rows (`loadUndone`).
+    private func land(_ brought: Brought, for load: Load) {
+        let attempt = load.attempt
+        guard !stopped, attempt.load === load else { return }
+        // Rows added while a person's scroll holds the view past its top edge would fight UIKit's stretch or spring
+        // there: they wait for the view to come back, the load still on its way.
+        if case .rows = brought, self.attempt === attempt, surface?.terminal === attempt.terminal,
+           let managed = surface?.renderer.managedSurface, managed.holdsRowsAbove {
+            GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "loadWaits", fields: ["terminal": attempt.address])
+            load.waiting = brought
+            return
+        }
+        attempt.load = nil
+        defer { didChange() }
+        guard let terminal = attempt.terminal else { return }
+        let source: HerdrRetainedTerminal, join: HerdrCoreEarlierOutput.Join, top: UInt64, holdsAll: Bool
+        switch brought {
+        case .failed(let why):
+            GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "loadFailed", fields: ["terminal": attempt.address, "why": why])
+            attempt.loadFailed = true
+            return
+        case .dropped:
+            GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "loadDropped", fields: [
+                "terminal": attempt.address, "why": "topMoved",
+            ])
+            return
+        case .rows(let rows, let found, let oldest, let held):
+            (source, join, top, holdsAll) = (rows, found, oldest, held)
+        }
+        let added = terminal.prepend(join.rows, offset: join.offset, from: source, expectedTop: top)
+        if added.rows > 0 {
+            if let managed = surface?.renderer.managedSurface, surface?.terminal === terminal {
+                managed.rowsWereAddedAbove(UInt64(added.rows))
+            }
+            attempt.leftAt = attempt.leftAt.map {
+                GhosttyPaneScrollPosition(row: $0.row + UInt64(added.rows), cellOffset: $0.cellOffset)
+            }
+        }
+        GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "loaded", fields: [
+            "terminal": attempt.address, "result": "\(added.result.rawValue)", "rows": "\(added.rows)",
+            "join": "\(join.rows)+\(join.offset)", "limited": "\(added.limited)", "holdsAll": "\(holdsAll)",
+        ])
+        switch added.result {
+        case GHOSTTY_TERMINAL_PREPEND_RESULT_OK:
+            attempt.loadFailed = false
+            if holdsAll || added.limited {
+                attempt.holdsAllHistory = true
+            } else if join.addsNothing {
+                attempt.stepAddingNothing = load.asked
+            }
+        case GHOSTTY_TERMINAL_PREPEND_RESULT_REFUSED:
+            // Mostly a program's alternate screen, or a width core gave before the phone heard of it; the refusal
+            // doesn't say which, and an oldest row gone since `bring` looked is refused too.
+            loadUndone(load)
+        default:
+            attempt.loadFailed = true
+        }
+    }
+
+    /// The terminal took another grid core gave it. Rows drawn at another width can't go above its own, so a load on
+    /// its way is dropped and starts again at the new width (`loadUndone`); other rows alone move no row, and the load
+    /// goes on.
+    private func gridChanged(_ attempt: Attempt, columns: UInt16, rows: UInt16) {
+        if columns != attempt.grid.columns, let load = dropLoad(of: attempt, because: "resized") { loadUndone(load) }
+        attempt.grid = (columns, rows)
+    }
+
+    /// A change of its terminal undid `load`, a new width or a program's alternate screen as its rows came. One request
+    /// starts again by itself once (`Attempt.reloads`): a start again undone too leaves the next to the reader, the offer
+    /// as it stood (offered, or the circle for a try from it); restarting again could go on as long as the changes do.
+    private func loadUndone(_ load: Load) {
+        load.attempt.reloads = !load.isRestart
+    }
+
+    /// Drops `attempt`'s load, as its attach ends or its terminal's width changes: it is offered again, without the
+    /// circle. The load there was.
+    @discardableResult
+    private func dropLoad(of attempt: Attempt, because reason: String) -> Load? {
+        guard let load = attempt.load else { return nil }
+        attempt.load = nil
+        load.task?.cancel()
+        GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "loadDropped", fields: [
+            "terminal": attempt.address, "why": reason,
+        ])
+        return load
     }
 
     // MARK: - Renderers
@@ -1592,6 +1863,7 @@ final class HerdrCoreScreenModel {
 
     private func didChange() {
         guard !stopped else { return }
+        reconcileEarlierOutput()
         if lookedAt != looked {
             looked = lookedAt
             onLooking(looked)

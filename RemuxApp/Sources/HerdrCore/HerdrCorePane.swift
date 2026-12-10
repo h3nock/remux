@@ -90,6 +90,12 @@ actor HerdrCorePane: HerdrRendererHost {
         case opened
         /// The terminal, once core's picture is in it, at the grid it has then.
         case terminal(HerdrRetainedTerminal, columns: UInt16, rows: UInt16)
+        /// Core's whole picture is in the terminal: at once after `terminal`, or later for a terminal handed over at
+        /// `pictureLimit`. `history`: the rows of history the terminal held then, on its primary screen, which core
+        /// paints under a program's alternate screen (`ghostty-vt` `lib.rs`); nil when they couldn't be read.
+        /// `marksPictures`: the picture began with CAN, as core's pictures do since 0.1.22 (`viewers.rs` `paint_state`),
+        /// so another attach's picture of this core does too.
+        case pictured(history: UInt64?, marksPictures: Bool)
         /// The terminal took another grid core gave it, after its picture.
         case resized(columns: UInt16, rows: UInt16)
         /// A chunk is in the terminal, so what its program shows may have changed, as a full-screen program's start.
@@ -205,10 +211,14 @@ actor HerdrCorePane: HerdrRendererHost {
     private var shown = true
     /// The terminal was handed to the owner.
     private var announced = false
+    /// Core's whole picture is in the terminal.
+    private var pictured = false
     private var paintEnd = HerdrCorePaintEnd()
     private let pictureLimit: Duration
     /// Bytes fed so far, for the trace.
     private var fed = 0
+    /// The first byte the stream brought.
+    private var firstByte: UInt8?
     private var ending: Ending?
 
     /// `offersAutomaticInput`: the connection's hello offers AUTOMATIC_INPUT frames. `copies`: the person allows
@@ -494,6 +504,7 @@ actor HerdrCorePane: HerdrRendererHost {
             continuation.yield(.copied(copy))
         }
         if fed == 0 {
+            firstByte = bytes.first
             GhosttyRuntimeTrace.flowEvent(Self.flow, event: "firstBytes", fields: ["terminal": address, "bytes": "\(bytes.count)"])
         }
         fed += bytes.count
@@ -501,8 +512,13 @@ actor HerdrCorePane: HerdrRendererHost {
             GhosttyRuntimeTrace.observeInboundData(Data(bytes), source: "herdrCore")
         }
         wake()
-        guard announced || paintEnd.ends(in: bytes) else { return }
-        announce(by: "picture")
+        if !pictured, paintEnd.ends(in: bytes) != nil {
+            pictured = true
+            announce(by: "picture")
+            let history = terminal?.readRows().map { UInt64($0.historyRows) }
+            continuation.yield(.pictured(history: history, marksPictures: firstByte == 0x18))
+        }
+        guard announced else { return }
         continuation.yield(.changed)
     }
 
@@ -563,24 +579,36 @@ actor HerdrCorePane: HerdrRendererHost {
 /// the picture (`viewers.rs` `paint_state`, in every core since 0.1.11); the history and screen before it can't hold
 /// it, since core's formatter never writes the mode and a row's text has no escapes. What follows it, the status
 /// reports and the rest of a sequence the program had begun, draws nothing.
+///
+/// A CAN after the stream's first byte and before that end starts another picture, without history: core dropped the
+/// rest of the first from its queue for the stream, which the program's output took past 4 MiB (`wire.rs`
+/// `Outbox::data`), and painted the terminal again for a viewer that fell behind (`viewers.rs`, output: `first_paint`
+/// with no history). Nothing else before the end holds a CAN: a terminal takes one as the end of a sequence, never as a
+/// row's text or a title.
 struct HerdrCorePaintEnd {
     private static let mode = Array("\u{1b}[?9001".utf8)
     private var matched = 0
+    private var isFirst = true
+    /// Core cut its first picture short: a CAN came after the stream's first byte, before the picture's end.
+    private(set) var isCut = false
 
-    /// Whether `bytes`, the stream's next ones, end the picture; a mode cut between two chunks is found in the second.
-    mutating func ends(in bytes: [UInt8]) -> Bool {
-        for byte in bytes {
+    /// How many of `bytes`, the stream's next ones, the picture takes, if they end it; a mode cut between two chunks is
+    /// found in the second.
+    mutating func ends(in bytes: [UInt8]) -> Int? {
+        for (index, byte) in bytes.enumerated() {
             if matched == Self.mode.count {
-                if byte == UInt8(ascii: "h") || byte == UInt8(ascii: "l") { return true }
+                if byte == UInt8(ascii: "h") || byte == UInt8(ascii: "l") { return index + 1 }
                 matched = 0
             }
+            if byte == 0x18, !isFirst { isCut = true }
+            isFirst = false
             if byte == Self.mode[matched] {
                 matched += 1
             } else {
                 matched = byte == Self.mode[0] ? 1 : 0
             }
         }
-        return false
+        return nil
     }
 }
 

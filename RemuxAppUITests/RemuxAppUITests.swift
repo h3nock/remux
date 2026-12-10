@@ -2944,6 +2944,16 @@ final class RemuxAppUITests: XCTestCase {
                 XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
             case "home":
                 goHome()
+            case "theme":
+                // The terminal theme `text` ("Default", "Mocha" or "Latte") picked in Settings, from Home; back on
+                // Home after.
+                goHome()
+                app.buttons["library.settings"].tap()
+                let theme = app.buttons[step.text ?? ""].firstMatch
+                XCTAssertTrue(theme.waitForExistence(timeout: 5), "No theme \(step.text ?? "")")
+                theme.tap()
+                XCTAssertTrue(theme.isSelected, "Theme \(step.text ?? "") wasn't picked")
+                app.navigationBars["Settings"].buttons.firstMatch.tap()
             case "setting":
                 // The switch `id` in Settings, from Home, turned to `text` (on or off); back on Home after.
                 goHome()
@@ -3085,27 +3095,131 @@ final class RemuxAppUITests: XCTestCase {
             case "scroll":
                 // `index` vertical drags through the terminal's middle, into its history ("back", by default) or toward
                 // its live rows ("live"), `seconds` apart: each held at its end so it doesn't coast, or flung where
-                // `id` is "fling".
+                // `id` is "fling" ("fling:<pixels a second>" at that speed).
                 let screen = app.otherElements["terminal.screen"].firstMatch
                 XCTAssertTrue(screen.waitForExistence(timeout: 5))
                 let (from, to) = step.text == "live" ? (0.7, 0.3) : (0.3, 0.7)
-                let flung = step.id == "fling"
+                let flung = step.id?.hasPrefix("fling") == true
+                let speed = step.id?.split(separator: ":").dropFirst().first.flatMap { Double($0) }
                 for _ in 0..<(step.index ?? 1) {
                     mark("scroll")
                     screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: from)).press(
                         forDuration: 0.05,
                         thenDragTo: screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: to)),
-                        withVelocity: flung ? .fast : .default,
+                        withVelocity: speed.map { XCUIGestureVelocity(rawValue: CGFloat($0)) } ?? (flung ? .fast : .default),
                         thenHoldForDuration: flung ? 0 : 0.3
                     )
                     if let gap = step.seconds { RunLoop.current.run(until: Date().addingTimeInterval(gap)) }
                 }
+            case "near-top", "arrive", "where", "approach":
+                // The history's scroll offset is read from its content's frame, the tallest child of a scroll view,
+                // whose top is the screen's top less the offset.
+                // near-top: into the history until the oldest row is `index` points (700 by default) or less above the
+                // screen's top, without reaching it: bursts of fast flings past 20,000 points, single flings past
+                // 3,000, then short drags held at their end. `id`, a number: the bursts' speed in pixels a second (a
+                // long history's way to its top takes minutes at the fast speed's 750).
+                // where: marks the offset. approach: flings into the history at `id` pixels a second (8,000 by
+                // default; much faster moves nothing), `seconds` apart, until the oldest row is `index` points (0, the top, by default) or less
+                // above the screen's top: a reader's quick way up, each fling waiting only for the last to settle.
+                // `text` "load": until rows land above instead (the offset grows by 5,000 points or more).
+                // arrive: to the top from there. `text` "fling": a fast drag
+                // whose finger lifts 150 points before the oldest row reaches the screen's top, the rest coasting;
+                // "held": a slow drag 250 points past it, held there `seconds` (3 by default) before the finger lifts.
+                let screen = app.otherElements["terminal.screen"].firstMatch
+                XCTAssertTrue(screen.waitForExistence(timeout: 5))
+                func offset() -> CGFloat? {
+                    var tallest: CGRect?
+                    for scroll in app.scrollViews.allElementsBoundByIndex {
+                        for child in scroll.children(matching: .other).allElementsBoundByIndex {
+                            let frame = child.frame
+                            if frame.height > 3000, frame.height > (tallest?.height ?? 0) { tallest = frame }
+                        }
+                    }
+                    return tallest.map { screen.frame.minY - $0.minY }
+                }
+                func drag(_ from: CGFloat, _ to: CGFloat, _ velocity: XCUIGestureVelocity, hold: TimeInterval) {
+                    screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: from)).press(
+                        forDuration: 0.01,
+                        thenDragTo: screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: to)),
+                        withVelocity: velocity,
+                        thenHoldForDuration: hold
+                    )
+                }
+                if step.action == "where" {
+                    mark("where offset=\(offset().map { "\($0)" } ?? "-")")
+                } else if step.action == "approach" {
+                    let target = CGFloat(step.index ?? 0)
+                    let fling = XCUIGestureVelocity(rawValue: CGFloat(step.id.flatMap(Double.init) ?? 8_000))
+                    var moves = 0
+                    var last: CGFloat?
+                    while let now = offset(), now > target, moves < 30 {
+                        if step.text == "load", let last, now > last + 5_000 { break }
+                        last = now
+                        mark("approach offset=\(now)")
+                        drag(0.15, 0.85, fling, hold: 0)
+                        moves += 1
+                        if let gap = step.seconds { RunLoop.current.run(until: Date().addingTimeInterval(gap)) }
+                    }
+                    mark("approach moves=\(moves) offset=\(offset().map { "\($0)" } ?? "-")")
+                } else if step.action == "near-top" {
+                    let target = CGFloat(step.index ?? 700)
+                    let fling = step.id.flatMap(Double.init).map { XCUIGestureVelocity(rawValue: CGFloat($0)) } ?? .fast
+                    var moves = 0
+                    while let now = offset(), now > target, moves < 400 {
+                        if now > 20_000 {
+                            for _ in 0..<5 { drag(0.15, 0.85, fling, hold: 0) }
+                            RunLoop.current.run(until: Date().addingTimeInterval(1.0))
+                        } else if now > 3_000 {
+                            drag(0.15, 0.85, .fast, hold: 0)
+                            RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+                        } else {
+                            drag(0.4, 0.6, .default, hold: 0.6)
+                            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+                        }
+                        moves += 1
+                    }
+                    mark("near-top moves=\(moves) offset=\(offset().map { "\($0)" } ?? "-")")
+                } else {
+                    let height = screen.frame.height
+                    let now = try XCTUnwrap(offset(), "No history content on screen")
+                    let held = step.text == "held"
+                    let travel = held ? now + 250 : max(60, now - 150)
+                    // 50 points or more below the window's top: a drag that starts nearer brings down the system's
+                    // Notification Center, as in landscape, where the terminal reaches the window's top.
+                    let from = max(0.05, (50 - screen.frame.minY) / height), to = min(0.95, from + travel / height)
+                    mark("arrive \(step.text ?? "") offset=\(now) travel=\((to - from) * height)")
+                    drag(from, to, held ? .slow : .fast, hold: held ? (step.seconds ?? 3) : 0)
+                    mark("arrive lifted")
+                }
+            case "tap-control":
+                // A person's tap on the button `text` where it shows, whatever covers it for accessibility.
+                let control = app.buttons[step.text ?? ""].firstMatch
+                XCTAssertTrue(control.waitForExistence(timeout: step.seconds ?? 10), "No button \(step.text ?? "")")
+                mark("tap")
+                control.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             case "tap-screen":
                 // A tap on the terminal, a third of the way down its middle.
                 let screen = app.otherElements["terminal.screen"].firstMatch
                 XCTAssertTrue(screen.waitForExistence(timeout: 5))
                 mark("tap")
                 screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+            case "nudge":
+                // A short drag toward the live rows, held at its end: "Latest Output" is offered while what was at the
+                // screen's top stays nearly where it was.
+                let screen = app.otherElements["terminal.screen"].firstMatch
+                XCTAssertTrue(screen.waitForExistence(timeout: 5))
+                screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)).press(
+                    forDuration: 0.05,
+                    thenDragTo: screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)),
+                    withVelocity: .slow,
+                    thenHoldForDuration: 0.3
+                )
+            case "hittable":
+                // Whether the accessibility hit test at the middle of the button `text` (an identifier or a label) finds
+                // it, as explore by touch would: marked, not asserted. The simulator has no VoiceOver.
+                let control = app.buttons[step.text ?? ""].firstMatch
+                let exists = control.waitForExistence(timeout: step.seconds ?? 5)
+                mark("hittable button=\(step.text ?? "") exists=\(exists) hittable=\(exists && control.isHittable) frame=\(exists ? "\(control.frame)" : "-")")
             case "drag-hold":
                 // A slow swipe toward `text` that holds still with the finger down for `seconds`, for a frame mid-way.
                 let screen = app.otherElements["terminal.screen"].firstMatch

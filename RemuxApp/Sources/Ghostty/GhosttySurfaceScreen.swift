@@ -107,6 +107,8 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
     @State private var attachmentNotice: GhosttyAttachmentNotice?
     /// The reader scrolls the focused pane's history toward its live rows (`onLiveRowsOffer`).
     @State private var isLiveRowsOffered = false
+    /// What shows over the top of the focused pane's history (`onEarlierOutputChange`).
+    @State private var shownEarlierOutput: GhosttyEarlierOutput?
     @State private var composerRevision: UInt64 = 0
 #if DEBUG
     @State private var uiTestKeyboardWillHideCount = 0
@@ -300,6 +302,8 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                             slidesTallerGrid: model.slidesTallerGrid,
                             onScrollBack: handleScrollBack,
                             onLiveRowsOffer: model.offersLatestOutput ? { isLiveRowsOffered = $0 } : nil,
+                            onEarlierOutputChange: { shownEarlierOutput = $0 },
+                            hidesEarlierOutput: Self.showsTopNotice(screenProjection.statusOverlay),
                             terminalTheme: presentation.terminalTheme,
                             trackpadDriver: trackpadDriver,
                             onSurfaceTap: handleSurfaceTap,
@@ -370,7 +374,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                         .opacity(0.01)
                         .allowsHitTesting(false)
 
-                        GhosttyTerminalScreenAccessibilityMarker()
+                        GhosttyTerminalScreenAccessibilityMarker(loadEarlierOutput: model.loadFocusedPaneEarlierOutput)
                             .frame(
                                 width: terminalViewportSize.width,
                                 height: terminalViewportSize.height,
@@ -409,6 +413,9 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
 #endif
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .overlay(alignment: .top) {
+                        earlierOutputLayer(givesWay: Self.showsTopNotice(screenProjection.statusOverlay))
+                    }
                     .overlay {
                         GhosttySurfaceStatusOverlay(
                             projection: screenProjection.statusOverlay,
@@ -1504,6 +1511,32 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isShown)
+    }
+
+    /// Over the top of the focused pane's history while its oldest row is on screen, as "Latest Output" is over the
+    /// bottom: the system's spinner in its glass circle while older output is on its way, the circle asking for it again
+    /// after a load failed. It gives way to the status overlay's notice at the screen's top, and fades as it comes and
+    /// goes, at once under Reduce Motion.
+    private func earlierOutputLayer(givesWay: Bool) -> some View {
+        let shown = givesWay ? nil : shownEarlierOutput
+        return ZStack {
+            if let shown {
+                GhosttyEarlierOutputButton(state: shown) { model.loadFocusedPaneEarlierOutput?() }
+                    // 12 pt under the top of the terminal's area.
+                    .padding(.top, 12)
+                    .transition(.opacity)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: shown != nil)
+    }
+
+    /// Whether the status overlay shows its notice at the screen's top, where the control over a pane's history shows a
+    /// load: the control gives way to it, as "Latest Output" gives way to an attachment's notice.
+    private static func showsTopNotice(_ overlay: GhosttyTerminalStatusOverlayProjection) -> Bool {
+        switch overlay {
+        case .commandFailure, .notice: true
+        default: false
+        }
     }
 
     @ViewBuilder
@@ -2614,12 +2647,22 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
     }
 }
 
+/// The terminal as one accessibility element. While the focused pane's history offers older output, its action loads
+/// it, as a person's scroll to the top does: VoiceOver's actions, Switch Control's menu, Full Keyboard Access and Voice
+/// Control offer an element's actions, where a scroll to the top may be out of reach.
 private struct GhosttyTerminalScreenAccessibilityMarker: View {
+    let loadEarlierOutput: (() -> Void)?
+
     var body: some View {
         Color.clear
             .accessibilityElement()
             .accessibilityLabel("Terminal")
             .accessibilityIdentifier("terminal.screen")
+            .accessibilityActions {
+                if let loadEarlierOutput {
+                    Button("Load Earlier Output", action: loadEarlierOutput)
+                }
+            }
     }
 }
 

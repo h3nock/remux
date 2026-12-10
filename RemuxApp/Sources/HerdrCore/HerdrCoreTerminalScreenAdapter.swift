@@ -313,6 +313,11 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
         managedSurface?.scrollToLiveRows(animated: animated)
     }
 
+    var loadFocusedPaneEarlierOutput: (() -> Void)? {
+        guard let model, model.earlierOutput == .offered || model.earlierOutput == .failed else { return nil }
+        return { [weak model] in model?.loadEarlierOutput() }
+    }
+
     func sendPasteToFocusedSurface(_ text: String) -> FocusedTerminalInputSubmissionResult {
         guard let surface = inputSurface else { return .transportUnavailable }
         return paste(text, into: surface)

@@ -931,24 +931,32 @@ struct GhosttyLatestOutputButton: View {
         Button("Latest Output", systemImage: "arrow.down", action: action)
             .labelStyle(.iconOnly)
             .buttonBorderShape(.circle)
-            // Regular is smaller than a 44 pt touch target at the default text size.
+            // Regular is smaller than a 44 pt touch target.
             .controlSize(.large)
-            .modifier(SystemStyle())
+            .modifier(GhosttyFloatingButtonStyle(shape: Circle()))
             .accessibilityIdentifier("terminal.latestOutput")
     }
+}
 
-    private struct SystemStyle: ViewModifier {
-        @ViewBuilder
-        func body(content: Content) -> some View {
-            if #available(iOS 26.0, *) {
-                content.buttonStyle(.glass)
-            } else {
-                // As floating controls were before Liquid Glass: on the regular material, its arrow in the label colour.
-                content
-                    .buttonStyle(.bordered)
-                    .tint(.primary)
-                    .background(.regularMaterial, in: Circle())
-            }
+/// The system's own button over a terminal's text: glass; before Liquid Glass, as floating controls were then, on the
+/// regular material in `shape`, its label in the label colour. It keeps its size at the default text size whatever the
+/// text size setting: an icon, with no text to read, that would only cover more of the terminal by growing.
+struct GhosttyFloatingButtonStyle<S: Shape>: ViewModifier {
+    let shape: S
+
+    func body(content: Content) -> some View {
+        styled(content).dynamicTypeSize(.large)
+    }
+
+    @ViewBuilder
+    private func styled(_ content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.buttonStyle(.glass)
+        } else {
+            content
+                .buttonStyle(.bordered)
+                .tint(.primary)
+                .background(.regularMaterial, in: shape)
         }
     }
 }

@@ -592,6 +592,13 @@ final class GhosttyKitControlSurface {
         return report(ghostty_terminal_surface_request_frame(handle))
     }
 
+    /// The terminal changed other than by its producer's feed, which wakes the renderer itself.
+    @discardableResult
+    func terminalChanged() -> Bool {
+        guard !invalidated else { return false }
+        return report(ghostty_terminal_surface_terminal_changed(handle))
+    }
+
     func currentSize() -> ghostty_surface_size_s {
         guard !invalidated else { return ghostty_surface_size_s() }
         var size = ghostty_surface_size_s()

@@ -1,5 +1,6 @@
 import CoreGraphics
 import QuartzCore
+import SwiftUI
 import UIKit
 
 struct GhosttyPaneScrollPosition: Equatable {
@@ -117,7 +118,16 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     private var pendingContentOffset: CGPoint?
     private var isApplyingProgrammaticUpdate = false
     private var lastAppliedScrollRoute: GhosttySurfaceScrollRoute?
-    private var isUserViewportScrolling = false
+    /// A person's scroll of the pane's own history, from the finger's touch until the scroll stops.
+    private var userViewportScroll: UserViewportScroll? {
+        didSet { synchronizeRowsAboveHold() }
+    }
+    private enum UserViewportScroll {
+        /// The finger moves the history; `retriedLoad`: its pull tried a failed load again (`loadEarlierOutputOnScroll`).
+        case dragging(retriedLoad: Bool)
+        /// The fling the finger left.
+        case decelerating
+    }
     /// The scroll view animates to the live rows (`scrollToLiveRows`).
     private var isReturningToLiveRows = false
     private var lastSentViewportScrollPosition: GhosttyPaneScrollPosition?
@@ -167,6 +177,12 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     private var lastRemoteLinesFromBottom: UInt64?
     private static let remoteScrollIndicatorWindow: TimeInterval = 1
 
+    /// Called after what the top of the pane's history offers changes (`GhosttyManagedSurface.earlierOutput`), which the
+    /// screen shows over it.
+    var onEarlierOutputChange: (() -> Void)?
+    /// While set, the control over the top of the history gives way to what the screen shows there, and a pull at the
+    /// top doesn't ask again for a load that failed (`loadEarlierOutputOnScroll`).
+    var hidesEarlierOutput = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -211,6 +227,8 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
             self.surface?.onStopScrolling = nil
             self.surface?.onScrollToLiveRows = nil
             self.surface?.onRendererRecoveryChange = nil
+            self.surface?.onRowsAddedAbove = nil
+            self.surface?.onEarlierOutputChange = nil
             resetViewportScrollInteractionState()
             self.surface = surface
 
@@ -235,6 +253,14 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
             surface.onRendererRecoveryChange = { [weak self, weak surface] in
                 guard let self, self.surface === surface else { return }
                 self.synchronizeRendererRecovery()
+            }
+            surface.onRowsAddedAbove = { [weak self, weak surface] count in
+                guard let self, let surface, self.surface === surface else { return }
+                self.rowsWereAddedAbove(count, in: surface)
+            }
+            surface.onEarlierOutputChange = { [weak self, weak surface] in
+                guard let self, self.surface === surface else { return }
+                self.onEarlierOutputChange?()
             }
             needsLayout = true
         }
@@ -271,6 +297,9 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         surface.onStopScrolling = nil
         surface.onScrollToLiveRows = nil
         surface.onRendererRecoveryChange = nil
+        surface.onRowsAddedAbove = nil
+        surface.onEarlierOutputChange = nil
+        surface.holdsRowsAbove = false
         self.surface = nil
         submitRouteForwardedMouseScroll = nil
         submitRouteForwardedMousePosition = nil
@@ -291,7 +320,9 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
             return
         }
 
+        defer { synchronizeRowsAboveHold() }
         pinSurfaceToVisibleBounds()
+        loadEarlierOutputOnScroll()
         guard !isApplyingProgrammaticUpdate else { return }
         guard surface?.scrollRoute == .viewport else { return }
 
@@ -311,11 +342,15 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         guard surface?.scrollRoute == .viewport else { return }
         // A touch takes over a return to the live rows, as it stops any scroll in motion.
         isReturningToLiveRows = false
-        isUserViewportScrolling = true
+        userViewportScroll = .dragging(retriedLoad: false)
     }
 
     func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
         guard scrollView === self.scrollView, isReturningToLiveRows else { return }
+        finishReturnToLiveRows()
+    }
+
+    private func finishReturnToLiveRows() {
         isReturningToLiveRows = false
         flushPendingViewportScrollOffset()
         // Output that came during the animation moved the live rows past where it ended.
@@ -348,7 +383,10 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         }
 
         guard surface?.scrollRoute == .viewport else { return }
-        guard !decelerate else { return }
+        guard !decelerate else {
+            if userViewportScroll != nil { userViewportScroll = .decelerating }
+            return
+        }
         finishUserViewportScroll()
     }
 
@@ -572,18 +610,19 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     }
 
     private func resetViewportScrollInteractionState() {
-        isUserViewportScrolling = false
         isReturningToLiveRows = false
         lastSentViewportScrollPosition = nil
         lastForwardedScrollAt = nil
         lastRemoteLinesFromBottom = nil
         pendingContentOffset = nil
         invalidateDisplayLink()
+        // Last: rows waiting on the scroll's hold land as it ends.
+        userViewportScroll = nil
     }
 
     private var isActiveViewportScrollInteraction: Bool {
         guard surface?.scrollRoute == .viewport else { return false }
-        return isUserViewportScrolling ||
+        return userViewportScroll != nil ||
             isReturningToLiveRows ||
             scrollView.isTracking ||
             scrollView.isDragging ||
@@ -606,15 +645,81 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         withProgrammaticScrollSynchronization {
             scrollView.setContentOffset(scrollView.contentOffset, animated: false)
         }
-        isUserViewportScrolling = false
+        userViewportScroll = nil
         isReturningToLiveRows = false
         synchronizeFromSurface()
     }
 
     private func finishUserViewportScroll() {
         flushPendingViewportScrollOffset()
-        isUserViewportScrolling = false
+        userViewportScroll = nil
         synchronizeFromSurface()
+    }
+
+    // MARK: - Earlier output
+
+    /// A person's scroll that moves the screen nearer the top of the history than `GhosttyEarlierOutput.lead` starts a
+    /// load of older output while the history offers one, so it is in before the reader gets there. After a load
+    /// failed, a finger pulling the screen past the top tries again, as a tap on the circle shown there does, once a
+    /// pull: it waits for the finger to lift and touch again; a fling coasting there isn't a pull. Not the scroll view's
+    /// own moves.
+    private func loadEarlierOutputOnScroll() {
+        guard let scroll = userViewportScroll, !isApplyingProgrammaticUpdate, let surface,
+              surface.scrollRoute == .viewport
+        else { return }
+        switch surface.earlierOutput {
+        case .offered:
+            let cellHeight = cellHeight(for: surface)
+            guard cellHeight > 0, scrollView.contentOffset.y < CGFloat(GhosttyEarlierOutput.lead) * cellHeight else { return }
+        case .failed:
+            guard case .dragging(retriedLoad: false) = scroll, !hidesEarlierOutput, scrollView.contentOffset.y < 0
+            else { return }
+            userViewportScroll = .dragging(retriedLoad: true)
+        case .loading, nil:
+            return
+        }
+        surface.loadEarlierOutput()
+    }
+
+    /// `count` rows were added above the surface's oldest row, whose rows keep their place in it
+    /// (`GhosttyManagedSurface.rowsWereAddedAbove`): the content grows by them above, and the screen moves down by them
+    /// so it shows the same rows at the same place. A drag or a fling goes on from there, as the plain offset setter
+    /// keeps it, the surface following at the screen's next frame; a return to the live rows goes on to where they are
+    /// now; at rest, the surface's own move takes the screen there. Past the top edge the screen shows the oldest row at
+    /// its top (`pinSurfaceToVisibleBounds`), so a finger still stretching it there, after a stop ended its scroll and
+    /// with it the hold (`synchronizeRowsAboveHold`), goes on from the edge. Rows landing as a scroll ends, while UIKit
+    /// still reports its touch, take the scroll's way, and the surface goes there at once: nothing of the scroll is left
+    /// to take it there.
+    private func rowsWereAddedAbove(_ count: UInt64, in surface: GhosttyManagedSurface) {
+        let shift = CGFloat(count) * cellHeight(for: surface)
+        let offset = scrollView.contentOffset.y
+        lastSentViewportScrollPosition = lastSentViewportScrollPosition.map {
+            GhosttyPaneScrollPosition(row: $0.row + count, cellOffset: $0.cellOffset)
+        }
+        pendingContentOffset = pendingContentOffset.map { CGPoint(x: $0.x, y: $0.y + shift) }
+        // While a scroll moves, this grows the content alone.
+        surface.refreshInteractionState()
+        if isReturningToLiveRows {
+            withProgrammaticScrollSynchronization {
+                scrollView.setContentOffset(CGPoint(x: 0, y: offset + shift), animated: false)
+            }
+            let bottom = max(0, scrollView.contentSize.height - max(bounds.height, 1))
+            guard abs(scrollView.contentOffset.y - bottom) >= 1 else { return finishReturnToLiveRows() }
+            // The animation stopped above ends only once the one to the live rows now does.
+            isReturningToLiveRows = true
+            scrollView.setContentOffset(CGPoint(x: 0, y: bottom), animated: true)
+        } else if isActiveViewportScrollInteraction {
+            scrollView.contentOffset.y = max(offset, 0) + shift
+            if userViewportScroll == nil { flushPendingViewportScrollOffset() }
+        }
+    }
+
+    /// Tells the surface whether a person's scroll holds the scroll view past its top edge, a finger stretching it or
+    /// the spring taking it back (`GhosttyManagedSurface.holdsRowsAbove`): rows landing then would move the offset under
+    /// UIKit's stretch or spring, which measure from that edge. The hold ends as the offset comes back inside the edge or
+    /// the scroll ends; the spring's last step puts it on the edge, still held, so the rows land once it has stopped.
+    private func synchronizeRowsAboveHold() {
+        surface?.holdsRowsAbove = userViewportScroll != nil && scrollView.contentOffset.y <= 0
     }
 
     @objc

@@ -193,15 +193,16 @@ final class HerdrCorePaneTests: XCTestCase {
 
         var events: [String] = []
         while events.last != "copied", events.count < 6 {
-            switch await Self.next(pane.updates, changes: true) {
+            switch await Self.next(pane.updates, changes: true, pictured: true) {
             case .opened?: events.append("opened")
             case .terminal?: events.append("terminal")
+            case .pictured(let history, let marksPictures)?: events.append("pictured \(history.map(String.init) ?? "nil") \(marksPictures)")
             case .changed?: events.append("changed")
             case .copied?: events.append("copied")
             case let other: events.append(String(describing: other))
             }
         }
-        XCTAssertEqual(events, ["opened", "terminal", "changed", "copied"])
+        XCTAssertEqual(events, ["opened", "terminal", "pictured 0 true", "changed", "copied"])
         XCTAssertEqual(producers.fed, chunks.map { Array($0.utf8) })
     }
 
@@ -243,6 +244,47 @@ final class HerdrCorePaneTests: XCTestCase {
         }
     }
 
+    /// A load's fetch from a core that marks its pictures waits for the picture's first byte, not its end: nothing by
+    /// the first-byte limit after core's answer ends it, long before the whole-picture limit, and a picture whose first
+    /// byte came by then is taken whole however long the rest takes.
+    func testAFetchWaitsForAMarkedPicturesFirstByteNotItsEnd() async throws {
+        let limit = Duration.milliseconds(300)
+        for starts in [false, true] {
+            let (transport, connection) = try await opened()
+            let fetch = Task { () -> Result<HerdrRetainedTerminal, HerdrCoreHistoryFetch.Failure> in
+                do throws(HerdrCoreHistoryFetch.Failure) {
+                    return .success(try await HerdrCoreHistoryFetch.fetch(
+                        "t1", history: 5_000, grid: (columns: 50, rows: 41), marksPictures: true, on: connection,
+                        pictureLimit: .seconds(60), firstByteLimit: limit
+                    ))
+                } catch {
+                    return .failure(error)
+                }
+            }
+            let id = try await Self.waitForTheAttach(transport)
+            let answered = ContinuousClock.now
+            await transport.serve(CoreTest.reply(id, Self.attached(channel: 4, columns: 50, rows: 41)))
+            if starts {
+                await transport.serve(CoreTest.frame(4, "\u{18}\u{1b}[!pearlier 1\r\n"))
+                try await Task.sleep(for: limit * 3)
+                await transport.serve(CoreTest.paint(4, "earlier 2\r\n$ "))
+            }
+            let result = await fetch.value
+            let waited = ContinuousClock.now - answered
+            if starts {
+                let terminal = try result.get()
+                let text = String(decoding: try XCTUnwrap(terminal.readRows()).text, as: UTF8.self)
+                XCTAssertTrue(text.contains("earlier 1") && text.contains("earlier 2"), text)
+                XCTAssertGreaterThanOrEqual(waited, limit * 3)
+            } else {
+                guard case .failure(let failure) = result else { return XCTFail("a picture without a byte came") }
+                XCTAssertEqual(failure, .noPicture("nothing"))
+                XCTAssertGreaterThanOrEqual(waited, limit)
+                XCTAssertLessThan(waited, .seconds(2))
+            }
+        }
+    }
+
     /// The picture's end is found in core's own pictures, as 0.1.22 sends them with live output after the end in the same
     /// chunk, and without the cancel that 0.1.11's lack, wherever a chunk cuts them; nothing before the mode ends it.
     func testThePicturesEndIsFoundInCoresPicturesWhereverAChunkCutsThem() throws {
@@ -256,8 +298,25 @@ final class HerdrCorePaneTests: XCTestCase {
             for cut in 0...picture.count {
                 var finder = HerdrCorePaintEnd()
                 let first = finder.ends(in: Array(picture[..<cut]))
-                XCTAssertEqual(first, cut >= end, "cut at \(cut) of \(picture.count)")
-                if !first { XCTAssertTrue(finder.ends(in: Array(picture[cut...])), "cut at \(cut) of \(picture.count)") }
+                XCTAssertEqual(first, cut >= end ? end : nil, "cut at \(cut) of \(picture.count)")
+                if first == nil {
+                    XCTAssertEqual(finder.ends(in: Array(picture[cut...])), end - cut, "cut at \(cut) of \(picture.count)")
+                }
+            }
+        }
+    }
+
+    /// A CAN after the stream's first byte and before the picture's end starts another picture, without history: core
+    /// cut the first short. One at the stream's start is the picture's own.
+    func testACANBeforeThePicturesEndSaysCoreCutThePictureShort() {
+        let again = "\u{18}" + CoreTest.painted("$ ")
+        for (stream, isCut) in [("\u{18}\u{1b}[!pearlier rows\r\n" + again, true), (again + again, false)] {
+            let bytes = Array(stream.utf8)
+            for cut in 0...bytes.count {
+                var finder = HerdrCorePaintEnd()
+                let ends = finder.ends(in: Array(bytes[..<cut])) != nil || finder.ends(in: Array(bytes[cut...])) != nil
+                XCTAssertTrue(ends, "cut at \(cut) of \(bytes.count)")
+                XCTAssertEqual(finder.isCut, isCut, "cut at \(cut) of \(bytes.count)")
             }
         }
     }
@@ -726,10 +785,10 @@ final class HerdrCorePaneTests: XCTestCase {
         return nil
     }
 
-    /// The stream's next event, within five seconds; past core's answer and the changes each chunk tells of unless
-    /// they're asked for.
+    /// The stream's next event, within five seconds; past core's answer, the changes each chunk tells of and the whole
+    /// picture's arrival unless they're asked for.
     private static func next(
-        _ updates: AsyncStream<HerdrCorePane.Event>, changes: Bool = false
+        _ updates: AsyncStream<HerdrCorePane.Event>, changes: Bool = false, pictured: Bool = false
     ) async -> HerdrCorePane.Event? {
         await withTaskGroup(of: HerdrCorePane.Event?.self) { group in
             group.addTask {
@@ -737,6 +796,7 @@ final class HerdrCorePaneTests: XCTestCase {
                 while let event = await iterator.next() {
                     if !changes, case .changed = event { continue }
                     if !changes, case .opened = event { continue }
+                    if !pictured, case .pictured = event { continue }
                     return event
                 }
                 return nil

@@ -138,7 +138,8 @@ actor HerdrCoreConnection {
         /// by running out: core answers a subscribe at once, and an attach to a terminal on this computer, the only
         /// ones Remux lists, as soon as it has queued the first paint (`viewers.rs` `attach`), so one never answered
         /// leaves the path in doubt, and the link comes back on a new connection (`HerdrCoreLinks`). Another call's
-        /// fails that call alone, as in Herdr's desktop (`hc.rs` `call_timeout`).
+        /// fails that call alone, as in Herdr's desktop (`hc.rs` `call_timeout`), as does an attach asked to
+        /// (`attach(_:returning:timeout:failsAlone:)`).
         var reply: Duration = .seconds(10)
         /// Silence that ends the connection while a subscription is open: three of the heartbeats core sends a
         /// quiet subscription (`server.rs` `heartbeat_every`, 15 s).
@@ -153,8 +154,11 @@ actor HerdrCoreConnection {
         /// Hands the caller its result or its failure; false when the caller has gone.
         let complete: (Result<any Sendable, Error>) -> Bool
         let budget: Duration
-        /// Its running out ends the connection: the hello's, and a call's that opens a channel.
+        /// Its running out ends the connection: the hello's, and a call's that opens a channel, unless it fails alone.
         let vital: Bool
+        /// A call that opens a channel and ran out alone: its caller has had the failure, and it waits on for core's
+        /// answer only to close the channel that answer opens.
+        var isAbandoned = false
         var queuedAt: ContinuousClock.Instant
         var due: ContinuousClock.Instant { queuedAt + budget }
     }
@@ -382,11 +386,15 @@ actor HerdrCoreConnection {
 
     /// Attaches to a terminal, once `open()` has returned. Its stream gets no credit but what its reader gives
     /// (`credit(_:bytes:)`), so a stream nobody draws stops at core's window. It carries the terminal's grid as this
-    /// connection's subscription tells it, from the reply on. An answer that doesn't come in time ends the connection.
+    /// connection's subscription tells it, from the reply on. An answer that doesn't come in time ends the connection,
+    /// unless the attach `failsAlone`: then it alone fails, with `HerdrCoreNoReply`, and the channel a late answer
+    /// opens is closed. One may where the subscription's silence (`Timing.subscription`) still ends a connection whose
+    /// path has gone, as for a load of earlier output.
     func attach<Reply: HerdrCoreAttachReply>(
         _ params: some Encodable & Sendable,
         returning: Reply.Type,
-        timeout: Duration? = nil
+        timeout: Duration? = nil,
+        failsAlone: Bool = false
     ) throws -> HerdrCoreCall<HerdrCoreAttachment<Reply>> {
         // Core sets a typing viewer's size before it answers (`viewers.rs` `attach`), and a remembered address may
         // name another program on another core.
@@ -395,7 +403,7 @@ actor HerdrCoreConnection {
             "attach() must wait for open(): an attach resizes its terminal, and only the hello says which core this is."
         )
         let payload = try encoded("terminal.attach", params)
-        return try request("terminal.attach", payload: payload, timeout: timeout, decode: Self.opening(Reply.self), open: { [weak self] value in
+        return try request("terminal.attach", payload: payload, timeout: timeout, failsAlone: failsAlone, decode: Self.opening(Reply.self), open: { [weak self] value in
             let reply = value as! Reply
             let (events, continuation) = AsyncThrowingStream<HerdrCoreStreamEvent, Error>.makeStream()
             self?.closeWhenAbandoned(continuation, channel: reply.channel)
@@ -446,11 +454,12 @@ actor HerdrCoreConnection {
     }
 
     /// Queues `payload`, the request of the call numbered `nextID`. One that opens a channel ends the connection if it
-    /// runs out (`Timing.reply`).
+    /// runs out (`Timing.reply`), unless it `failsAlone`.
     private func request<Value: Sendable>(
         _ method: String,
         payload: [UInt8],
         timeout: Duration?,
+        failsAlone: Bool = false,
         decode: @escaping HerdrCoreRPC.ResultDecoder,
         open: ((any Sendable) -> Opened)? = nil
     ) throws -> HerdrCoreCall<Value> {
@@ -460,7 +469,9 @@ actor HerdrCoreConnection {
             throw HerdrCoreWireError.frameTooLarge(payload.count)
         }
         let budget = timeout ?? timing.reply
-        let call: HerdrCoreCall<Value> = register(nextID, method: method, budget: budget, vital: open != nil, decode: decode, open: open)
+        let call: HerdrCoreCall<Value> = register(
+            nextID, method: method, budget: budget, vital: open != nil && !failsAlone, decode: decode, open: open
+        )
         nextID += 1
         if ending == nil {
             send(.data(0, payload))
@@ -696,8 +707,10 @@ actor HerdrCoreConnection {
     }
 
     /// A call that opens a channel waits for its reply, so frames for a channel not announced yet may be its.
+    /// An abandoned attach's channel sends nothing before its answer: core opens it paused until the answer is out
+    /// (`viewers.rs` `attach`, `server.rs`).
     private var isOpeningAChannel: Bool {
-        pending.values.contains { $0.open != nil }
+        pending.values.contains { $0.open != nil && !$0.isAbandoned }
     }
 
     // MARK: - Deadlines
@@ -730,7 +743,7 @@ actor HerdrCoreConnection {
     private var nextDue: ContinuousClock.Instant? {
         if let hello = pending[HerdrCoreWire.helloID] { return hello.due }
         var due: ContinuousClock.Instant?
-        for call in pending.values {
+        for call in pending.values where !call.isAbandoned {
             due = min(due ?? call.due, call.due)
         }
         if receivers.values.contains(where: \.isEvents) {
@@ -774,8 +787,9 @@ actor HerdrCoreConnection {
         if pending.values.contains(where: { $0.vital && $0.due <= now }) {
             return await end(.unresponsive, cause: .unresponsive)
         }
-        for (id, call) in pending where call.due <= now {
-            pending[id] = nil
+        for (id, call) in pending where call.due <= now && !call.isAbandoned {
+            // One that opens a channel waits on, so the channel a late answer opens is closed (`receiveReply`).
+            if call.open != nil { pending[id]?.isAbandoned = true } else { pending[id] = nil }
             _ = call.complete(.failure(HerdrCoreNoReply(method: call.method)))
         }
     }

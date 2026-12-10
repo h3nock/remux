@@ -23,6 +23,7 @@
 		06CE6BDDC12B5F575616104D /* TerminalToolbarKeyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6EE1C6B372815A254859562D /* TerminalToolbarKeyTests.swift */; };
 		06F0AA3040EBCD8B9229B237 /* RemuxRootModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20F57C8C6D3F75E3E07DDC9 /* RemuxRootModel.swift */; };
 		077974905B6ABD611204F949 /* RemuxPreparedTransportCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB62707ACD4905DCE40ECBFA /* RemuxPreparedTransportCoordinator.swift */; };
+		090D524983B3DFAB48427866 /* HerdrCoreEarlierOutput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17A3163B4DF69C9F5C2ECE01 /* HerdrCoreEarlierOutput.swift */; };
 		0984D26AE922C6BB8AEE420D /* direct-terminal-0.9.3-02-refused.c2s.bin in Resources */ = {isa = PBXBuildFile; fileRef = E5E7584B2F1C7B7255ECB13B /* direct-terminal-0.9.3-02-refused.c2s.bin */; };
 		098F80DEDDBA4592D6984565 /* herdr-09-resize-A.expected.json in Resources */ = {isa = PBXBuildFile; fileRef = 74949C9B30E62CA5ADF0C005 /* herdr-09-resize-A.expected.json */; };
 		0AC8D7E4218DFA75995010BB /* herdr-04-patch-and-delta-A.c2s.bin in Resources */ = {isa = PBXBuildFile; fileRef = 8319C3E76E4E685924515C45 /* herdr-04-patch-and-delta-A.c2s.bin */; };
@@ -136,6 +137,7 @@
 		4953C981ECFD7B6C78A6CF6D /* SSHAuthResolverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BE8D13A42F5D190C93DF02D /* SSHAuthResolverTests.swift */; };
 		49DFC5CE97B43E7843476199 /* herdr-wide-cells-patch-A.s2c.bin in Resources */ = {isa = PBXBuildFile; fileRef = DFE379BEA53B0CDD485B3DC1 /* herdr-wide-cells-patch-A.s2c.bin */; };
 		4A02E9ACE7B1C741CA9DF696 /* GhosttyKeyboardVisibilityProjectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9F00A0064AC2897BDF34495 /* GhosttyKeyboardVisibilityProjectionTests.swift */; };
+		4A960ECB625D7B955C33D594 /* GhosttyEarlierOutput.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9BFC69AEEC72A793889D220 /* GhosttyEarlierOutput.swift */; };
 		4B1BFC2CA41F50943401E079 /* direct-terminal-0.9.5-05-keyboard.s2c.bin in Resources */ = {isa = PBXBuildFile; fileRef = 3B9F0C98AD825A4C55CFAA9C /* direct-terminal-0.9.5-05-keyboard.s2c.bin */; };
 		4B6AEF6D7727180D52B7F0CD /* HerdrTerminalEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B9BEDE9AAC2DD4552C28F67 /* HerdrTerminalEngine.swift */; };
 		4C0D8772601563E95EAE47A0 /* SSHPublicKeyInstallerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1E986C5E0A55FCDDE19B140 /* SSHPublicKeyInstallerTests.swift */; };
@@ -403,6 +405,7 @@
 		DC6AE82930352AF196F9441E /* direct-terminal-0.9.5-06-grapheme.expected.json in Resources */ = {isa = PBXBuildFile; fileRef = 77B07DBCD761A4EE3155A5DC /* direct-terminal-0.9.5-06-grapheme.expected.json */; };
 		DCEEA709FF6E9E0485FAD9F3 /* TerminalAgentStatusViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9CFF6A3FF0071452B64822D /* TerminalAgentStatusViews.swift */; };
 		DD32CDDF6B93AE407888CDFA /* direct-terminal-0.9.5-04-exit.c2s.bin in Resources */ = {isa = PBXBuildFile; fileRef = C57B5ECC454AC41C7CBF7C8E /* direct-terminal-0.9.5-04-exit.c2s.bin */; };
+		DDD4EB9E14F9C011DC64DED6 /* HerdrCoreEarlierOutputTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3CC7AFE099BC630B7C4D0C6 /* HerdrCoreEarlierOutputTests.swift */; };
 		DE1825D88613AAF3D4AD064A /* TailscaleSSHCheckChallengeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94B9C3AA589342B6CC277832 /* TailscaleSSHCheckChallengeTests.swift */; };
 		DEC0360F7ED54DE71B345B60 /* GhosttyTerminalPresentationProjector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D407500AB027C206B65EE7C /* GhosttyTerminalPresentationProjector.swift */; };
 		DF26C2FA4309E6833CB23E75 /* herdr-11-health-A.s2c.bin in Resources */ = {isa = PBXBuildFile; fileRef = 5099D1F3EAAC367F90D68066 /* herdr-11-health-A.s2c.bin */; };
@@ -440,6 +443,7 @@
 		EE3B3FDAFFF5B7FD17855028 /* SessionSwitcherProjectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 239B2EF875D42701CDBCC42B /* SessionSwitcherProjectionTests.swift */; };
 		EE488E8B043F3160004A3C20 /* GhosttyAttachmentImageMarkupRendererTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A1CB6877AF169792137FA56 /* GhosttyAttachmentImageMarkupRendererTests.swift */; };
 		EE735F57D2057349C21C0A49 /* GhosttyPaneScrollContainerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAE4DA1C9532D675CB9E87C4 /* GhosttyPaneScrollContainerView.swift */; };
+		EF2E34202A928018BD58D0DE /* HerdrCoreHistoryFetch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64974657256FED5DE4BF7342 /* HerdrCoreHistoryFetch.swift */; };
 		EFC5C2017E1300C0D6DCA309 /* herdr-11-health-A.c2s.bin in Resources */ = {isa = PBXBuildFile; fileRef = 390AC3656C3FC87D81EE3150 /* herdr-11-health-A.c2s.bin */; };
 		EFCBAAB121A739C685783FDB /* TerminalThemePreviewRendererTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CD6734AD2260C5731B081A1 /* TerminalThemePreviewRendererTests.swift */; };
 		F0156D8A8DD8859618DCD825 /* GhosttySingleViewportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8ECDF46DC2F389505455C283 /* GhosttySingleViewportView.swift */; };
@@ -536,6 +540,7 @@
 		171918D03FBE59A20FED24B8 /* herdr-05-reuse-A.c2s.bin */ = {isa = PBXFileReference; lastKnownFileType = archive.macbinary; path = "herdr-05-reuse-A.c2s.bin"; sourceTree = "<group>"; };
 		174F4C5FA9FB311E807DD163 /* HerdrPanePainter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrPanePainter.swift; sourceTree = "<group>"; };
 		17520A66241FDC2E0D415926 /* SessionBackendLogo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionBackendLogo.swift; sourceTree = "<group>"; };
+		17A3163B4DF69C9F5C2ECE01 /* HerdrCoreEarlierOutput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrCoreEarlierOutput.swift; sourceTree = "<group>"; };
 		18268048A18288F9D17B72AA /* herdr-13-bell-clipboard-A.c2s.bin */ = {isa = PBXFileReference; lastKnownFileType = archive.macbinary; path = "herdr-13-bell-clipboard-A.c2s.bin"; sourceTree = "<group>"; };
 		192AE7EEA4612419CFF8524D /* direct-terminal-0.9.5-01-shell.c2s.bin */ = {isa = PBXFileReference; lastKnownFileType = archive.macbinary; path = "direct-terminal-0.9.5-01-shell.c2s.bin"; sourceTree = "<group>"; };
 		1934977E77DA77127F753C28 /* HerdrPresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrPresentationTests.swift; sourceTree = "<group>"; };
@@ -682,6 +687,7 @@
 		63BEFB87916C69E34AD0D481 /* TmuxSessionControllerClientSizeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TmuxSessionControllerClientSizeTests.swift; sourceTree = "<group>"; };
 		64049B36D501D0932C56A2D7 /* SSHPublicKeyInstallCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHPublicKeyInstallCoordinatorTests.swift; sourceTree = "<group>"; };
 		642B17B3F845A938C581F1AA /* TerminalPreviewStaticHTMLTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalPreviewStaticHTMLTests.swift; sourceTree = "<group>"; };
+		64974657256FED5DE4BF7342 /* HerdrCoreHistoryFetch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrCoreHistoryFetch.swift; sourceTree = "<group>"; };
 		64F5B9A148A4D68CC1A17218 /* herdr-03-handshake-rejections-badjson.s2c.bin */ = {isa = PBXFileReference; lastKnownFileType = archive.macbinary; path = "herdr-03-handshake-rejections-badjson.s2c.bin"; sourceTree = "<group>"; };
 		65F2491CD3904DEC7B49DDCC /* TerminalPreviewStaticHTML.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalPreviewStaticHTML.swift; sourceTree = "<group>"; };
 		65F7D40090293C627F8A1800 /* GhosttyComposerModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GhosttyComposerModel.swift; sourceTree = "<group>"; };
@@ -833,6 +839,7 @@
 		B7C4481BDC2A74CA510A39D4 /* GhosttyShortcutSurfacePalette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GhosttyShortcutSurfacePalette.swift; sourceTree = "<group>"; };
 		B82B7D7481F3D2A73BF8B1BA /* direct-terminal-0.9.3-03-missing.c2s.bin */ = {isa = PBXFileReference; lastKnownFileType = archive.macbinary; path = "direct-terminal-0.9.3-03-missing.c2s.bin"; sourceTree = "<group>"; };
 		B99327236AE67CBA4C112893 /* direct-terminal-0.9.3-02-refused.s2c.bin */ = {isa = PBXFileReference; lastKnownFileType = archive.macbinary; path = "direct-terminal-0.9.3-02-refused.s2c.bin"; sourceTree = "<group>"; };
+		B9BFC69AEEC72A793889D220 /* GhosttyEarlierOutput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GhosttyEarlierOutput.swift; sourceTree = "<group>"; };
 		B9CDC3FE7896A05058AEDA48 /* TerminalToolbarKeys.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalToolbarKeys.swift; sourceTree = "<group>"; };
 		B9F00A0064AC2897BDF34495 /* GhosttyKeyboardVisibilityProjectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GhosttyKeyboardVisibilityProjectionTests.swift; sourceTree = "<group>"; };
 		BA06F606BC1166250EF07B27 /* HerdrCoreListing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrCoreListing.swift; sourceTree = "<group>"; };
@@ -944,6 +951,7 @@
 		F1924BBDC472F66719D23106 /* SSHTmuxControlTransportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHTmuxControlTransportTests.swift; sourceTree = "<group>"; };
 		F1E957489B11B107A9340622 /* SSHTmuxControlTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHTmuxControlTransport.swift; sourceTree = "<group>"; };
 		F2A950E0BE9CBE0D4ECD2F5D /* HerdrNotificationBannerWindowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrNotificationBannerWindowTests.swift; sourceTree = "<group>"; };
+		F3CC7AFE099BC630B7C4D0C6 /* HerdrCoreEarlierOutputTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrCoreEarlierOutputTests.swift; sourceTree = "<group>"; };
 		F45C3C2EE05C5EE81A6CC979 /* GhosttyPanePreviewSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GhosttyPanePreviewSession.swift; sourceTree = "<group>"; };
 		F4748776DB3A0FEF2A152403 /* PanePreviewLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanePreviewLayout.swift; sourceTree = "<group>"; };
 		F4C925D814F660B71813EB84 /* SSHPrivateKeyInspectorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHPrivateKeyInspectorTests.swift; sourceTree = "<group>"; };
@@ -1108,6 +1116,7 @@
 				771B3EAEE3389AF194AF8DF1 /* HerdrCoreCloseTests.swift */,
 				739AD7F4DB53DA0CA6E1CE04 /* HerdrCoreComputerAgentsTests.swift */,
 				7876D8FE97768B0922C856CE /* HerdrCoreConnectionTests.swift */,
+				F3CC7AFE099BC630B7C4D0C6 /* HerdrCoreEarlierOutputTests.swift */,
 				2E9D07B22E5D33E10C5733FC /* HerdrCoreHomeLiveTests.swift */,
 				44F679C06A52391A4F7B554F /* HerdrCoreJSONTests.swift */,
 				4D7A2F69168322C642C7AF6A /* HerdrCoreLayoutDocumentTests.swift */,
@@ -1332,6 +1341,8 @@
 				9C19A9A6CED138927F3FE822 /* HerdrCoreClose.swift */,
 				C7E07417F45D5C323BD5EE69 /* HerdrCoreComputerAgents.swift */,
 				6CB27E23EF802914676A097B /* HerdrCoreConnection.swift */,
+				17A3163B4DF69C9F5C2ECE01 /* HerdrCoreEarlierOutput.swift */,
+				64974657256FED5DE4BF7342 /* HerdrCoreHistoryFetch.swift */,
 				838A180A31EF066409816CC7 /* HerdrCoreJSON.swift */,
 				2B3657672836CF3C30C3255E /* HerdrCoreLayoutDocument.swift */,
 				D144AD9032F7363352DDB94E /* HerdrCoreLink.swift */,
@@ -1551,6 +1562,7 @@
 				65F7D40090293C627F8A1800 /* GhosttyComposerModel.swift */,
 				2C034CA49D392AB2574E8403 /* GhosttyComposerSubmissionController.swift */,
 				A6E17D3CFD2103F3148C1EA6 /* GhosttyDebugComposerDictationBackend.swift */,
+				B9BFC69AEEC72A793889D220 /* GhosttyEarlierOutput.swift */,
 				A7D47826A3796D23B6B88804 /* GhosttyIOSurfaceFrame.swift */,
 				96F24A0810E927B327E82D59 /* GhosttyKeyboardChrome.swift */,
 				B4C7136948AF9803FAAD6F82 /* GhosttyKeyboardCursorTrackpad.swift */,
@@ -1902,6 +1914,7 @@
 				87A3C40BA75A75592A482867 /* GhosttyComposerModel.swift in Sources */,
 				ED6093ABA6E192BEB2219157 /* GhosttyComposerSubmissionController.swift in Sources */,
 				D5510B89C4BE9205DC25104C /* GhosttyDebugComposerDictationBackend.swift in Sources */,
+				4A960ECB625D7B955C33D594 /* GhosttyEarlierOutput.swift in Sources */,
 				94A57D3CB3FD2BC74E023697 /* GhosttyIOSurfaceFrame.swift in Sources */,
 				7726730DFA9B5E99BF5686EA /* GhosttyKeyboardChrome.swift in Sources */,
 				1F97978A518B2AD52F9A556A /* GhosttyKeyboardCursorTrackpad.swift in Sources */,
@@ -1957,6 +1970,8 @@
 				1B4E07853BE13B65C22A069A /* HerdrCoreClose.swift in Sources */,
 				D52894BE19A5C4470562D212 /* HerdrCoreComputerAgents.swift in Sources */,
 				AA5E6BA657BDB47B48F34BE8 /* HerdrCoreConnection.swift in Sources */,
+				090D524983B3DFAB48427866 /* HerdrCoreEarlierOutput.swift in Sources */,
+				EF2E34202A928018BD58D0DE /* HerdrCoreHistoryFetch.swift in Sources */,
 				262416637B0EEA1694B0F4B0 /* HerdrCoreJSON.swift in Sources */,
 				EA21A3896F515801C1C8CFA1 /* HerdrCoreLayoutDocument.swift in Sources */,
 				6FEF58642F951100AED07184 /* HerdrCoreLink.swift in Sources */,
@@ -2151,6 +2166,7 @@
 				7F9B274037622661BA5DAAA8 /* HerdrCoreCloseTests.swift in Sources */,
 				A5883C38D2E616F53AB30FEA /* HerdrCoreComputerAgentsTests.swift in Sources */,
 				833FC5AF28D2BD0179FB1B64 /* HerdrCoreConnectionTests.swift in Sources */,
+				DDD4EB9E14F9C011DC64DED6 /* HerdrCoreEarlierOutputTests.swift in Sources */,
 				41E4979554E05C796F4B1155 /* HerdrCoreHomeLiveTests.swift in Sources */,
 				864B144E09DC3227EDFBAEE8 /* HerdrCoreJSONTests.swift in Sources */,
 				54F0D9809CA96BCD317EC597 /* HerdrCoreLayoutDocumentTests.swift in Sources */,

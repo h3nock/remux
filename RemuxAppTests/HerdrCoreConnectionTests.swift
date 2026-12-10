@@ -630,6 +630,40 @@ final class HerdrCoreConnectionTests: XCTestCase {
         XCTAssertEqual(ends.reasons, [.unresponsive])
     }
 
+    /// An attach asked to fail alone, as a load of earlier output's is, fails alone when core doesn't answer in time:
+    /// the connection and its subscription stay. The channel core's late answer opens is closed, and nothing else runs
+    /// out on its account.
+    func testAnAttachThatFailsAloneRunsOutAloneAndTheChannelItsLateAnswerOpensIsClosed() async throws {
+        let clock = ManualClock()
+        let ends = EndRecorder()
+        let (transport, connection) = try await opened(clock: clock, onEnd: ends.record)
+        let subscription = try await subscribed(transport, connection, id: 1, seq: 5)
+        let attaching = try await connection.attach(
+            CoreTestAttachParams(terminal: "t1", cols: 60, rows: 12), returning: CoreTestAttachReply.self, failsAlone: true
+        )
+        clock.advance(by: .seconds(9))
+        await transport.serve(CoreTest.frame(3, CoreTest.heartbeat(5)))
+        // The read after the hello, the subscription's answer and the heartbeat: the heartbeat has been taken.
+        _ = await transport.waitForReads(4)
+        clock.advance(by: .seconds(2))
+        await Self.assertThrows(HerdrCoreNoReply(method: "terminal.attach")) { _ = try await attaching.value }
+
+        clock.advance(by: .seconds(20))
+        await transport.serve(CoreTest.reply(
+            2, #"{"automatic_input":true,"channel":6,"resize_notifications":false,"terminal":{"address":"t1","cols":60,"rows":12}}"#
+        ))
+        let written = try await CoreTest.waitForWritten(transport) { $0.contains(.close(6)) }
+        XCTAssertEqual(written.filter { $0.kind == .close }, [.close(6)])
+        await transport.serve(CoreTest.frame(3, CoreTest.event(6)))
+        await transport.finishServing()
+        let (notifications, end) = try await Self.drain(subscription.notifications)
+        XCTAssertEqual(notifications.map(\.seq), [6])
+        XCTAssertEqual(end, .closed)
+        // Joins the teardown, which reports the end last.
+        await connection.close()
+        XCTAssertEqual(ends.reasons, [.closed], "only the stream's end ended it")
+    }
+
     /// The hello has 20 s, as long as `connect` may take to start a core.
     func testAHelloCoreDoesntAnswerInTimeEndsTheConnection() async throws {
         let clock = ManualClock()

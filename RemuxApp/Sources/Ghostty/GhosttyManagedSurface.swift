@@ -121,6 +121,30 @@ final class GhosttyManagedSurface {
     var onScrollToLiveRows: ((_ animated: Bool) -> Void)?
     var onLocalSelectionGeometryChange: (() -> Void)?
     var onRendererRecoveryChange: (() -> Void)?
+    /// Set by the scroll container showing the surface, to keep the rows on screen where they are as rows are added
+    /// above the oldest (`rowsWereAddedAbove`).
+    var onRowsAddedAbove: ((_ count: UInt64) -> Void)?
+    /// Set by the scroll container showing the surface while a person's scroll holds it past its top edge: rows added
+    /// above then would fight UIKit's stretch or spring, so the surface's owner keeps them until this clears
+    /// (`onRowsAboveMayLand`).
+    var holdsRowsAbove = false {
+        didSet { if oldValue, !holdsRowsAbove { onRowsAboveMayLand?() } }
+    }
+    /// Set by the surface's owner: rows kept while `holdsRowsAbove` was set may be added now.
+    var onRowsAboveMayLand: (() -> Void)?
+
+    /// What the top of the terminal's history offers of older output, set by the surface's owner; nil where it offers
+    /// none, as tmux and Herdr TUI panes, whose servers scroll their history.
+    var earlierOutput: GhosttyEarlierOutput? {
+        didSet {
+            guard earlierOutput != oldValue else { return }
+            onEarlierOutputChange?()
+        }
+    }
+    /// Set by the surface's owner: a load of older output starts.
+    var onLoadEarlierOutput: (() -> Void)?
+    /// Set by the scroll container showing the surface, which tells the screen showing `earlierOutput` over it.
+    var onEarlierOutputChange: (() -> Void)?
 
     init(
         id: UUID,
@@ -208,10 +232,27 @@ final class GhosttyManagedSurface {
         onStopScrolling?()
     }
 
+    /// A person's scroll came near the top of the history (`GhosttyPaneScrollContainerView`), or a person asked for older
+    /// output.
+    func loadEarlierOutput() {
+        onLoadEarlierOutput?()
+    }
+
+    /// The terminal took `count` rows above its oldest, keeping the rows it showed on its rows: its renderer draws them,
+    /// and the scroll container showing it moves with them, so they stay where they are on screen.
+    func rowsWereAddedAbove(_ count: UInt64) {
+        guard count > 0 else { return }
+        if rendererIsAvailable { controlSurface.terminalChanged() }
+        guard let onRowsAddedAbove else { return refreshInteractionState() }
+        onRowsAddedAbove(count)
+    }
+
     func prepareForPermanentRemoval() {
         onScrollStateChange = nil
         onStopScrolling = nil
         onScrollToLiveRows = nil
+        onRowsAddedAbove = nil
+        onEarlierOutputChange = nil
         setFocused(false)
         setVisible(false)
         view.isHidden = true
