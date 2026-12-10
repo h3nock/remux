@@ -8,7 +8,7 @@ import UIKit
 /// current run began: the hold, or the last place the thumb turned back. Within the precise reach one arrow goes per
 /// row (or column) of travel, so the count is the distance and nothing is timed. Past the reach, and near the screen's
 /// edge while still heading toward it, arrows repeat, faster the further the thumb goes. Turning back stops a repeat
-/// at once and steps precisely again from the turn. Points and edges share one coordinate space.
+/// at once and steps precisely again from the turn. Points are in window coordinates.
 struct GhosttyKeyboardCursorTrackpad {
     enum Direction: Equatable, CaseIterable {
         case left
@@ -363,13 +363,12 @@ final class GhosttyKeyboardCursorTrackpadDriver {
         window.bounds.inset(by: UIEdgeInsets(top: window.safeAreaInsets.top, left: 0, bottom: 0, right: 0))
     }
 
-    /// Steering uses the owner's axes. The terminal feedback anchor uses window coordinates.
+    /// Starts a gesture at `point`, in window coordinates.
     func begin(
         owner: AnyObject,
         at point: CGPoint,
         edges: CGRect?,
         source: Source,
-        thumbInWindow: CGPoint? = nil,
         sendKeyEvent: @escaping (GhosttySurfaceKeyEvent) -> Bool
     ) {
         cancelCurrentGesture()
@@ -377,7 +376,7 @@ final class GhosttyKeyboardCursorTrackpadDriver {
         self.source = source
         self.edges = edges
         self.sendKeyEvent = sendKeyEvent
-        anchor = source == .terminal ? .thumb(thumbInWindow ?? point) : .keyboard
+        anchor = source == .terminal ? .thumb(point) : .keyboard
         trackpad = GhosttyKeyboardCursorTrackpad(at: point, edges: edges)
         publish()
         playHaptic(.holdStarted)

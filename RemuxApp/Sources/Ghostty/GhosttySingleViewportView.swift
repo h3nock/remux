@@ -770,9 +770,10 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     }
 
     private func beginTerminalLongPress(_ recognizer: UILongPressGestureRecognizer) {
-        let point = recognizer.location(in: self)
         guard let driver = trackpadDriver,
-              let (surfaceID, surface, _) = visibleSurface(at: point)
+              let (surfaceID, surface, _) = visibleSurface(
+                  at: recognizer.location(in: self)
+              )
         else { return }
         // A hold makes its pane the one in use, as a tap does, so the arrows a drag sends and the typing after
         // it go to the pane under the thumb. A popup takes input already.
@@ -788,13 +789,13 @@ private final class GhosttyCompositeViewportContainerView: UIView,
             self?.refreshLocalSelectionGeometry()
         }
         arrowSurface = surface
-        // The viewport's axes follow the displayed terminal through rotation.
+        // Window coordinates: the window turns with the screen and never slides, while this canvas slides with the
+        // keyboard. A recognizer's location in nil stays in the screen's portrait frame after a rotation.
         driver.begin(
             owner: self,
-            at: point,
-            edges: window.map { convert(GhosttyKeyboardCursorTrackpadDriver.edges(of: $0), from: $0) },
+            at: recognizer.location(in: window),
+            edges: window.map(GhosttyKeyboardCursorTrackpadDriver.edges(of:)),
             source: .terminal,
-            thumbInWindow: window.map { convert(point, to: $0) },
             sendKeyEvent: { [weak self, weak surface] event in
                 guard let self, let surface, self.isShown(surface) else { return false }
                 return self.sendKeyEventToSurface?(event, surface.id) == true
@@ -808,7 +809,7 @@ private final class GhosttyCompositeViewportContainerView: UIView,
             cancelLocalSelectionInteraction()
             return
         }
-        driver.update(owner: self, at: recognizer.location(in: self))
+        driver.update(owner: self, at: recognizer.location(in: window))
     }
 
     private func endTerminalLongPress() {
@@ -1067,7 +1068,7 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     @objc
     private func handleArrowRegrip(_ recognizer: UILongPressGestureRecognizer) {
         guard let driver = trackpadDriver else { return }
-        let point = recognizer.location(in: self)
+        let point = recognizer.location(in: window)
         switch recognizer.state {
         case .began:
             driver.regrip(owner: self, at: point)
