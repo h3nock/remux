@@ -844,8 +844,7 @@ private struct ActiveSessionSwitcherRow: View {
                 }
 
                 HStack(spacing: 6) {
-                    Text(session.serverName)
-                        .lineLimit(1)
+                    Text(session.backend.rowLine([session.serverName]))
 
                     Text("·")
                         .accessibilityHidden(true)
@@ -886,7 +885,7 @@ private struct ActiveSessionSwitcherRow: View {
         let status = TerminalRuntimeStatusPresentation.projection(for: session.runtimeState).label
         let agent = agentStatus.map { ", agent \($0.word)" } ?? ""
         let current = session.isSelected ? ", current session" : ""
-        return "\(session.sessionName), \(session.serverName), \(status)\(agent)\(current)"
+        return "\(session.sessionName), \(session.backend.kindName), \(session.serverName), \(status)\(agent)\(current)"
     }
 }
 
@@ -958,9 +957,9 @@ private struct AvailableSessionSwitcherRow: View {
     /// A Herdr core space's most urgent agent.
     var agentDot: HerdrCoreAgentStore.Dot?
 
-    /// The logo tells tmux from Herdr; a Herdr session can be listed while stopped, or unavailable, as
-    /// Herdr's own list says.
-    private var detail: String? {
+    /// The logo tells the kind, and so does the word leading the line; a Herdr session can be listed while stopped, or
+    /// unavailable, as Herdr's own list says.
+    private var parts: [String] {
         var parts: [String] = []
         if session.unavailableReason != nil {
             parts.append("Unavailable")
@@ -970,24 +969,24 @@ private struct AvailableSessionSwitcherRow: View {
         if showsServerName {
             parts.append(session.serverName)
         }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        return parts
     }
 
     var body: some View {
+        let backend = session.id.locator.backend
         HStack(spacing: 12) {
-            SessionBackendLogo(backend: session.id.locator.backend, size: 28)
+            SessionBackendLogo(backend: backend, size: 28)
 
             VStack(alignment: .leading, spacing: 4) {
                 SessionRowName(name: session.name, agentDot: agentDot)
                     .foregroundStyle(TerminalSelectionSheetPalette.primary)
                     .truncationMode(.middle)
 
-                if let detail {
-                    Text(detail)
-                        .font(.footnote)
-                        .foregroundStyle(TerminalSelectionSheetPalette.secondary)
-                        .lineLimit(1)
-                }
+                // A row with nothing else to say carries the kind's word alone.
+                Text(backend.rowLine(parts))
+                    .font(.footnote)
+                    .foregroundStyle(TerminalSelectionSheetPalette.secondary)
+                    .rowLineLimit(1)
 
                 if let reason = session.unavailableReason {
                     Text(reason)
@@ -1003,8 +1002,8 @@ private struct AvailableSessionSwitcherRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
-            ([session.name, session.id.locator.backend.displayName]
-                + [detail, session.unavailableReason, agentDot.map { "agent \($0.status.word)" }].compactMap { $0 })
+            ([session.name, backend.kindName] + parts
+                + [session.unavailableReason, agentDot.map { "agent \($0.status.word)" }].compactMap { $0 })
                 .joined(separator: ", ")
         )
         .accessibilityValue(session.unavailableReason == nil ? "Available" : "")
@@ -1027,25 +1026,15 @@ private struct RecentSessionSwitcherRow: View {
                     .foregroundStyle(TerminalSelectionSheetPalette.primary)
                     .truncationMode(.middle)
 
-                HStack(spacing: 6) {
-                    if session.unavailableReason != nil {
-                        Text("Unavailable")
-
-                        Text("·")
-                            .accessibilityHidden(true)
-                    }
-
-                    Text(session.serverName)
-                        .lineLimit(1)
-
-                    Text("·")
-                        .accessibilityHidden(true)
-
-                    SessionLastOpenedText(date: session.lastOpenedAt)
-                }
+                Text(
+                    session.backend.rowLine(
+                        (session.unavailableReason == nil ? [] : ["Unavailable"])
+                            + [session.serverName, SessionLastOpenedText.value(for: session.lastOpenedAt)]
+                    )
+                )
                 .font(.footnote)
                 .foregroundStyle(TerminalSelectionSheetPalette.secondary)
-                .lineLimit(1)
+                .rowLineLimit(1)
 
                 if let reason = session.unavailableReason {
                     Text(reason)
@@ -1061,7 +1050,7 @@ private struct RecentSessionSwitcherRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
-            ([session.sessionName, session.serverName]
+            ([session.sessionName, session.backend.kindName, session.serverName]
                 + [session.unavailableReason.map { "Unavailable, \($0)" }, agentDot.map { "agent \($0.status.word)" }]
                 .compactMap { $0 })
                 .joined(separator: ", ")
@@ -1072,13 +1061,8 @@ private struct RecentSessionSwitcherRow: View {
     }
 }
 
-struct SessionLastOpenedText: View {
-    let date: Date
-
-    var body: some View {
-        Text(Self.value(for: date))
-    }
-
+/// When a saved session was last opened, as its row says it.
+enum SessionLastOpenedText {
     static func value(for date: Date, relativeTo referenceDate: Date = Date()) -> String {
         let elapsed = referenceDate.timeIntervalSince(date)
         if elapsed >= 0, elapsed < 60 {

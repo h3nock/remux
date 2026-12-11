@@ -3498,7 +3498,7 @@ final class RemuxAppUITests: XCTestCase {
         XCTAssertTrue(sessionsSheet.waitForExistence(timeout: 5))
         let locked = app.descendants(matching: .any)
             .matching(identifier: "terminal.sessions.available-session")
-            .matching(NSPredicate(format: "label BEGINSWITH %@", "locked, Herdr, Unavailable"))
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "locked, Herdr TUI, Unavailable"))
             .firstMatch
         for _ in 0..<6 where !locked.exists || !locked.isHittable {
             sessionList.swipeUp()

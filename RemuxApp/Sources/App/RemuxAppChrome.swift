@@ -70,6 +70,22 @@ extension View {
     func libraryHomeGroupedScrollBackground() -> some View {
         remuxAppGroupedScrollBackground()
     }
+
+    /// A list row's second line: at most `lines` lines, and as many as it needs at accessibility text sizes, where it
+    /// no longer fits.
+    func rowLineLimit(_ lines: Int) -> some View {
+        modifier(RowLineLimit(lines: lines))
+    }
+}
+
+private struct RowLineLimit: ViewModifier {
+    let lines: Int
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    func body(content: Content) -> some View {
+        content.lineLimit(typeSize.isAccessibilitySize ? nil : lines)
+    }
 }
 
 private extension UIColor {
