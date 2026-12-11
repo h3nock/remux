@@ -2945,8 +2945,25 @@ final class RemuxAppUITests: XCTestCase {
                 XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
             case "home":
                 goHome()
+            case "search":
+                // The page's search field, `text` typed into it, so a row below the fold comes into the list.
+                let field = app.searchFields.firstMatch
+                XCTAssertTrue(field.waitForExistence(timeout: 5), "No search field.")
+                field.tap()
+                field.typeText(step.text ?? "")
+            case "swipe-up":
+                // The element `id` swiped up once: a sheet's list scrolls, or the sheet rises to its full height.
+                let target = app.descendants(matching: .any)[step.id ?? ""].firstMatch
+                XCTAssertTrue(target.waitForExistence(timeout: 5), "No \(step.id ?? "")")
+                target.swipeUp()
             case "back":
-                // The pushed page's back button, at the start of its navigation bar.
+                // The pushed page's back button, at the start of its navigation bar; a search in progress is closed
+                // first, as it hides the bar.
+                let closeSearch = app.buttons["close"]
+                if app.keyboards.firstMatch.exists, closeSearch.exists {
+                    closeSearch.tap()
+                    XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+                }
                 let back = app.navigationBars.firstMatch.buttons.element(boundBy: 0)
                 XCTAssertTrue(back.waitForExistence(timeout: 5), "No back button.")
                 back.tap()

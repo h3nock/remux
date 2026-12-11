@@ -2510,16 +2510,19 @@ final class RemuxRootModel: ObservableObject {
 
     /// Remove: the phone forgets the session, and nothing changes on its computer. One open here is let go first, as
     /// Disconnect lets it go, so the screen moves only if it showed this one.
+    /// The record goes before the phone lets go, so Home's prewarm, which letting go of the last session starts, finds
+    /// no record to attach to again.
     func removeSession(_ id: SavedWorkspace.ID) async {
-        if RemuxActiveSessionCollection.session(id, in: activeSessions) != nil {
-            disconnectActiveSession(id)
-        }
-        closePreparedTransport(for: id)
         do {
             try await dependencies.profileRepository.deleteWorkspace(id: id)
             updateLibrary(try await dependencies.profileRepository.loadSnapshot())
         } catch {
             deleteFailure = SessionDeleteFailure(title: "Couldn't Remove Session", message: error.localizedDescription)
+            return
+        }
+        closePreparedTransport(for: id)
+        if RemuxActiveSessionCollection.session(id, in: activeSessions) != nil {
+            disconnectActiveSession(id)
         }
     }
 
@@ -2646,8 +2649,10 @@ final class RemuxRootModel: ObservableObject {
         let open = openSession(session)
         let wasShown = open.map { state == .terminal($0.id) } ?? false
         if let open {
-            disconnectActiveSession(open.id)
+            // Forgotten first, so Home's prewarm, which letting go of the last session starts, finds no record to
+            // attach to again.
             await forget(locator, records: records, on: server.id)
+            disconnectActiveSession(open.id)
         }
 
         do {
