@@ -1422,8 +1422,7 @@ private struct ConnectionLibraryView: View {
                     ServerLibraryRow(
                         server: server,
                         sessionCount: workspaces.count,
-                        connectedSessionCount: connectedSessionCount(for: server.id),
-                        latestWorkspace: latest
+                        connectedSessionCount: connectedSessionCount(for: server.id)
                     )
                     .padding(.vertical, 4)
                 }
@@ -2231,7 +2230,6 @@ private struct ServerLibraryRow: View {
     let server: SavedServer
     let sessionCount: Int
     let connectedSessionCount: Int
-    let latestWorkspace: SavedWorkspace?
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -2247,13 +2245,7 @@ private struct ServerLibraryRow: View {
                     .lineLimit(1)
 
                 // The counts alone: the address is on the computer's page.
-                Text(
-                    serverSummary(
-                        sessionCount: sessionCount,
-                        connectedSessionCount: connectedSessionCount,
-                        latestWorkspace: nil
-                    )
-                )
+                Text(serverSummary(sessionCount: sessionCount, connectedSessionCount: connectedSessionCount))
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .rowLineLimit(1)
@@ -2266,21 +2258,13 @@ private struct ServerLibraryRow: View {
     }
 }
 
-private func serverSummary(
-    sessionCount: Int,
-    connectedSessionCount: Int,
-    latestWorkspace: SavedWorkspace?
-) -> String {
+private func serverSummary(sessionCount: Int, connectedSessionCount: Int) -> String {
     var parts = [
         "\(sessionCount) \(sessionCount == 1 ? "session" : "sessions")"
     ]
 
     if connectedSessionCount > 0 {
         parts.append("\(connectedSessionCount) connected")
-    }
-
-    if let latestWorkspace {
-        parts.append("latest \(latestWorkspace.sessionName)")
     }
 
     return parts.joined(separator: " · ")

@@ -26,13 +26,9 @@ struct SessionBackendLogo: View {
 }
 
 extension SessionBackend {
-    /// The kind's full name, as VoiceOver says it on a session's row.
+    /// The kind's full name, as VoiceOver says it on a session's row: the Herdr TUI is named as such.
     var kindName: String {
-        switch self {
-        case .tmux: "tmux"
-        case .herdr: "Herdr TUI"
-        case .herdrCore: "Herdr core"
-        }
+        self == .herdr ? "Herdr TUI" : displayName
     }
 
     /// The word every session row leads its second line with: short, since the icon beside it already shows which

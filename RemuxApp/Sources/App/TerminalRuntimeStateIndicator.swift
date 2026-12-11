@@ -10,11 +10,6 @@ struct TerminalRuntimeStateIndicator: View {
     }
 
     var body: some View {
-        text
-    }
-
-    /// The word alone, to end a row's line with.
-    var text: Text {
         Text(presentation.label)
             .font(.caption.weight(.medium))
             .foregroundStyle(color)

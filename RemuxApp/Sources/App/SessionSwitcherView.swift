@@ -822,6 +822,8 @@ private struct ActiveSessionSwitcherRow: View {
     /// The session's most urgent agent, for a session that reports agents.
     let agentStatus: TerminalAgentStatus?
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
         HStack(spacing: 12) {
             SessionBackendLogo(backend: session.backend, size: 28)
@@ -843,11 +845,7 @@ private struct ActiveSessionSwitcherRow: View {
                     }
                 }
 
-                (Text(session.backend.rowLine([session.serverName]) + " · ")
-                    + TerminalRuntimeStateIndicator(state: session.runtimeState).text)
-                    .font(.footnote)
-                    .foregroundStyle(TerminalSelectionSheetPalette.secondary)
-                    .rowLineLimit(1)
+                line
             }
 
             Spacer(minLength: 8)
@@ -873,6 +871,32 @@ private struct ActiveSessionSwitcherRow: View {
         .accessibilityLabel(accessibilityLabel)
         .accessibilityValue(disclosure.map { $0 ? "Expanded" : "Collapsed" } ?? "")
         .accessibilityAddTraits(session.isSelected ? [.isSelected, .isButton] : .isButton)
+    }
+
+    /// The kind's word and the computer, then the session's state, whole: a long computer name gives way. At
+    /// accessibility sizes the line wraps and the state goes under it, as on Home.
+    @ViewBuilder
+    private var line: some View {
+        let text = Text(session.backend.rowLine([session.serverName]))
+        if typeSize.isAccessibilitySize {
+            text
+                .font(.footnote)
+                .foregroundStyle(TerminalSelectionSheetPalette.secondary)
+            TerminalRuntimeStateIndicator(state: session.runtimeState)
+        } else {
+            HStack(spacing: 0) {
+                text
+                    .lineLimit(1)
+                Group {
+                    Text(" · ")
+                        .accessibilityHidden(true)
+                    TerminalRuntimeStateIndicator(state: session.runtimeState)
+                }
+                .fixedSize()
+            }
+            .font(.footnote)
+            .foregroundStyle(TerminalSelectionSheetPalette.secondary)
+        }
     }
 
     private var accessibilityLabel: String {
