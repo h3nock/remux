@@ -121,7 +121,8 @@ final class SessionRowActionsTests: XCTestCase {
         XCTAssertEqual(running.confirmation, GhosttyCloseConfirmation(
             title: "Delete Session?",
             message: "“build” will end on Mac mini, and the programs in it will stop.",
-            action: "Delete Session"
+            action: "Delete Session",
+            deletesSession: true
         ))
         let stopped = SessionDeleteQuestion(session: session, name: "notes", serverName: "Mac mini", ending: .stopped)
         XCTAssertEqual(

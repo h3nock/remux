@@ -340,7 +340,8 @@ struct HerdrCoreCloseQuestion: Equatable, Sendable {
             return GhosttyCloseConfirmation(
                 title: SessionDeleteQuestion.title,
                 message: "“\(name)” and \(tabs == 1 ? "its tab" : "its \(tabs) tabs") will close\(ending).",
-                action: SessionDeleteQuestion.action
+                action: SessionDeleteQuestion.action,
+                deletesSession: true
             )
         case .tab(let name, let number):
             return GhosttyCloseConfirmation(
@@ -361,7 +362,8 @@ struct HerdrCoreCloseQuestion: Equatable, Sendable {
                 message: others > 0
                     ? "“\(name)” and \(Self.counted(others, "program")) it started will end."
                     : "“\(name)” will end.",
-                action: SessionDeleteQuestion.action
+                action: SessionDeleteQuestion.action,
+                deletesSession: true
             )
         }
     }

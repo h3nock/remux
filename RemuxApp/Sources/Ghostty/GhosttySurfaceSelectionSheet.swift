@@ -510,18 +510,21 @@ extension View {
         }
     }
 
-    /// The selection sheets' dialog before a close, in its backend's words.
+    /// The selection sheets' dialog before a close, in its backend's words. A close that takes the whole session is
+    /// its Delete, asked as every list asks it (`sessionDeleteAlert`).
     func ghosttyCloseConfirmationDialog(_ question: GhosttyCloseQuestion?) -> some View {
-        confirmationDialog(
-            question?.confirmation.title ?? "",
+        let deletes = question?.confirmation.deletesSession == true
+        let dialog = deletes ? nil : question
+        return confirmationDialog(
+            dialog?.confirmation.title ?? "",
             isPresented: Binding(
-                get: { question != nil },
+                get: { dialog != nil },
                 set: { isPresented in
-                    if !isPresented { question?.answer(false) }
+                    if !isPresented { dialog?.answer(false) }
                 }
             ),
             titleVisibility: .visible,
-            presenting: question
+            presenting: dialog
         ) { question in
             Button(question.confirmation.action, role: .destructive) {
                 question.answer(true)
@@ -529,6 +532,11 @@ extension View {
             .accessibilityIdentifier(question.confirmIdentifier)
         } message: { question in
             Text(question.confirmation.message)
+        }
+        .sessionDeleteAlert(
+            deletes ? question.map { SessionDeleteAlert($0.confirmation, confirmIdentifier: $0.confirmIdentifier) } : nil
+        ) { agreed in
+            question?.answer(agreed)
         }
     }
 }

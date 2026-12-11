@@ -631,6 +631,8 @@ struct GhosttyCloseConfirmation: Equatable, Sendable {
     let message: String
     /// The destructive button's title.
     let action: String
+    /// A session's Delete, asked with Delete's question wherever it comes from (`sessionDeleteAlert`).
+    var deletesSession = false
 }
 
 struct GhosttyWindowSelectionSheetRenderProjection: Equatable, Sendable {

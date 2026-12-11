@@ -180,13 +180,15 @@ struct SessionDeleteQuestion: Equatable {
             GhosttyCloseConfirmation(
                 title: Self.title,
                 message: "“\(name)” will end on \(serverName), and the programs in it will stop.",
-                action: Self.action
+                action: Self.action,
+                deletesSession: true
             )
         case .stopped:
             GhosttyCloseConfirmation(
                 title: Self.title,
                 message: "“\(name)” will be deleted from \(serverName). It's stopped, so no programs are running in it.",
-                action: Self.action
+                action: Self.action,
+                deletesSession: true
             )
         }
     }
@@ -219,35 +221,66 @@ enum SessionDeletePrompt: Equatable {
         case .failure(let failure): failure.message
         }
     }
+
+    var alert: SessionDeleteAlert {
+        switch self {
+        case .question(let question): SessionDeleteAlert(question.confirmation)
+        case .failure(let failure): SessionDeleteAlert(title: failure.title, message: failure.message, action: nil)
+        }
+    }
+}
+
+/// What Delete's alert says: its question, with the button that ends the session, or why a Delete didn't.
+struct SessionDeleteAlert: Equatable {
+    let title: String
+    let message: String
+    /// The destructive button's title, for a question; a failure has OK alone.
+    let action: String?
+    var confirmIdentifier = "session.delete.confirm"
+}
+
+extension SessionDeleteAlert {
+    init(_ confirmation: GhosttyCloseConfirmation, confirmIdentifier: String = "session.delete.confirm") {
+        self.init(
+            title: confirmation.title,
+            message: confirmation.message,
+            action: confirmation.action,
+            confirmIdentifier: confirmIdentifier
+        )
+    }
 }
 
 extension View {
-    /// Delete's question, the same alert wherever it is asked: Home, a computer's page and the Sessions sheet. An alert
-    /// sits in the middle of the screen whatever list it comes from, leaves the row it asks about in view, and has
-    /// Cancel. Only the place in front shows it (`isActive`). `answer` hears whether the person agreed, and that a
-    /// failure was read, once, from the button tapped: every way out of an alert is one of its buttons, so the
-    /// presentation's own dismissal, which can come before the button's action, answers nothing.
+    /// Delete's prompt from a list: Home, a computer's page and the Sessions sheet. Only the place in front shows it
+    /// (`isActive`).
     func sessionDeleteAlert(
         _ prompt: SessionDeletePrompt?,
         isActive: Bool,
         answer: @escaping (Bool) -> Void
     ) -> some View {
-        let shown = isActive ? prompt : nil
-        return alert(
+        sessionDeleteAlert(isActive ? prompt?.alert : nil, answer: answer)
+    }
+
+    /// Delete's question, the same alert wherever it is asked: every list, and a session's own sheets when a close
+    /// takes the whole session. An alert sits in the middle of the screen whatever it comes from, leaves the row it
+    /// asks about in view, and has Cancel. `answer` hears whether the person agreed, and that a failure was read,
+    /// once, from the button tapped: every way out of an alert is one of its buttons, so the presentation's own
+    /// dismissal, which can come before the button's action, answers nothing.
+    func sessionDeleteAlert(_ shown: SessionDeleteAlert?, answer: @escaping (Bool) -> Void) -> some View {
+        alert(
             shown?.title ?? "",
             isPresented: Binding(get: { shown != nil }, set: { _ in }),
             presenting: shown
-        ) { prompt in
-            switch prompt {
-            case .question(let question):
+        ) { shown in
+            if let action = shown.action {
                 Button("Cancel", role: .cancel) { answer(false) }
-                Button(question.confirmation.action, role: .destructive) { answer(true) }
-                    .accessibilityIdentifier("session.delete.confirm")
-            case .failure:
+                Button(action, role: .destructive) { answer(true) }
+                    .accessibilityIdentifier(shown.confirmIdentifier)
+            } else {
                 Button("OK", role: .cancel) { answer(false) }
             }
-        } message: { prompt in
-            Text(prompt.message)
+        } message: { shown in
+            Text(shown.message)
         }
     }
 }
