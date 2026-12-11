@@ -2672,7 +2672,7 @@ final class RemuxAppUITests: XCTestCase {
     private struct LiveHerdrCorePaneConfiguration: Decodable {
         struct Step: Decodable {
             /// capture, server, open, show-all, switcher, disconnect, hold-session, resume-latest, swipe-resume, swipe-row,
-            /// keyboard, type, paste, rotate, harness, expect, gone, tap, home, setting, clipboard, paste-elsewhere, background,
+            /// hold-row, keyboard, type, paste, rotate, harness, expect, gone, tap, home, setting, clipboard, paste-elsewhere, background,
             /// activate, wait, ready, tabs, panes, pick-tab, pick-pane, close-sheet, flick, drag-hold.
             let action: String
             let text: String?
@@ -2873,6 +2873,13 @@ final class RemuxAppUITests: XCTestCase {
                 let target = row(step.id ?? "agents.agent", step)
                 XCTAssertTrue(target.waitForExistence(timeout: 10), "No row for \(step.text ?? "")")
                 target.swipeLeft()
+            case "hold-row":
+                // A row under `id` whose label holds `text` (the `index`th) held until its menu opens, Home's server
+                // row by default; a `tap` then takes an item.
+                let target = row(step.id ?? "library.server.row", step)
+                XCTAssertTrue(target.waitForExistence(timeout: 10), "No row for \(step.text ?? "")")
+                mark("hold")
+                target.press(forDuration: step.seconds ?? 1.2)
             case "no-button":
                 XCTAssertFalse(app.buttons[step.text ?? ""].exists, "Shows a button \(step.text ?? "")")
             case "has-button":

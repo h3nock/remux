@@ -105,6 +105,41 @@ final class HerdrCoreAgentStoreTests: XCTestCase {
         store.drop(mac)
         XCTAssertNil(store.waitingStatus)
     }
+
+    /// Home shows a computer's agents, every space's, only while a core session of it is open, a terminal's included:
+    /// not for a link a page holds alone, nor beside a tmux session on it, nor for another computer. The page keeps
+    /// its own dots from the store.
+    func testHomeShowsAComputersAgentsOnlyWhileOneOfItsCoreSessionsIsOpen() throws {
+        let store = HerdrCoreAgentStore()
+        let listed = try Self.listed([
+            Record.record("t1", word: "blocked", space: "s1"),
+            Record.record("t2", word: "working", space: "s2"),
+        ])
+        store.follow(mac, serverName: "mac", runtimeState: .connected, listed: listed)
+        store.follow(box, serverName: "box", runtimeState: .connected, listed: listed)
+        let web = HerdrCoreSessionID(core: "c0re", place: .space("s2"))
+        XCTAssertEqual(store.computers(openIn: []), [:], "only a page holds the links")
+        XCTAssertEqual(store.dot(of: api, on: mac), HerdrCoreAgentStore.Dot(status: .blocked, isStale: false))
+
+        let tmux = session(on: mac, SavedWorkspace(serverID: mac, sessionName: "base"))
+        XCTAssertEqual(store.computers(openIn: [tmux]), [:])
+
+        let open = session(on: mac, SavedWorkspace(serverID: mac, backend: .herdrCore, sessionName: "api", core: api))
+        let shown = store.computers(openIn: [tmux, open])
+        XCTAssertEqual(Array(shown.keys), [mac])
+        XCTAssertEqual(shown[mac]?.agents.agents.map(\.address), ["t1", "t2"])
+        XCTAssertEqual(shown[mac]?.dot(of: web), HerdrCoreAgentStore.Dot(status: .working, isStale: false), "a space not open")
+
+        let terminal = HerdrCoreSessionID(core: "c0re", place: .terminal("t9"))
+        let alone = session(on: box, SavedWorkspace(serverID: box, backend: .herdrCore, sessionName: "t9", core: terminal))
+        XCTAssertEqual(Set(store.computers(openIn: [alone]).keys), [box])
+    }
+
+    private func session(on serverID: SavedServer.ID, _ workspace: SavedWorkspace) -> ActiveTerminalSession {
+        let server = SavedServer(id: serverID, displayName: "mac", host: "mac.example.test", username: "me", identityID: UUID())
+        let auth = ResolvedSSHAuth.password(username: "me", password: "secret", identityID: server.identityID, displayLabel: "mac")
+        return ActiveTerminalSession(target: SessionTarget(server: server, workspace: workspace, sshAuth: auth))
+    }
 }
 
 /// A computer's core agents in the Agents list beside the open Herdr sessions' agents, in Herdr's desktop's order:

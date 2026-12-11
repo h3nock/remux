@@ -422,6 +422,47 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertNotEqual(harness.model.terminalReveal, first, "a new one")
     }
 
+    /// The computer's page holds its core link and puts dots on its rows, and Home shows none of its agents; a core
+    /// session of it open, Home shows them all, a space not open too; disconnected, they go from Home while the page
+    /// keeps its dots.
+    func testHomeShowsACoreComputersAgentsOnlyWhileOneOfItsSessionsIsOpen() async throws {
+        let pair = makePasswordBackedServer()
+        let layout = #"{"spaces":[{"id":"s1","name":"work","tabs":[]},{"id":"s2","name":"web","tabs":[]}]}"#
+        let harness = makeHarness(
+            servers: [pair.server],
+            identities: [pair.identity],
+            herdrCoreBridgeOpener: { _, _, _ in
+                try await Self.herdrCore(layout: layout, terminals: [
+                    HerdrCoreComputerAgentsTests.record("t1", word: "blocked", space: "s1"),
+                    HerdrCoreComputerAgentsTests.record("t2", word: "working", space: "s2"),
+                ])
+            }
+        )
+        let model = harness.model
+        let serverID = pair.server.id
+        try await harness.credentialHelper.savePassword("secret", for: serverID)
+        await model.load()
+        await model.refreshSessionsAndWait(for: serverID)
+        let page = Task { await model.holdHerdrCore(on: serverID) }
+        addTeardownBlock { page.cancel() }
+        let listed = await waitUntil { model.herdrCoreAgents.computers[serverID]?.agents["t2"] != nil }
+        XCTAssertTrue(listed, "the page's link didn't list the agents")
+        let work = try XCTUnwrap(model.sessionDiscovery(for: serverID).herdrCore.sessions.first { $0.name == "work" })
+            .locator(on: .herdrCore)
+        let pageDot = { model.herdrCoreAgentDot(of: RemoteSessionIdentity(serverID: serverID, locator: work))?.status }
+        XCTAssertEqual(pageDot(), .blocked)
+        XCTAssertEqual(model.herdrCoreAgents.computers(openIn: model.activeSessions), [:], "Home")
+
+        await model.connectToDiscoveredSession(work, on: serverID)
+        let session = try XCTUnwrap(model.activeSessions.first)
+        let shown = model.herdrCoreAgents.computers(openIn: model.activeSessions)
+        XCTAssertEqual(shown[serverID]?.agents.agents.map(\.address), ["t1", "t2"])
+
+        model.disconnectActiveSession(session.id)
+        XCTAssertEqual(model.herdrCoreAgents.computers(openIn: model.activeSessions), [:], "Home")
+        XCTAssertEqual(pageDot(), .blocked, "the page's dot stays")
+    }
+
     /// A Herdr core session whose connection dropped, on a server that can't be reached yet, waits longer between
     /// tries; the network becoming usable again tries at once.
     func testANetworkThatComesBackTriesAWaitingHerdrCoreLinkAtOnce() async throws {

@@ -1150,9 +1150,10 @@ private struct ConnectionLibraryView: View {
     let onDisconnectActiveSession: (SavedWorkspace.ID) -> Void
     /// An open Herdr session's agents, which Home follows as they change.
     let herdrAgents: (SavedWorkspace.ID) -> HerdrAgentPresentation?
-    /// The agents of each computer whose Herdr core a screen holds, which Home follows as they change.
+    /// The agents of each computer whose Herdr core link something holds, which Home follows as they change; it shows
+    /// those of a computer with a core session open (`HerdrCoreAgentStore.computers(openIn:)`).
     let herdrCoreAgents: HerdrCoreAgentStore
-    /// A Herdr core space's dot, while its computer's agents are followed.
+    /// A Herdr core space's dot on its computer's page, which holds the computer's link to show it.
     let herdrCoreListedAgentDot: (RemoteSessionIdentity) -> HerdrCoreAgentStore.Dot?
     /// Opens an agent from a list: a Herdr session at its pane, a core agent at its terminal.
     let onOpenHerdrAgent: (SessionAgentsProjection.Session, HerdrAgentPresentation.Agent) -> Void
@@ -1176,10 +1177,11 @@ private struct ConnectionLibraryView: View {
             selectedSessionID: nil
         )
 
+        let coreComputers = herdrCoreAgents.computers(openIn: activeSessions)
         let agents = SessionAgentsProjection(
             activeSessions: sessionProjection.activeSessions,
             agents: herdrAgents,
-            computers: herdrCoreAgents.computers
+            computers: coreComputers
         )
 
         Group {
@@ -1188,8 +1190,8 @@ private struct ConnectionLibraryView: View {
             } else {
                 List {
                     agentsSection(agents)
-                    activeSessionsSection
-                    recentSessionsSection
+                    activeSessionsSection(coreComputers)
+                    recentSessionsSection(coreComputers)
                     serversSection(sessionProjection: sessionProjection)
                 }
                 .listStyle(.insetGrouped)
@@ -1296,8 +1298,9 @@ private struct ConnectionLibraryView: View {
         onOpenHerdrAgent(session, agent)
     }
 
+    /// The rows' dots come from `coreComputers`, as the Agents section's agents do.
     @ViewBuilder
-    private var activeSessionsSection: some View {
+    private func activeSessionsSection(_ coreComputers: [SavedServer.ID: HerdrCoreAgentStore.Computer]) -> some View {
         if !sortedActiveSessions.isEmpty {
             Section {
                 ForEach(visibleConnectedSessions) { session in
@@ -1306,9 +1309,7 @@ private struct ConnectionLibraryView: View {
                     } label: {
                         ActiveSessionLibraryRow(
                             session: session,
-                            agentDot: herdrCoreListedAgentDot(
-                                RemoteSessionIdentity(serverID: session.target.server.id, locator: session.target.workspace.locator)
-                            )
+                            agentDot: coreComputers[session.target.server.id]?.dot(of: session.target.workspace.core)
                         )
                         .accessibilityIdentifier("library.active-session.show")
                     }
@@ -1343,7 +1344,7 @@ private struct ConnectionLibraryView: View {
     }
 
     @ViewBuilder
-    private var recentSessionsSection: some View {
+    private func recentSessionsSection(_ coreComputers: [SavedServer.ID: HerdrCoreAgentStore.Computer]) -> some View {
         if !recentWorkspaces.isEmpty {
             Section {
                 ForEach(visibleRecentWorkspaces) { workspace in
@@ -1358,7 +1359,7 @@ private struct ConnectionLibraryView: View {
                                 runtimeState: nil,
                                 subtitleMode: .serverAndLastOpened,
                                 unavailableReason: unavailableReason,
-                                agentDot: herdrCoreListedAgentDot(RemoteSessionIdentity(serverID: server.id, locator: workspace.locator))
+                                agentDot: coreComputers[server.id]?.dot(of: workspace.core)
                             )
                             .accessibilityIdentifier("library.session.resume")
                         }

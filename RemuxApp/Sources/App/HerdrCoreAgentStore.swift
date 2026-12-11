@@ -18,6 +18,13 @@ final class HerdrCoreAgentStore {
         var isStale: Bool {
             runtimeState != .connected
         }
+
+        /// The dot of a session's space here: its most urgent agent, and whether that is the last known; nil for a
+        /// terminal's session, which no agent list holds, and for a space without one.
+        func dot(of session: HerdrCoreSessionID?) -> Dot? {
+            guard let session, case .space = session.place, let status = agents.status(ofSpace: session) else { return nil }
+            return Dot(status: status, isStale: isStale)
+        }
     }
 
     /// A space's dot: its most urgent agent's state, and whether that is the last known.
@@ -85,13 +92,18 @@ final class HerdrCoreAgentStore {
         Set(looks.values.lazy.filter { $0.server == serverID }.map(\.terminal))
     }
 
-    /// The most urgent agent of a session's space on its computer, as its row's dot shows it, and whether its state
-    /// is the last known; nil for a terminal's session, which no agent list holds, and for a space without one.
+    /// The dot of a session's space on its computer, as its row shows it (`Computer.dot(of:)`).
     func dot(of session: HerdrCoreSessionID?, on serverID: SavedServer.ID) -> Dot? {
-        guard let session, case .space = session.place, let computer = computers[serverID],
-              let status = computer.agents.status(ofSpace: session)
-        else { return nil }
-        return Dot(status: status, isStale: computer.isStale)
+        computers[serverID]?.dot(of: session)
+    }
+
+    /// The computers with a Herdr core session open in `sessions`, as Home lists them under Active Sessions: Home shows
+    /// these computers' agents, all of each one's, and no other's. A computer's page and the New Session sheet hold its
+    /// link while they show, so Home would otherwise list its agents as they come and drop them as they go.
+    func computers(openIn sessions: [ActiveTerminalSession]) -> [SavedServer.ID: Computer] {
+        computers.filter { serverID, _ in
+            sessions.contains { $0.target.server.id == serverID && $0.target.workspace.backend == .herdrCore }
+        }
     }
 
     /// What the terminal's Home button says of the core agents: blocked while one nobody is looking at needs the
