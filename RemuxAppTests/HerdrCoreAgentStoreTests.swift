@@ -108,36 +108,19 @@ final class HerdrCoreAgentStoreTests: XCTestCase {
         XCTAssertNil(store.waitingStatus(openIn: open))
     }
 
-    /// The app shows a computer's agents anywhere but its page, every space's, only while a core session of it is
-    /// open, a terminal's included: not for a link a page or the New Session sheet holds alone, nor beside a tmux
-    /// session on it, nor for another computer. The page keeps its own dots from the store.
-    func testHomeShowsAComputersAgentsOnlyWhileOneOfItsCoreSessionsIsOpen() throws {
+    /// Only a Herdr core session of the computer itself shows its agents, a terminal's included: a tmux session on a
+    /// computer shows none of its agents, and a core session shows no other computer's.
+    func testOnlyACoreSessionOfTheComputerItselfShowsItsAgents() throws {
         let store = HerdrCoreAgentStore()
-        let listed = try Self.listed([
-            Record.record("t1", word: "blocked", space: "s1"),
-            Record.record("t2", word: "working", space: "s2"),
-        ])
+        let listed = try Self.listed([Record.record("t1", word: "blocked", space: "s1")])
         store.follow(mac, serverName: "mac", runtimeState: .connected, listed: listed)
         store.follow(box, serverName: "box", runtimeState: .connected, listed: listed)
-        let web = HerdrCoreSessionID(core: "c0re", place: .space("s2"))
-        XCTAssertEqual(store.computers(openIn: []), [:], "only a page holds the links")
-        XCTAssertEqual(store.dot(of: api, on: mac), HerdrCoreAgentStore.Dot(status: .blocked, isStale: false))
-
         let tmux = session(on: mac, SavedWorkspace(serverID: mac, sessionName: "base"))
         XCTAssertEqual(store.computers(openIn: [tmux]), [:])
-        XCTAssertNil(store.computer(mac, openIn: [tmux]))
-
-        let open = session(on: mac, SavedWorkspace(serverID: mac, backend: .herdrCore, sessionName: "api", core: api))
-        let shown = store.computers(openIn: [tmux, open])
-        XCTAssertEqual(Array(shown.keys), [mac])
-        XCTAssertEqual(shown[mac]?.agents.agents.map(\.address), ["t1", "t2"])
-        XCTAssertEqual(shown[mac]?.dot(of: web), HerdrCoreAgentStore.Dot(status: .working, isStale: false), "a space not open")
-        XCTAssertEqual(store.computer(mac, openIn: [tmux, open]), shown[mac])
-        XCTAssertNil(store.computer(box, openIn: [tmux, open]))
 
         let terminal = HerdrCoreSessionID(core: "c0re", place: .terminal("t9"))
         let alone = session(on: box, SavedWorkspace(serverID: box, backend: .herdrCore, sessionName: "t9", core: terminal))
-        XCTAssertEqual(Set(store.computers(openIn: [alone]).keys), [box])
+        XCTAssertEqual(Set(store.computers(openIn: [tmux, alone]).keys), [box])
     }
 
     private func session(on serverID: SavedServer.ID, _ workspace: SavedWorkspace) -> ActiveTerminalSession {

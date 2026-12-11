@@ -3071,15 +3071,8 @@ final class RemuxAppUITests: XCTestCase {
                 }
             case "pull-sheet":
                 // The sheet whose navigation bar is titled `text` pulled down by that bar, as a person closes it.
-                let bar = app.navigationBars[step.text ?? ""].firstMatch
-                XCTAssertTrue(bar.waitForExistence(timeout: 5), "No bar \(step.text ?? "")")
                 mark("pull")
-                bar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).press(
-                    forDuration: 0.05,
-                    thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)),
-                    withVelocity: .fast,
-                    thenHoldForDuration: 0
-                )
+                pullSheetDown(titled: step.text ?? "")
             case "preview":
                 // The file path on the terminal's first row held, then Preview from its menu, until the file shows.
                 let screen = app.otherElements["terminal.screen"].firstMatch
