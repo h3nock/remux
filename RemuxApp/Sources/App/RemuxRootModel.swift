@@ -562,6 +562,12 @@ final class RemuxRootModel: ObservableObject {
     private var sessionRefreshes: [SavedServer.ID: SessionRefresh] = [:]
     // Keep the user's order across library reloads, including reads started before a move.
     private var preferredServerOrder: [SavedServer.ID]?
+    /// A link opened before the library loaded, opened once it has.
+    private var pendingDeepLink: RemuxDeepLink?
+    /// The sessions links are opening, so a second link to one is dropped instead of opening another.
+    private var deepLinksOpening: Set<DeepLinkTarget> = []
+    /// Counts the links that opened or showed a session, for the screen to close what covers it.
+    @Published private(set) var acceptedDeepLinkCount = 0
     private var pendingServerOrder: [SavedServer.ID]?
     private var isSavingServerOrder = false
 
@@ -621,6 +627,10 @@ final class RemuxRootModel: ObservableObject {
             updateLibrary(library)
             state = .library
             scheduleLibrarySSHPrewarm(snapshot: library)
+            if let link = pendingDeepLink {
+                pendingDeepLink = nil
+                await open(link)
+            }
             // Each launch check is registered before load returns, so a later
             // request for the same server joins it instead of repeating it.
             refreshSessions()
@@ -1466,6 +1476,47 @@ final class RemuxRootModel: ObservableObject {
         await connect(server: server, workspace: workspace)
     }
 
+    /// Opens the session a `remux://` link names: shows it when it is already open, connects to it
+    /// otherwise. A link that names no saved server, or more than one, opens nothing, and neither does one
+    /// that arrives while a connection is being set up, so it can't throw away what was typed there.
+    func open(_ link: RemuxDeepLink) async {
+        GhosttyRuntimeTrace.flowEvent(
+            "deepLink",
+            event: "model.deepLink.open",
+            fields: [
+                "host": link.host,
+                "session": link.locator.name,
+                "state": String(describing: state),
+                "setup": String(connectionSetup != nil),
+                "server": link.server(in: library.servers)?.displayName ?? "none",
+            ]
+        )
+        if state == .loading {
+            pendingDeepLink = link
+            return
+        }
+        // A failed load leaves the library as it was before: a link must not reach a server as it was saved then.
+        if case .failed = state { return }
+        guard connectionSetup == nil, let server = link.server(in: library.servers) else { return }
+        let target = DeepLinkTarget(serverID: server.id, locator: link.locator)
+        guard !deepLinksOpening.contains(target) else { return }
+        acceptedDeepLinkCount += 1
+        if let open = activeSessions.first(where: {
+            $0.target.server.id == server.id && $0.target.locator == link.locator
+        }) {
+            showActiveSession(open.id)
+            return
+        }
+        deepLinksOpening.insert(target)
+        defer { deepLinksOpening.remove(target) }
+        await connectToDiscoveredSession(link.locator, on: server.id)
+    }
+
+    private struct DeepLinkTarget: Hashable {
+        let serverID: SavedServer.ID
+        let locator: SessionLocator
+    }
+
     /// Opens a session that discovery found on a server, through its saved session if there is one.
     func connectToDiscoveredSession(
         _ locator: SessionLocator,
@@ -1654,6 +1705,14 @@ final class RemuxRootModel: ObservableObject {
         )
     }
 
+    /// Shows a session its reconnect restarted. A reconnect the app started by itself, on its return to the
+    /// foreground or after a lost connection, leaves another session on screen where it is: the one a link or a
+    /// tap just opened stays in front.
+    private func showReconnected(_ id: SavedWorkspace.ID, source: TerminalReconnectSource) {
+        if source.isAutomatic, case .terminal(let shownID) = state, shownID != id { return }
+        state = .terminal(id)
+    }
+
     func reconnectActiveSession(
         _ id: SavedWorkspace.ID,
         source: TerminalReconnectSource
@@ -1685,7 +1744,7 @@ final class RemuxRootModel: ObservableObject {
             var session = currentSession
             session.reconnectRuntime(source: source)
             RemuxActiveSessionCollection.replaceRuntime(with: session, in: &activeSessions)
-            state = .terminal(id)
+            showReconnected(id, source: source)
             GhosttyRuntimeTrace.flowEvent(
                 sessionReconnectFlowID(id),
                 event: "model.reconnect.restarted",
@@ -1708,7 +1767,7 @@ final class RemuxRootModel: ObservableObject {
         prepareTmuxTransport(for: session.target, reason: .reconnect)
         replaceTerminalRuntime(for: session)
         RemuxActiveSessionCollection.replaceRuntime(with: session, in: &activeSessions)
-        state = .terminal(id)
+        showReconnected(id, source: source)
         applyCurrentAppLifecyclePhase(to: session)
         GhosttyRuntimeTrace.flowEvent(
             sessionReconnectFlowID(id),
