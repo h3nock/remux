@@ -2636,90 +2636,55 @@ final class RemuxRootModel: ObservableObject {
     }
 
     /// A tmux or Herdr session's Delete: tmux kills it; Herdr stops it and deletes it (`RemoteSessionEnd`), in one
-    /// exec. One open here is let go first, as Disconnect lets it go, so its screen neither shows it ending nor opens it
-    /// again, as a Herdr session's screen would after its server stops, which starts it again; its row leaves with it,
-    /// and its records and listing go at once, so it doesn't come back as one to open. Any other session's row stays
-    /// until the computer has ended it. If it didn't end, everything taken comes back as it was, the session open
-    /// again, on screen if it was, and the person is told why.
+    /// exec. One open here is let go first, as Disconnect lets it go, so its screen neither shows it ending nor starts it
+    /// again, as a Herdr session's screen does after its server stops. Its records stay until the computer has ended it,
+    /// and Home's prewarm, which letting go of the last session starts, waits until then, so nothing attaches to it
+    /// meanwhile. If it didn't end, it stays let go and listed, and the person is told why. Either way the computer's
+    /// listing is read again.
     private func endOnComputer(_ question: SessionDeleteQuestion) async {
         let session = question.session
         let locator = session.locator
         guard let server = library.server(id: session.serverID) else { return }
-        let records = library.workspaces(for: server.id).filter { $0.locator == locator }
         let open = openSession(session)
-        let wasShown = open.map { state == .terminal($0.id) } ?? false
         if let open {
-            // Forgotten first, so Home's prewarm, which letting go of the last session starts, finds no record to
-            // attach to again.
-            await forget(locator, records: records, on: server.id)
             disconnectActiveSession(open.id)
+            cancelLibrarySSHPrewarm()
         }
-
         do {
             let sshAuth = try await resolveSSHAuth(for: server)
-            let workspace = open?.target.workspace ?? records.first
+            let workspace = open?.target.workspace
+                ?? library.workspaces(for: server.id).first { $0.locator == locator }
                 ?? SavedWorkspace(serverID: server.id, backend: locator.backend, sessionName: locator.name)
             try await dependencies.endSession(locator, for: target(server: server, workspace: workspace, sshAuth: sshAuth))
             GhosttyRuntimeTrace.flowEvent(HerdrCoreLinks.flow(server.id), event: "sessionDeleted", fields: [
                 "backend": locator.backend.rawValue, "wasOpen": "\(open != nil)",
             ])
-            if open == nil { await forget(locator, records: records, on: server.id) }
+            await forget(locator, on: server.id)
         } catch {
             GhosttyRuntimeTrace.flowEvent(HerdrCoreLinks.flow(server.id), event: "sessionDeleteFailed", fields: [
                 "backend": locator.backend.rawValue, "error": String(describing: error),
             ])
-            if let open {
-                var discovery = sessionDiscovery(for: server.id)
-                discovery[locator.backend] = discovery[locator.backend].confirmingExistingSession(named: locator.name)
-                sessionDiscoveries[server.id] = discovery
-                await restore(records, reopening: open.target.workspace, onScreen: wasShown)
-            }
             failedToDelete(question, Self.deleteFailureReason(error, serverName: server.displayName))
-            return
         }
         refreshSessions(for: server.id)
+        if open != nil, state == .library { scheduleLibrarySSHPrewarm(snapshot: library) }
     }
 
-    /// Takes a session Delete ends off the phone: its records, and its computer's listing of it.
-    private func forget(_ locator: SessionLocator, records: [SavedWorkspace], on serverID: SavedServer.ID) async {
+    /// Takes a session its computer has ended off the phone: its records, and its computer's listing of it.
+    private func forget(_ locator: SessionLocator, on serverID: SavedServer.ID) async {
         var discovery = sessionDiscovery(for: serverID)
         discovery[locator.backend] = discovery[locator.backend].removingSession(locator, on: locator.backend)
         sessionDiscoveries[serverID] = discovery
-        await forgetWorkspaces(records.map(\.id))
-    }
-
-    private func forgetWorkspaces(_ ids: [SavedWorkspace.ID]) async {
-        guard !ids.isEmpty else { return }
         do {
-            for id in ids {
-                closePreparedTransport(for: id)
-                try await dependencies.profileRepository.deleteWorkspace(id: id)
+            for record in library.workspaces(for: serverID) where record.locator == locator {
+                closePreparedTransport(for: record.id)
+                try await dependencies.profileRepository.deleteWorkspace(id: record.id)
             }
             updateLibrary(try await dependencies.profileRepository.loadSnapshot())
         } catch {
             // Kept, a record shows while its computer lists the session, which a refresh says.
             GhosttyRuntimeTrace.flowEvent("session.delete", event: "forgetFailed", fields: ["error": String(describing: error)])
         }
-    }
-
-    /// Puts back what a Delete that didn't end its session took off the phone: its records, and the session open again,
-    /// on screen only if it was, unless it has been opened again since.
-    private func restore(_ records: [SavedWorkspace], reopening workspace: SavedWorkspace, onScreen: Bool) async {
-        do {
-            for record in records {
-                try await dependencies.profileRepository.saveWorkspace(record)
-            }
-            updateLibrary(try await dependencies.profileRepository.loadSnapshot())
-        } catch {
-            GhosttyRuntimeTrace.flowEvent("session.delete", event: "restoreFailed", fields: ["error": String(describing: error)])
-        }
-        guard RemuxActiveSessionCollection.session(workspace.id, in: activeSessions) == nil,
-              let server = library.server(id: workspace.serverID),
-              let sshAuth = try? await resolveSSHAuth(for: server)
-        else { return }
-        let shown = state
-        activate(server: server, workspace: workspace, sshAuth: sshAuth)
-        if !onScreen { state = shown }
     }
 
     private func failedToDelete(_ question: SessionDeleteQuestion, _ reason: String) {

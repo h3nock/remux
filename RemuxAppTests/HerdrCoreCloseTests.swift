@@ -238,8 +238,7 @@ final class HerdrCoreCloseTests: XCTestCase {
 
     func testTheQuestionSaysWhatClosesAndHowManyProgramsEnd() throws {
         XCTAssertEqual(HerdrCoreCloseQuestion(plan: try Self.plan(.space("s1"))).confirmation, GhosttyCloseConfirmation(
-            title: "Delete Session?", message: "“api” and its 2 tabs will close, and 6 programs will end.", action: "Delete Session",
-            deletesSession: true
+            title: "Delete Session?", message: "“api” and its 2 tabs will close, and 6 programs will end.", action: "Delete Session"
         ))
         XCTAssertEqual(HerdrCoreCloseQuestion(plan: try Self.plan(.tab(id: "b", holding: "t7"))).confirmation.message,
                        "“build” will close, and 2 programs will end.")
@@ -249,8 +248,7 @@ final class HerdrCoreCloseTests: XCTestCase {
             title: "Close Pane?", message: "“api” will close, and 1 program will end.", action: "Close Pane"
         ))
         XCTAssertEqual(HerdrCoreCloseQuestion(plan: try Self.plan(.pane("t9"))).confirmation, GhosttyCloseConfirmation(
-            title: "Delete Session?", message: "“loose” and 1 program it started will end.", action: "Delete Session",
-            deletesSession: true
+            title: "Delete Session?", message: "“loose” and 1 program it started will end.", action: "Delete Session"
         ))
     }
 

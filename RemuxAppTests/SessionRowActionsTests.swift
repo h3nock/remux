@@ -38,7 +38,8 @@ final class SessionRowActionsTests: XCTestCase {
         )
     }
 
-    /// Open on this phone: Disconnect; known on the computer: Delete; a phone's record that can't be deleted: Remove.
+    /// Open on this phone: Disconnect; known on the computer: Delete; Remove only in Recent and while the computer can't
+    /// be reached.
     func testEachStateOffersItsActions() {
         XCTAssertEqual(
             actions(open: true, listed: true),
@@ -46,8 +47,8 @@ final class SessionRowActionsTests: XCTestCase {
         )
         XCTAssertEqual(actions(saved: true, listed: true), SessionRowActions(edit: .edit, deletes: true))
         XCTAssertEqual(actions(listed: true), SessionRowActions(deletes: true))
-        // Saved, and its computer hasn't listed it (yet, or any more): only the phone's record can go.
-        XCTAssertEqual(actions(saved: true), SessionRowActions(edit: .edit, removes: true))
+        // Saved, and its computer hasn't listed it (yet, or any more): nothing to end; its record goes from Recent.
+        XCTAssertEqual(actions(saved: true), SessionRowActions(edit: .edit))
         // Open, whatever the last list said: it is there.
         XCTAssertEqual(actions(open: true), SessionRowActions(disconnects: true, edit: .edit, deletes: true))
     }
@@ -71,16 +72,24 @@ final class SessionRowActionsTests: XCTestCase {
             SessionRowActions(disconnects: true, edit: .edit, removes: true)
         )
         // Listed before, never saved: nothing to remove, and nothing to delete while it can't be reached.
-        XCTAssertTrue(actions(listed: true, reachable: false).isEmpty)
+        XCTAssertEqual(actions(listed: true, reachable: false), SessionRowActions())
     }
 
-    /// Herdr refuses to delete its default session, so it is never offered Delete; a record of it can be removed.
+    /// Herdr refuses to delete its default session, so it is never offered Delete; its record goes as any other's.
     func testHerdrDefaultSessionIsNeverDeleted() {
         XCTAssertEqual(
             actions(.herdr, name: "default", open: true, listed: true),
+            SessionRowActions(disconnects: true, edit: .edit)
+        )
+        XCTAssertEqual(actions(.herdr, name: "default", listed: true), SessionRowActions())
+        XCTAssertEqual(
+            actions(.herdr, name: "default", saved: true, listed: true, isRecent: true),
+            SessionRowActions(edit: .edit, removes: true)
+        )
+        XCTAssertEqual(
+            actions(.herdr, name: "default", open: true, listed: true, reachable: false),
             SessionRowActions(disconnects: true, edit: .edit, removes: true)
         )
-        XCTAssertTrue(actions(.herdr, name: "default", listed: true).isEmpty)
         XCTAssertEqual(actions(.herdr, name: "notes", listed: true), SessionRowActions(deletes: true))
         // tmux has no default session; one called "default" ends as any other.
         XCTAssertEqual(actions(.tmux, name: "default", listed: true), SessionRowActions(deletes: true))
@@ -111,25 +120,6 @@ final class SessionRowActionsTests: XCTestCase {
         XCTAssertFalse(
             actions(.herdrCore, open: false, saved: true, listed: true, renamesSpace: true).allowsFullSwipe
         )
-    }
-
-    // MARK: - The question
-
-    func testQuestionsSayWhatEnds() {
-        let session = RemoteSessionIdentity(serverID: serverID, locator: SessionLocator(backend: .tmux, name: "build"))
-        let running = SessionDeleteQuestion(session: session, name: "build", serverName: "Mac mini", ending: .running)
-        XCTAssertEqual(running.confirmation, GhosttyCloseConfirmation(
-            title: "Delete Session?",
-            message: "“build” will end on Mac mini, and the programs in it will stop.",
-            action: "Delete Session",
-            deletesSession: true
-        ))
-        let stopped = SessionDeleteQuestion(session: session, name: "notes", serverName: "Mac mini", ending: .stopped)
-        XCTAssertEqual(
-            stopped.confirmation.message,
-            "“notes” will be deleted from Mac mini. It's stopped, so no programs are running in it."
-        )
-        XCTAssertEqual(SessionDeletePrompt.question(stopped).title, "Delete Session?")
     }
 
     // MARK: - Ending on the computer

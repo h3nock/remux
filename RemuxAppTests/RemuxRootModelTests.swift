@@ -5029,10 +5029,12 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertEqual(harness.model.deletePrompt, .question(SessionDeleteQuestion(
             session: identity, name: "base", serverName: "Build Host", ending: .running
         )))
-        XCTAssertEqual(
-            harness.model.deletePrompt?.message,
-            "“base” will end on Build Host, and the programs in it will stop."
-        )
+        XCTAssertEqual(harness.model.deletePrompt?.alert, GhosttyCloseAlert(
+            title: "Delete Session?",
+            message: "“base” will end on Build Host, and the programs in it will stop.",
+            action: "Delete Session",
+            confirmIdentifier: "session.delete.confirm"
+        ))
 
         harness.model.answerDeletePrompt(agreed: true)
         let didEnd = await waitUntil { ended.sessions == [workspace.locator] }
@@ -5086,23 +5088,29 @@ final class RemuxRootModelTests: XCTestCase {
 
         await harness.model.askToDelete(identity)
 
-        XCTAssertEqual(
-            harness.model.deletePrompt?.message,
-            "“notes” will be deleted from Build Host. It's stopped, so no programs are running in it."
-        )
+        XCTAssertEqual(harness.model.deletePrompt?.alert, GhosttyCloseAlert(
+            title: "Delete Session?",
+            message: "“notes” will be deleted from Build Host. It's stopped, so no programs are running in it.",
+            action: "Delete Session",
+            confirmIdentifier: "session.delete.confirm"
+        ))
     }
 
-    /// A Delete the computer refused puts back everything it took off the phone: the record, and the session open
-    /// again and on screen, as it was; and it says why, in the program's words.
-    func testFailedDeleteOfTheSessionOnScreenPutsItBackAndSaysWhy() async throws {
+    /// A Delete the computer refused leaves the session as Disconnect would: let go, its record kept and its row listed;
+    /// it says why, in the program's words, and the computer's listing is read again.
+    func testFailedDeleteOfAnOpenSessionLeavesItLetGoAndSaysWhy() async throws {
         let pair = makePasswordBackedServer()
         let workspace = SavedWorkspace(serverID: pair.server.id, sessionName: "base")
         let modelFactory = RecordingTerminalScreenModelFactory()
+        let listings = SessionEndRecorder()
         let harness = makeHarness(
             servers: [pair.server],
             workspaces: [workspace],
             identities: [pair.identity],
-            tmuxSessionDiscoverer: { _, _, _ in ["base"] },
+            tmuxSessionDiscoverer: { _, _, _ in
+                listings.record(workspace.locator)
+                return ["base"]
+            },
             sessionEnder: { _, _ in throw RemoteSessionEndError.refused("can't find session: base") },
             terminalScreenModelFactory: modelFactory.factory
         )
@@ -5113,6 +5121,7 @@ final class RemuxRootModelTests: XCTestCase {
         let opened = try XCTUnwrap(harness.model.activeSessions.first)
         XCTAssertEqual(harness.model.state, .terminal(workspace.id))
         let identity = RemoteSessionIdentity(serverID: pair.server.id, locator: workspace.locator)
+        let listedBefore = listings.sessions.count
 
         await harness.model.askToDelete(identity)
         harness.model.answerDeletePrompt(agreed: true)
@@ -5123,44 +5132,16 @@ final class RemuxRootModelTests: XCTestCase {
             title: "Couldn't Delete Session",
             message: "“base” is still on Build Host. can't find session: base"
         )))
+        XCTAssertEqual(harness.model.state, .library)
+        XCTAssertTrue(harness.model.activeSessions.isEmpty)
+        XCTAssertFalse(harness.model.hasTerminalRuntime(for: opened))
         XCTAssertEqual(harness.model.library.workspaces.map(\.id), [workspace.id])
-        let reopened = try XCTUnwrap(harness.model.activeSessions.first)
-        XCTAssertNotEqual(reopened.instanceID, opened.instanceID)
-        XCTAssertEqual(harness.model.state, .terminal(workspace.id))
+        XCTAssertEqual(harness.model.sessionDiscovery(for: pair.server.id).tmux.sessionNames, ["base"])
+        let didListAgain = await waitUntil { listings.sessions.count > listedBefore }
+        XCTAssertTrue(didListAgain)
 
         harness.model.answerDeletePrompt(agreed: false)
         XCTAssertNil(harness.model.deletePrompt)
-    }
-
-    /// One open here but not on screen comes back open, and the screen stays where it is.
-    func testFailedDeleteOfASessionOffScreenLeavesTheScreenWhereItIs() async throws {
-        let pair = makePasswordBackedServer()
-        let workspace = SavedWorkspace(serverID: pair.server.id, sessionName: "base")
-        let modelFactory = RecordingTerminalScreenModelFactory()
-        let harness = makeHarness(
-            servers: [pair.server],
-            workspaces: [workspace],
-            identities: [pair.identity],
-            tmuxSessionDiscoverer: { _, _, _ in ["base"] },
-            sessionEnder: { _, _ in throw RemuxSSHConnectError.unreachable(underlying: URLError(.cannotConnectToHost)) },
-            terminalScreenModelFactory: modelFactory.factory
-        )
-        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
-        await harness.model.load()
-        await harness.model.refreshSessionsAndWait(for: pair.server.id)
-        await harness.model.connect(to: workspace.id)
-        await harness.model.showLibrary()
-        XCTAssertEqual(harness.model.state, .library)
-        let identity = RemoteSessionIdentity(serverID: pair.server.id, locator: workspace.locator)
-
-        await harness.model.askToDelete(identity)
-        harness.model.answerDeletePrompt(agreed: true)
-
-        let didFail = await waitUntil { harness.model.deletePrompt != nil }
-        XCTAssertTrue(didFail)
-        XCTAssertEqual(harness.model.state, .library)
-        XCTAssertEqual(harness.model.activeSessions.map(\.id), [workspace.id])
-        XCTAssertEqual(harness.model.library.workspaces.map(\.id), [workspace.id])
     }
 
     /// A Delete that can't reach the computer changes nothing on the phone: a session not open here keeps its record
@@ -5192,7 +5173,7 @@ final class RemuxRootModelTests: XCTestCase {
             return false
         }
         XCTAssertTrue(didFail)
-        XCTAssertTrue(harness.model.deletePrompt?.message.hasPrefix("“base” is still on Build Host.") == true)
+        XCTAssertTrue(harness.model.deletePrompt?.alert.message.hasPrefix("“base” is still on Build Host.") == true)
         await harness.model.refreshSessionsAndWait(for: pair.server.id)
         XCTAssertEqual(harness.model.library.workspaces.map(\.id), [workspace.id])
         XCTAssertEqual(harness.model.sessionDiscovery(for: pair.server.id).tmux.sessionNames, ["base"])

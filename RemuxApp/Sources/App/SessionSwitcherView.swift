@@ -275,7 +275,7 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
         // only while Start is creating the session, since the setup can't be cancelled until that finishes.
         .interactiveDismissDisabled(isCreatingSession)
         .terminalRenameAlert($renamePrompt, name: $renameName)
-        .ghosttyCloseConfirmationDialog(workspaceCloseQuestion)
+        .ghosttyCloseQuestionAlert(workspaceCloseQuestion)
         .sessionDeleteAlert(deletePrompt, isActive: true, answer: onAnswerDeletePrompt)
         .overlay(alignment: .bottom) {
             if let current = projection.activeSessions.first(where: \.isSelected) {

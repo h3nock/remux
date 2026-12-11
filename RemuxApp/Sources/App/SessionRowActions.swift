@@ -16,9 +16,10 @@ struct SessionRow: Hashable {
 /// each word means one thing:
 /// - Disconnect: the phone lets go of a session open on it; the session keeps running.
 /// - Delete: the session ends on its computer, after a question. Offered while it is known to be there (open on the
-///   phone, or listed by its computer) and the computer can be reached; never in a Recent list.
-/// - Remove: the phone's record goes, and nothing changes on the computer. Offered in a Recent list, and wherever a
-///   recorded session can't be deleted.
+///   phone, or listed by its computer) and the computer can be reached; never in a Recent list, nor for Herdr's default
+///   session, which `herdr session delete` refuses ("deleting the default session is not supported").
+/// - Remove: the phone's record goes, and nothing changes on the computer. Offered in a Recent list, and for a recorded
+///   session while its computer can't be reached.
 /// - Edit, a tmux or Herdr session's form, where the list can show it; Rename, a Herdr core session's space, while the
 ///   session is open and connected and its space can be renamed.
 struct SessionRowActions: Equatable {
@@ -65,20 +66,8 @@ struct SessionRowActions: Equatable {
         deletes = !row.isRecent
             && (session.isOpen || session.isListed)
             && session.canReachComputer
-            && Self.ends(session)
-        removes = session.isSaved && !deletes
-    }
-
-    /// Herdr keeps its default session: `herdr session delete default` refuses ("deleting the default session is not
-    /// supported"), so Delete, which takes a session off its computer, isn't offered for it.
-    private static func ends(_ session: Session) -> Bool {
-        !(session.backend == .herdr && session.name == herdrDefaultSession)
-    }
-
-    static let herdrDefaultSession = "default"
-
-    var isEmpty: Bool {
-        !disconnects && edit == nil && !removes && !deletes
+            && !(session.backend == .herdr && session.name == SessionBackend.herdr.defaultSessionName)
+        removes = session.isSaved && (row.isRecent || !session.canReachComputer)
     }
 
     /// A full swipe takes the action at the edge, the first one declared: only Disconnect or Edit, which change nothing
@@ -100,11 +89,13 @@ extension View {
     /// The row's actions as swipe buttons, in the same order and look in every list: Disconnect at the edge, then Edit
     /// or Rename, then Remove, and Delete innermost. Each is a word, so one session's buttons have one shape
     /// everywhere. Delete is red without the destructive role, which would have the list take the row out on the tap,
-    /// before the person has answered its question.
+    /// before the person has answered its question. The others are the system's gray: untinted, a swipe button is a
+    /// light gray in light mode that its white word hardly shows on.
     func sessionRowActions(_ actions: SessionRowActions, perform: @escaping (SessionRowAction) -> Void) -> some View {
         swipeActions(edge: .trailing, allowsFullSwipe: actions.allowsFullSwipe) {
             if actions.disconnects {
                 Button("Disconnect") { perform(.disconnect) }
+                    .tint(Color(.systemGray))
                     .accessibilityIdentifier("session.disconnect")
             }
             switch actions.edit {
@@ -114,12 +105,14 @@ extension View {
                     .accessibilityIdentifier("session.edit")
             case .rename?:
                 Button("Rename") { perform(.rename) }
+                    .tint(Color(.systemGray))
                     .accessibilityIdentifier("session.rename")
             case nil:
                 EmptyView()
             }
             if actions.removes {
                 Button("Remove") { perform(.remove) }
+                    .tint(Color(.systemGray))
                     .accessibilityIdentifier("session.remove")
             }
             if actions.deletes {
@@ -180,15 +173,13 @@ struct SessionDeleteQuestion: Equatable {
             GhosttyCloseConfirmation(
                 title: Self.title,
                 message: "“\(name)” will end on \(serverName), and the programs in it will stop.",
-                action: Self.action,
-                deletesSession: true
+                action: Self.action
             )
         case .stopped:
             GhosttyCloseConfirmation(
                 title: Self.title,
                 message: "“\(name)” will be deleted from \(serverName). It's stopped, so no programs are running in it.",
-                action: Self.action,
-                deletesSession: true
+                action: Self.action
             )
         }
     }
@@ -208,79 +199,24 @@ enum SessionDeletePrompt: Equatable {
     case question(SessionDeleteQuestion)
     case failure(SessionDeleteFailure)
 
-    var title: String {
+    var alert: GhosttyCloseAlert {
         switch self {
-        case .question(let question): question.confirmation.title
-        case .failure(let failure): failure.title
+        case .question(let question):
+            GhosttyCloseAlert(question.confirmation, confirmIdentifier: "session.delete.confirm")
+        case .failure(let failure):
+            GhosttyCloseAlert(title: failure.title, message: failure.message, action: nil, confirmIdentifier: "")
         }
-    }
-
-    var message: String {
-        switch self {
-        case .question(let question): question.confirmation.message
-        case .failure(let failure): failure.message
-        }
-    }
-
-    var alert: SessionDeleteAlert {
-        switch self {
-        case .question(let question): SessionDeleteAlert(question.confirmation)
-        case .failure(let failure): SessionDeleteAlert(title: failure.title, message: failure.message, action: nil)
-        }
-    }
-}
-
-/// What Delete's alert says: its question, with the button that ends the session, or why a Delete didn't.
-struct SessionDeleteAlert: Equatable {
-    let title: String
-    let message: String
-    /// The destructive button's title, for a question; a failure has OK alone.
-    let action: String?
-    var confirmIdentifier = "session.delete.confirm"
-}
-
-extension SessionDeleteAlert {
-    init(_ confirmation: GhosttyCloseConfirmation, confirmIdentifier: String = "session.delete.confirm") {
-        self.init(
-            title: confirmation.title,
-            message: confirmation.message,
-            action: confirmation.action,
-            confirmIdentifier: confirmIdentifier
-        )
     }
 }
 
 extension View {
-    /// Delete's prompt from a list: Home, a computer's page and the Sessions sheet. Only the place in front shows it
-    /// (`isActive`).
+    /// Delete's prompt from a list, Home, a computer's page and the Sessions sheet, in the alert every close is asked
+    /// with (`ghosttyCloseAlert`). Only the place in front shows it (`isActive`).
     func sessionDeleteAlert(
         _ prompt: SessionDeletePrompt?,
         isActive: Bool,
         answer: @escaping (Bool) -> Void
     ) -> some View {
-        sessionDeleteAlert(isActive ? prompt?.alert : nil, answer: answer)
-    }
-
-    /// Delete's question, the same alert wherever it is asked: every list, and a session's own sheets when a close
-    /// takes the whole session. An alert sits in the middle of the screen whatever it comes from, leaves the row it
-    /// asks about in view, and has Cancel. `answer` hears whether the person agreed, and that a failure was read,
-    /// once, from the button tapped: every way out of an alert is one of its buttons, so the presentation's own
-    /// dismissal, which can come before the button's action, answers nothing.
-    func sessionDeleteAlert(_ shown: SessionDeleteAlert?, answer: @escaping (Bool) -> Void) -> some View {
-        alert(
-            shown?.title ?? "",
-            isPresented: Binding(get: { shown != nil }, set: { _ in }),
-            presenting: shown
-        ) { shown in
-            if let action = shown.action {
-                Button("Cancel", role: .cancel) { answer(false) }
-                Button(action, role: .destructive) { answer(true) }
-                    .accessibilityIdentifier(shown.confirmIdentifier)
-            } else {
-                Button("OK", role: .cancel) { answer(false) }
-            }
-        } message: { shown in
-            Text(shown.message)
-        }
+        ghosttyCloseAlert(isActive ? prompt?.alert : nil, answer: answer)
     }
 }
