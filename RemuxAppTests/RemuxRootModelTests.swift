@@ -480,7 +480,7 @@ final class RemuxRootModelTests: XCTestCase {
     func testACoreComputersAlertsShowOnlyWhileOneOfItsSessionsIsOpen() async throws {
         let pair = makePasswordBackedServer()
         let layout = #"{"spaces":[{"id":"s1","name":"work","tabs":[]},{"id":"s2","name":"web","tabs":[]}]}"#
-        let cores = OpenedCores()
+        let transports = HerdrCoreTransports()
         let harness = makeHarness(
             servers: [pair.server],
             identities: [pair.identity],
@@ -491,7 +491,7 @@ final class RemuxRootModelTests: XCTestCase {
                     HerdrCoreComputerAgentsTests.record("t3", word: "working", space: "s2"),
                     HerdrCoreComputerAgentsTests.record("t4", word: "working", space: "s2"),
                 ])
-                await cores.add(core)
+                await transports.append(core)
                 return core
             }
         )
@@ -506,7 +506,7 @@ final class RemuxRootModelTests: XCTestCase {
         addTeardownBlock { page.cancel() }
         let listed = await waitUntil { model.herdrCoreAgents.computers[serverID]?.agents["t4"] != nil }
         XCTAssertTrue(listed, "the page's link didn't list the agents")
-        let last = await cores.last
+        let last = await transports.last
         let core = try XCTUnwrap(last)
         func blocked(_ terminal: String, seq: UInt64) async -> Bool {
             let event = CoreTest.event(seq, terminal: terminal, data: #"{"status":{"app":"claude-code","state":"blocked"}}"#)
@@ -541,13 +541,6 @@ final class RemuxRootModelTests: XCTestCase {
         model.herdrNotifications.dismiss(banner.id)
         XCTAssertNil(model.herdrNotifications.banner, "t4's banner showed with no session open")
         XCTAssertEqual(recorder.alerts.count, 1)
-    }
-
-    /// The fake cores the app opened, the latest last.
-    private actor OpenedCores {
-        private var opened: [FakeBridgeTransport] = []
-        var last: FakeBridgeTransport? { opened.last }
-        func add(_ core: FakeBridgeTransport) { opened.append(core) }
     }
 
     /// A Herdr core session whose connection dropped, on a server that can't be reached yet, waits longer between
