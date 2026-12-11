@@ -5030,9 +5030,9 @@ final class RemuxRootModelTests: XCTestCase {
             session: identity, name: "base", serverName: "Build Host", ending: .running
         )))
         XCTAssertEqual(harness.model.deletePrompt?.alert, GhosttyCloseAlert(
-            title: "Delete Session?",
-            message: "“base” will end on Build Host, and the programs in it will stop.",
-            action: "Delete Session",
+            title: "Delete “base”?",
+            message: "This session will end on Build Host, and everything running in it will stop.",
+            action: "Delete",
             confirmIdentifier: "session.delete.confirm"
         ))
 
@@ -5089,9 +5089,9 @@ final class RemuxRootModelTests: XCTestCase {
         await harness.model.askToDelete(identity)
 
         XCTAssertEqual(harness.model.deletePrompt?.alert, GhosttyCloseAlert(
-            title: "Delete Session?",
-            message: "“notes” will be deleted from Build Host. It's stopped, so no programs are running in it.",
-            action: "Delete Session",
+            title: "Delete “notes”?",
+            message: "This stopped session will be deleted from Build Host. Nothing is running in it.",
+            action: "Delete",
             confirmIdentifier: "session.delete.confirm"
         ))
     }
@@ -5129,8 +5129,8 @@ final class RemuxRootModelTests: XCTestCase {
         let didFail = await waitUntil { harness.model.deletePrompt != nil }
         XCTAssertTrue(didFail)
         XCTAssertEqual(harness.model.deletePrompt, .failure(SessionDeleteFailure(
-            title: "Couldn't Delete Session",
-            message: "“base” is still on Build Host. can't find session: base"
+            title: "Couldn’t Delete “base”",
+            message: "can't find session: base"
         )))
         XCTAssertEqual(harness.model.state, .library)
         XCTAssertTrue(harness.model.activeSessions.isEmpty)
@@ -5173,7 +5173,7 @@ final class RemuxRootModelTests: XCTestCase {
             return false
         }
         XCTAssertTrue(didFail)
-        XCTAssertTrue(harness.model.deletePrompt?.alert.message.hasPrefix("“base” is still on Build Host.") == true)
+        XCTAssertEqual(harness.model.deletePrompt?.alert.title, "Couldn’t Delete “base”")
         await harness.model.refreshSessionsAndWait(for: pair.server.id)
         XCTAssertEqual(harness.model.library.workspaces.map(\.id), [workspace.id])
         XCTAssertEqual(harness.model.sessionDiscovery(for: pair.server.id).tmux.sessionNames, ["base"])
@@ -5216,8 +5216,8 @@ final class RemuxRootModelTests: XCTestCase {
         guard case .question(let asked)? = harness.model.deletePrompt, case .core = asked.ending else {
             return XCTFail("\(String(describing: harness.model.deletePrompt))")
         }
-        XCTAssertEqual(asked.confirmation.title, "Delete Session?")
-        XCTAssertTrue(asked.confirmation.message.hasPrefix("“work” and its"), asked.confirmation.message)
+        XCTAssertEqual(asked.confirmation.title, "Delete “work”?")
+        XCTAssertTrue(asked.confirmation.message.hasPrefix("Its "), asked.confirmation.message)
         harness.model.answerDeletePrompt(agreed: false)
         for _ in 0..<200 where await !transports.allClosed() {
             try await Task.sleep(for: .milliseconds(10))

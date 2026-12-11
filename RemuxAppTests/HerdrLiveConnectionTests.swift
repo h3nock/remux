@@ -534,9 +534,9 @@ final class HerdrLiveConnectionTests: XCTestCase {
         }
 
         let lastWorkspace = GhosttyCloseConfirmation(
-            title: "Close Workspace?",
-            message: "“\(try XCTUnwrap(try outline().workspaces.first).label)” and its 1 tab and 1 pane will close.",
-            action: "Close Workspace"
+            title: "Close “\(try XCTUnwrap(try outline().workspaces.first).label)”?",
+            message: "Its tab and pane will close.",
+            action: "Close"
         )
         XCTAssertEqual(try tile("editor").closeConfirmation, lastWorkspace, "the last tab didn't ask first")
         XCTAssertEqual(
@@ -600,8 +600,8 @@ final class HerdrLiveConnectionTests: XCTestCase {
         XCTAssertEqual(asked.label, "app")
         XCTAssertEqual(asked.request, .close(.workspace(root), group: true))
         let dialog = try XCTUnwrap(model.terminalScreenAdapter.askedCloseConfirmation)
-        XCTAssertEqual([dialog.title, dialog.action], ["Close Worktree Group?", "Close Worktree Group"])
-        XCTAssertTrue(dialog.message.hasPrefix("“app” and its 1 other workspace will close, with "), dialog.message)
+        XCTAssertEqual([dialog.title, dialog.action], ["Close Worktree Group?", "Close"])
+        XCTAssertTrue(dialog.message.hasPrefix("“app” and its other workspace will close, with "), dialog.message)
         XCTAssertEqual(try outline().workspaces.count, before, "the tab closed before the user agreed")
 
         model.answerAskedCloseConfirmation(agreed: true)

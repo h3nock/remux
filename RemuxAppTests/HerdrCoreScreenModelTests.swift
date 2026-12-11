@@ -1821,7 +1821,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
 
         XCTAssertEqual(adapter.closeTopLevel(tab.id), .queued)
         XCTAssertEqual(adapter.askedCloseConfirmation, GhosttyCloseConfirmation(
-            title: "Close Tab?", message: "Tab 1 will close, and 1 program will end.", action: "Close Tab"
+            title: "Close Tab 1?", message: "The program in it will end.", action: "Close"
         ))
         adapter.answerAskedCloseConfirmation(agreed: false)
         XCTAssertNil(adapter.askedCloseConfirmation)
@@ -2051,7 +2051,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
 
         XCTAssertEqual(adapter.closePane(panes[1].id), .queued)
         XCTAssertEqual(adapter.askedCloseConfirmation, GhosttyCloseConfirmation(
-            title: "Close Pane?", message: "“api” will close, and 1 program will end.", action: "Close Pane"
+            title: "Close “api”?", message: "The program in it will end.", action: "Close"
         ))
     }
 
@@ -2060,7 +2060,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         let harness = try await makeHarness()
         let question = try XCTUnwrap(harness.model.sessionCloseQuestion())
         XCTAssertEqual(question.plan.edit, .removeSpace(id: "s"))
-        XCTAssertEqual(question.confirmation.message, "“work” and its 2 tabs will close, and 2 programs will end.")
+        XCTAssertEqual(question.confirmation.message, "Its 2 tabs will close, and 2 programs will end.")
     }
 
     // MARK: - Earlier output

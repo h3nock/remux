@@ -2513,11 +2513,17 @@ final class RemuxRootModel: ObservableObject {
     /// The record goes before the phone lets go, so Home's prewarm, which letting go of the last session starts, finds
     /// no record to attach to again.
     func removeSession(_ id: SavedWorkspace.ID) async {
+        let name = library.workspace(id: id).map {
+            shownName(of: RemoteSessionIdentity(serverID: $0.serverID, locator: $0.locator))
+        }
         do {
             try await dependencies.profileRepository.deleteWorkspace(id: id)
             updateLibrary(try await dependencies.profileRepository.loadSnapshot())
         } catch {
-            deleteFailure = SessionDeleteFailure(title: "Couldn't Remove Session", message: error.localizedDescription)
+            deleteFailure = SessionDeleteFailure(
+                title: "Couldn’t Remove \(name.map { "“\($0)”" } ?? "Session")",
+                message: error.localizedDescription
+            )
             return
         }
         closePreparedTransport(for: id)
@@ -2556,7 +2562,7 @@ final class RemuxRootModel: ObservableObject {
         guard case .success(let plan) = planned, deleteQuestion == nil else {
             herdrCoreLinks.release(server.id)
             if case .failure(let refusal) = planned, let message = Self.deleteRefusalMessage(refusal) {
-                deleteFailure = SessionDeleteFailure(title: Self.deleteFailureTitle, message: message)
+                deleteFailure = SessionDeleteFailure(title: Self.deleteFailureTitle(name), message: message)
             }
             return
         }
@@ -2616,8 +2622,8 @@ final class RemuxRootModel: ObservableObject {
         case .closed(_, let refused):
             guard let refusal = refused.values.first(where: { $0.kind != "not_found" }) else { return }
             deleteFailure = SessionDeleteFailure(
-                title: "Some Programs Didn't End",
-                message: "“\(question.name)” was deleted, but Herdr core didn't end every program: \(refusal.message)"
+                title: "Some Programs in “\(question.name)” Didn’t End",
+                message: "The session was deleted, but Herdr core didn’t end every program: \(refusal.message)"
             )
         case .grown:
             failedToDelete(question, "It changed since you were asked. Delete it again to see what will end.")
@@ -2626,8 +2632,8 @@ final class RemuxRootModel: ObservableObject {
         case .notWritten(let write):
             switch write {
             case .changedElsewhere: failedToDelete(question, "Its layout changed elsewhere.")
-            case .refused(let refusal): failedToDelete(question, "Herdr core didn't save the layout: \(refusal.message)")
-            case .notFound, .unchanged, .written: failedToDelete(question, "Remux couldn't change its layout.")
+            case .refused(let refusal): failedToDelete(question, "Herdr core didn’t save the layout: \(refusal.message)")
+            case .notFound, .unchanged, .written: failedToDelete(question, "Remux couldn’t change its layout.")
             case .unanswered, .ended: break
             }
         case .ended:
@@ -2688,13 +2694,12 @@ final class RemuxRootModel: ObservableObject {
     }
 
     private func failedToDelete(_ question: SessionDeleteQuestion, _ reason: String) {
-        deleteFailure = SessionDeleteFailure(
-            title: Self.deleteFailureTitle,
-            message: "“\(question.name)” is still on \(question.serverName). \(reason)"
-        )
+        deleteFailure = SessionDeleteFailure(title: Self.deleteFailureTitle(question.name), message: reason)
     }
 
-    private static let deleteFailureTitle = "Couldn't Delete Session"
+    private static func deleteFailureTitle(_ name: String) -> String {
+        "Couldn’t Delete “\(name)”"
+    }
 
     /// A session as its rows name it: as its computer lists it now, else as it was opened or saved.
     private func shownName(of session: RemoteSessionIdentity) -> String {
@@ -2708,11 +2713,11 @@ final class RemuxRootModel: ObservableObject {
     /// goes with core's listing.
     private static func deleteRefusalMessage(_ refusal: HerdrCoreCloseRefusal) -> String? {
         switch refusal {
-        case .disconnected: "Remux isn't connected to Herdr core."
+        case .disconnected: "Remux isn’t connected to Herdr core."
         case .needsNewerCore(let version):
             "Deleting from Remux needs Herdr core \(HerdrCoreHello.closingVersion) or newer. This computer has \(version)."
-        case .layoutUnavailable: "Remux can't delete anything while this computer's Herdr layout can't be read."
-        case .notClosable: "Herdr doesn't let this session be deleted."
+        case .layoutUnavailable: "Remux can’t delete anything while this computer’s Herdr layout can’t be read."
+        case .notClosable: "Herdr doesn’t let this session be deleted."
         case .gone: nil
         }
     }
@@ -2723,9 +2728,9 @@ final class RemuxRootModel: ObservableObject {
         let reason = GhosttyTerminalDisconnectReasonClassifier.transportStartFailure(error)
         if let message = reason.causeMessage(serverName: serverName) { return message }
         return switch reason.kind {
-        case .authentication: "Remux couldn't sign in to \(serverName)."
-        case .hostKey: "Remux couldn't verify \(serverName)'s key."
-        default: "Remux couldn't reach \(serverName)."
+        case .authentication: "Remux couldn’t sign in to \(serverName)."
+        case .hostKey: "Remux couldn’t verify \(serverName)’s key."
+        default: "Remux couldn’t reach \(serverName)."
         }
     }
 

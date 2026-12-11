@@ -483,6 +483,7 @@ struct GhosttyCloseQuestion {
 /// What a close's alert says: its question, with the button that closes, or why a close didn't happen.
 struct GhosttyCloseAlert: Equatable {
     let title: String
+    /// What happens, or why not; empty when there is nothing more to say than the title.
     let message: String
     /// The destructive button's title, for a question; a failure has OK alone.
     let action: String?
@@ -556,7 +557,9 @@ extension View {
                 Button("OK", role: .cancel) { answer(false) }
             }
         } message: { shown in
-            Text(shown.message)
+            if !shown.message.isEmpty {
+                Text(shown.message)
+            }
         }
     }
 }

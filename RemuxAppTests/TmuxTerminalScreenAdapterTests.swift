@@ -546,16 +546,8 @@ final class TmuxTerminalScreenAdapterTests: XCTestCase {
 
         let windows = adapter.windowSelectionSheetRenderProjection(group: nil).windows
         XCTAssertEqual(windows.map(\.closeConfirmation), [
-            GhosttyCloseConfirmation(
-                title: "Close Window?",
-                message: "This will close Window 1 and 2 panes.",
-                action: "Close Window 1"
-            ),
-            GhosttyCloseConfirmation(
-                title: "Close Window?",
-                message: "This will close Window 2 and 1 pane.",
-                action: "Close Window 2"
-            ),
+            GhosttyCloseConfirmation(title: "Close Window 1?", message: "Its 2 panes will close.", action: "Close"),
+            GhosttyCloseConfirmation(title: "Close Window 2?", message: "Its pane will close.", action: "Close"),
         ])
         XCTAssertEqual(
             adapter.paneSelectionSheetRenderProjection(topLevelID: windows[0].id).panes.map(\.closeConfirmation),
@@ -565,8 +557,8 @@ final class TmuxTerminalScreenAdapterTests: XCTestCase {
             adapter.paneSelectionSheetRenderProjection(topLevelID: windows[1].id).panes.map(\.closeConfirmation),
             [GhosttyCloseConfirmation(
                 title: "Close Pane?",
-                message: "This is the only pane in the window, so closing it can close the window too.",
-                action: "Close Pane"
+                message: "It’s the only pane in its window, so the window will close too.",
+                action: "Close"
             )]
         )
         XCTAssertNil(adapter.askedCloseConfirmation)

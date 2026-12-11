@@ -861,11 +861,10 @@ extension TmuxTerminalScreenAdapter: GhosttyTerminalScreenModeling {
         return GhosttyWindowSelectionSheetRenderProjection(
             windows: projection.windows.map { window in
                 var window = window
-                let panes = window.paneCount == 1 ? "1 pane" : "\(window.paneCount) panes"
                 window.closeConfirmation = GhosttyCloseConfirmation(
-                    title: "Close Window?",
-                    message: "This will close Window \(window.displayIndex) and \(panes).",
-                    action: "Close Window \(window.displayIndex)"
+                    title: "Close Window \(window.displayIndex)?",
+                    message: window.paneCount == 1 ? "Its pane will close." : "Its \(window.paneCount) panes will close.",
+                    action: "Close"
                 )
                 return window
             },
@@ -882,7 +881,8 @@ extension TmuxTerminalScreenAdapter: GhosttyTerminalScreenModeling {
         }
     }
 
-    /// The window's panes; its only pane asks before it closes, since that can close the window.
+    /// The window's panes; its only pane asks before it closes, since tmux's `kill-pane` closes a window with no panes
+    /// left.
     func paneSelectionSheetRenderProjection(
         topLevelID: UUID
     ) -> GhosttyPaneSelectionSheetRenderProjection {
@@ -897,8 +897,8 @@ extension TmuxTerminalScreenAdapter: GhosttyTerminalScreenModeling {
         guard projection.paneCount == 1, var pane = projection.panes.first else { return projection }
         pane.closeConfirmation = GhosttyCloseConfirmation(
             title: "Close Pane?",
-            message: "This is the only pane in the window, so closing it can close the window too.",
-            action: "Close Pane"
+            message: "It’s the only pane in its window, so the window will close too.",
+            action: "Close"
         )
         return GhosttyPaneSelectionSheetRenderProjection(
             panes: [pane],

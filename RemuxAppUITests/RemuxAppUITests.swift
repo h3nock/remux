@@ -3775,7 +3775,7 @@ final class RemuxAppUITests: XCTestCase {
                 // The native popover on iOS 27 dismisses with an outside tap.
                 app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
             }
-            XCTAssertTrue(app.buttons["Close Workspace"].firstMatch.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(app.alerts.firstMatch.waitForNonExistence(timeout: 5))
         }
         func openWorkspace(_ name: String) {
             openSessionSwitcherFromTerminal()
@@ -3973,9 +3973,9 @@ final class RemuxAppUITests: XCTestCase {
         // The action sheet nests each button in another with its identifier.
         let closeWorkspace = app.buttons.matching(identifier: "terminal.window.remove.confirm.1").firstMatch
         XCTAssertTrue(closeWorkspace.waitForExistence(timeout: 5), "web's only tab didn't ask first.")
-        XCTAssertEqual(closeWorkspace.label, "Close Workspace")
-        XCTAssertTrue(app.staticTexts["Close Workspace?"].exists)
-        XCTAssertTrue(app.staticTexts["“web” and its 1 tab and 1 pane will close."].exists)
+        XCTAssertEqual(closeWorkspace.label, "Close")
+        XCTAssertTrue(app.staticTexts["Close “web”?"].exists)
+        XCTAssertTrue(app.staticTexts["Its tab and pane will close."].exists)
         captureLiveHerdrStep("d1-close-workspace", in: configuration)
         closeWorkspace.tap()
         XCTAssertTrue(waitForLabel(of: capsule(3), "Workspace notes", timeout: 10), "web didn't close.")
@@ -3990,9 +3990,9 @@ final class RemuxAppUITests: XCTestCase {
         remove(tile: 1)
         let closeGroup = app.buttons.matching(identifier: "terminal.close.asked.confirm").firstMatch
         XCTAssertTrue(closeGroup.waitForExistence(timeout: 10), "Herdr's question about the group didn't reach the user.")
-        XCTAssertEqual(closeGroup.label, "Close Worktree Group")
+        XCTAssertEqual(closeGroup.label, "Close")
         XCTAssertTrue(app.staticTexts["Close Worktree Group?"].exists)
-        XCTAssertTrue(app.staticTexts["“shop” and its 1 other workspace will close, with 2 tabs and 2 panes."].exists)
+        XCTAssertTrue(app.staticTexts["“shop” and its other workspace will close, with 2 tabs and 2 panes."].exists)
         captureLiveHerdrStep("d2-close-worktree-group", in: configuration)
         closeGroup.tap()
         XCTAssertTrue(waitForLabel(of: more, "More workspaces", timeout: 10), "The sheet didn't leave the closed group.")
@@ -5596,7 +5596,7 @@ final class RemuxAppUITests: XCTestCase {
             actionIdentifier: "terminal.window.remove.2",
             actionLabel: "Close",
             confirmIdentifier: "terminal.window.remove.confirm.2",
-            confirmLabel: "Close Window 2"
+            confirmLabel: "Close"
         )
         XCTAssertTrue(
             waitForElementToDisappear(app.buttons["terminal.window.tile.2"], timeout: 10),

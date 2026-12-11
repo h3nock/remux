@@ -149,7 +149,8 @@ struct SessionRowMenu: View {
     }
 }
 
-/// What Delete asks before it ends a session on its computer, in words that say what ends.
+/// What Delete asks before it ends a session on its computer, in the shape of every close's question: the title names
+/// the session, the message says only what happens, and the button is the verb.
 struct SessionDeleteQuestion: Equatable {
     enum Ending: Equatable {
         /// A tmux session, or a running Herdr session: it ends, and the programs in it stop.
@@ -171,21 +172,18 @@ struct SessionDeleteQuestion: Equatable {
             question.confirmation
         case .running:
             GhosttyCloseConfirmation(
-                title: Self.title,
-                message: "“\(name)” will end on \(serverName), and the programs in it will stop.",
-                action: Self.action
+                title: "Delete “\(name)”?",
+                message: "This session will end on \(serverName), and everything running in it will stop.",
+                action: "Delete"
             )
         case .stopped:
             GhosttyCloseConfirmation(
-                title: Self.title,
-                message: "“\(name)” will be deleted from \(serverName). It's stopped, so no programs are running in it.",
-                action: Self.action
+                title: "Delete “\(name)”?",
+                message: "This stopped session will be deleted from \(serverName). Nothing is running in it.",
+                action: "Delete"
             )
         }
     }
-
-    static let title = "Delete Session?"
-    static let action = "Delete Session"
 }
 
 /// Why a Delete or a Remove didn't happen, for the person to read.
