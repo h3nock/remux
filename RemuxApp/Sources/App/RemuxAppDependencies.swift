@@ -75,6 +75,12 @@ struct RemuxAppDependencies: Sendable {
         _ trustedHostStore: TrustedHostStore,
         _ sshRootService: RemuxSSHRootService
     ) async throws -> SessionListing
+    private let sessionEnder: @Sendable (
+        _ session: SessionLocator,
+        _ target: SessionTarget,
+        _ trustedHostStore: TrustedHostStore,
+        _ sshRootService: RemuxSSHRootService
+    ) async throws -> Void
     private let sshAccessVerifier: @Sendable (
         _ target: SessionTarget,
         _ trustedHostStore: TrustedHostStore,
@@ -142,6 +148,12 @@ struct RemuxAppDependencies: Sendable {
             _ trustedHostStore: TrustedHostStore,
             _ sshRootService: RemuxSSHRootService
         ) async throws -> SessionListing = RemuxAppDependencies.liveHerdrSessionDiscoverer,
+        sessionEnder: @escaping @Sendable (
+            _ session: SessionLocator,
+            _ target: SessionTarget,
+            _ trustedHostStore: TrustedHostStore,
+            _ sshRootService: RemuxSSHRootService
+        ) async throws -> Void = RemuxAppDependencies.liveSessionEnder,
         sshAccessVerifier: @escaping @Sendable (
             _ target: SessionTarget,
             _ trustedHostStore: TrustedHostStore,
@@ -195,6 +207,7 @@ struct RemuxAppDependencies: Sendable {
         }
         self.tmuxSessionDiscoverer = tmuxSessionDiscoverer
         self.herdrSessionDiscoverer = herdrSessionDiscoverer
+        self.sessionEnder = sessionEnder
         self.sshAccessVerifier = sshAccessVerifier
         self.herdrBridgeOpener = herdrBridgeOpener
         self.herdrCoreBridgeOpener = herdrCoreBridgeOpener
@@ -307,6 +320,11 @@ struct RemuxAppDependencies: Sendable {
 
     func discoverHerdrSessions(for target: SessionTarget) async throws -> SessionListing {
         try await herdrSessionDiscoverer(target, trustedHostStore, sshRootService)
+    }
+
+    /// Ends a tmux or Herdr session on the target's server (`RemoteSessionEnd`); throws what kept it from that.
+    func endSession(_ session: SessionLocator, for target: SessionTarget) async throws {
+        try await sessionEnder(session, target, trustedHostStore, sshRootService)
     }
 
     /// Checks that Remux can sign in to the server and run a command, without
@@ -506,6 +524,30 @@ struct RemuxAppDependencies: Sendable {
                 herdrExecutable: target.server.herdrExecutablePath ?? "herdr",
                 trace: trace
             )
+        }
+    }
+
+    private static func liveSessionEnder(
+        session: SessionLocator,
+        target: SessionTarget,
+        trustedHostStore: TrustedHostStore,
+        sshRootService: RemuxSSHRootService
+    ) async throws {
+        try await withClaimedSSHRoot(
+            for: target,
+            trustedHostStore: trustedHostStore,
+            sshRootService: sshRootService
+        ) { claimedRoot, configuration, trace in
+            let executable = session.backend == .tmux
+                ? configuration.tmuxExecutable
+                : target.server.herdrExecutablePath ?? "herdr"
+            let result = try await RemuxSSHExecSession.run(
+                using: claimedRoot,
+                command: RemoteSessionEnd.command(for: session, executable: executable),
+                stdin: nil,
+                trace: trace
+            )
+            try RemoteSessionEnd.check(result, backend: session.backend)
         }
     }
 
@@ -798,6 +840,8 @@ struct RemuxAppDependencies: Sendable {
             herdrSessionDiscoverer: { _, _, _ in
                 throw RemoteProgramFailure.notFound
             },
+            // The simulated server's tmux ends whatever it is asked to.
+            sessionEnder: { _, _, _, _ in },
             sshAccessVerifier: { target, _, sshRootService in
                 if target.sshAuth.credential == .none, let tailscaleSSHCheckChallenge {
                     try await simulateTailscaleSSHCheck(

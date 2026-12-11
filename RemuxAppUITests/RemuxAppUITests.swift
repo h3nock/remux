@@ -2826,7 +2826,7 @@ final class RemuxAppUITests: XCTestCase {
                 let active = row("terminal.sessions.active-session", step)
                 XCTAssertTrue(active.waitForExistence(timeout: 5), "No active row \(step.text ?? "")")
                 active.swipeLeft()
-                let disconnect = app.buttons["terminal.sessions.disconnect"]
+                let disconnect = app.buttons["session.disconnect"]
                 XCTAssertTrue(disconnect.waitForExistence(timeout: 5))
                 disconnect.tap()
             case "swipe-session":
@@ -2834,7 +2834,7 @@ final class RemuxAppUITests: XCTestCase {
                 let active = row("terminal.sessions.active-session", step)
                 XCTAssertTrue(active.waitForExistence(timeout: 5), "No active row \(step.text ?? "")")
                 active.swipeLeft()
-                XCTAssertTrue(app.buttons["terminal.sessions.disconnect"].waitForExistence(timeout: 5))
+                XCTAssertTrue(app.buttons["session.disconnect"].waitForExistence(timeout: 5))
             case "hold-session":
                 // In the switcher: the active row named `text` (the `index`th) held until its menu opens.
                 let active = row("terminal.sessions.active-session", step)
@@ -2862,11 +2862,12 @@ final class RemuxAppUITests: XCTestCase {
                 mark("tap")
                 resume.tap()
             case "swipe":
-                // A row under `id` named `text` (the `index`th) slides open on its actions, Delete among them.
+                // A row under `id` named `text` (the `index`th) slides open on its actions: Delete or Remove among them.
                 let target = row(step.id ?? "library.session.resume", step)
                 XCTAssertTrue(target.waitForExistence(timeout: 10), "No row for \(step.text ?? "")")
                 target.swipeLeft()
-                XCTAssertTrue(app.buttons["Delete"].waitForExistence(timeout: 5), "The row didn't open on its actions.")
+                let ending = app.buttons.matching(NSPredicate(format: "label IN %@", ["Delete", "Remove"])).firstMatch
+                XCTAssertTrue(ending.waitForExistence(timeout: 5), "The row didn't open on its actions.")
             case "swipe-row":
                 // A row under `id` whose label holds `text` (the `index`th) slides open on its actions; a `tap` then
                 // takes one.
@@ -4002,7 +4003,7 @@ final class RemuxAppUITests: XCTestCase {
         )
 
         activeRow.swipeLeft()
-        let disconnect = app.buttons["terminal.sessions.disconnect"]
+        let disconnect = app.buttons["session.disconnect"]
         XCTAssertTrue(disconnect.waitForExistence(timeout: 5))
         captureLiveHerdrStep("disconnect-offered", in: configuration)
         disconnect.tap()
@@ -8155,7 +8156,7 @@ final class RemuxAppUITests: XCTestCase {
         XCTAssertTrue(activeRow.waitForExistence(timeout: 5))
         activeRow.swipeLeft()
 
-        let disconnectButton = app.buttons["terminal.sessions.disconnect"]
+        let disconnectButton = app.buttons["session.disconnect"]
         XCTAssertTrue(disconnectButton.waitForExistence(timeout: 5))
         disconnectButton.tap()
 

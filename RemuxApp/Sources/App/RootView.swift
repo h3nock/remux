@@ -122,6 +122,9 @@ private struct RemuxWorkspaceShell: View {
     @State private var isConfirmingSetupDiscard = false
     @State private var setupDiscardQuestion = SetupDiscardQuestion()
     @State private var lastConnectionSetup = LastConnectionSetup()
+    /// Renaming a Herdr core session from Home or a computer's page; the Sessions sheet asks its own.
+    @State private var sessionRenamePrompt: TerminalRenamePrompt?
+    @State private var sessionRenameName = ""
 
     var body: some View {
         ZStack {
@@ -184,6 +187,11 @@ private struct RemuxWorkspaceShell: View {
             request: $tailscaleSSHCheckRequest,
             isActive: !isSessionSwitcherPresented && model.connectionSetup == nil
         )
+        .sessionDeleteAlert(
+            model.deletePrompt,
+            isActive: !isSessionSwitcherPresented && model.connectionSetup == nil,
+            answer: model.answerDeletePrompt(agreed:)
+        )
         .sheet(
             isPresented: $isSessionSwitcherPresented,
             onDismiss: cancelSessionSetupIfNeeded
@@ -207,7 +215,10 @@ private struct RemuxWorkspaceShell: View {
                         await model.connectToDiscoveredSession(locator, on: serverID)
                     }
                 },
-                onDisconnectSession: model.disconnectActiveSession,
+                rowActions: model.sessionRowActions,
+                onRowAction: performSessionRowAction,
+                deletePrompt: model.deletePrompt,
+                onAnswerDeletePrompt: model.answerDeletePrompt(agreed:),
                 isCreatingSession: terminalNewSessionSetup != nil && model.isSetupActionInProgress,
                 onCreateSession: model.beginNewWorkspace,
                 onCancelCreateSession: model.cancelSetup,
@@ -235,8 +246,6 @@ private struct RemuxWorkspaceShell: View {
                 herdrScreen: model.herdrScreen(of:),
                 herdrCoreSpaceRenameField: model.herdrCoreSpaceRenameField(in:),
                 onRenameHerdrCoreSpace: model.renameHerdrCoreSpace(to:in:),
-                herdrCoreSessionCloseQuestion: model.herdrCoreSessionCloseQuestion(in:),
-                onCloseHerdrCoreSession: model.closeHerdrCoreSession(_:in:),
                 herdrCoreScreen: model.herdrCoreScreen(of:),
                 herdrAgents: model.herdrAgents(of:),
                 herdrCoreAgentDot: model.herdrCoreAgentDot(ofSession:),
@@ -770,9 +779,6 @@ private struct RemuxWorkspaceShell: View {
                 onEditServer: { serverID in
                     Task { await model.beginEditServer(serverID: serverID) }
                 },
-                onEditWorkspace: { serverID, workspaceID in
-                    Task { await model.beginEditWorkspace(serverID: serverID, workspaceID: workspaceID) }
-                },
                 onConnect: { workspaceID in
                     traceSessionOpenTap(workspaceID)
                     Task { await model.connect(to: workspaceID) }
@@ -797,7 +803,8 @@ private struct RemuxWorkspaceShell: View {
                     )
                     model.showActiveSession(workspaceID)
                 },
-                onDisconnectActiveSession: model.disconnectActiveSession,
+                rowActions: model.sessionRowActions,
+                onRowAction: performSessionRowAction,
                 herdrAgents: model.herdrAgents(of:),
                 herdrCoreAgents: model.herdrCoreAgents,
                 herdrCoreListedAgentDot: model.herdrCoreAgentDot(of:),
@@ -809,12 +816,10 @@ private struct RemuxWorkspaceShell: View {
                 onMoveServers: model.moveServers,
                 onDeleteServer: { serverID in
                     Task { await model.deleteServer(serverID) }
-                },
-                onDeleteWorkspace: { workspaceID in
-                    Task { await model.deleteWorkspace(workspaceID) }
                 }
             )
         }
+        .terminalRenameAlert($sessionRenamePrompt, name: $sessionRenameName)
         .zIndex(2)
         .alert("Server Order Couldn’t Be Saved", isPresented: Binding(
             get: { model.serverOrderSaveFailed },
@@ -824,6 +829,37 @@ private struct RemuxWorkspaceShell: View {
             Button("Cancel", role: .cancel, action: model.dismissServerOrderSaveFailure)
         } message: {
             Text("Your order is still shown, but may be lost when you close Remux. Try saving it again.")
+        }
+    }
+
+    /// A session row's action, in any list (`SessionRowActions`). Disconnect takes the row out with no animation, as
+    /// the list's own would play over the change of screen. Rename here is Home's and a computer's page's; the
+    /// Sessions sheet asks for the name itself.
+    private func performSessionRowAction(_ action: SessionRowAction, on row: SessionRow) {
+        switch action {
+        case .disconnect:
+            guard let id = model.openSession(row.session)?.id else { return }
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                model.disconnectActiveSession(id)
+            }
+        case .edit:
+            guard let id = row.saved else { return }
+            Task { await model.beginEditWorkspace(serverID: row.session.serverID, workspaceID: id) }
+        case .rename:
+            guard let id = model.openSession(row.session)?.id,
+                  let field = model.herdrCoreSpaceRenameField(in: id)
+            else { return }
+            sessionRenameName = field.name
+            sessionRenamePrompt = TerminalRenamePrompt(
+                title: "Rename Session", placeholder: field.placeholder, allowsEmpty: field.allowsEmpty
+            ) { name in model.renameHerdrCoreSpace(to: name, in: id) }
+        case .remove:
+            guard let id = row.saved ?? model.openSession(row.session)?.id else { return }
+            Task { await model.removeSession(id) }
+        case .delete:
+            Task { await model.askToDelete(row.session) }
         }
     }
 
@@ -1139,7 +1175,6 @@ private struct ConnectionLibraryView: View {
     let onAddServer: () -> Void
     let onAddWorkspace: (SavedServer.ID, Bool) -> Void
     let onEditServer: (SavedServer.ID) -> Void
-    let onEditWorkspace: (SavedServer.ID, SavedWorkspace.ID) -> Void
     let onConnect: (SavedWorkspace.ID) -> Void
     let onConnectAvailableSession: (SavedServer.ID, SessionLocator) -> Void
     let onRefreshServerSessions: (SavedServer.ID) async -> Void
@@ -1147,7 +1182,9 @@ private struct ConnectionLibraryView: View {
     let onHoldHerdrCore: (SavedServer.ID) async -> Void
     let onTrustDiscoveryHostKey: (SSHHostKeyTrustChallenge) -> Void
     let onShowActiveSession: (SavedWorkspace.ID) -> Void
-    let onDisconnectActiveSession: (SavedWorkspace.ID) -> Void
+    /// What a session's row offers (`SessionRowActions`), and what doing one does.
+    let rowActions: (SessionRow) -> SessionRowActions
+    let onRowAction: (SessionRowAction, SessionRow) -> Void
     /// An open Herdr session's agents, which Home follows as they change.
     let herdrAgents: (SavedWorkspace.ID) -> HerdrAgentPresentation?
     /// The agents of each computer whose Herdr core a screen holds, which Home follows as they change.
@@ -1160,7 +1197,6 @@ private struct ConnectionLibraryView: View {
     let onPinHerdrCoreAgent: (SessionAgentsProjection.Entry, Bool) -> Void
     let onMoveServers: (IndexSet, Int) -> Void
     let onDeleteServer: (SavedServer.ID) -> Void
-    let onDeleteWorkspace: (SavedWorkspace.ID) -> Void
 
     @State private var showsAgents = false
     @State private var showsAllConnectedSessions = false
@@ -1301,6 +1337,10 @@ private struct ConnectionLibraryView: View {
         if !sortedActiveSessions.isEmpty {
             Section {
                 ForEach(visibleConnectedSessions) { session in
+                    let row = SessionRow(
+                        session: RemoteSessionIdentity(serverID: session.target.server.id, locator: session.target.locator),
+                        saved: session.id
+                    )
                     Button {
                         onShowActiveSession(session.id)
                     } label: {
@@ -1313,12 +1353,7 @@ private struct ConnectionLibraryView: View {
                         .accessibilityIdentifier("library.active-session.show")
                     }
                     .buttonStyle(.plain)
-                    .swipeActions(edge: .trailing) {
-                        Button("Disconnect") {
-                            disconnectActiveSession(session.id)
-                        }
-                        .tint(.red)
-                    }
+                    .sessionRowActions(rowActions(row)) { onRowAction($0, row) }
                     .libraryHomeListRowSurface()
                 }
 
@@ -1364,20 +1399,7 @@ private struct ConnectionLibraryView: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(unavailableReason != nil)
-                        // A full swipe takes the first action: Edit where there is one, never Delete.
-                        .swipeActions(edge: .trailing, allowsFullSwipe: SessionBackend.namedInRemux.contains(workspace.backend)) {
-                            if SessionBackend.namedInRemux.contains(workspace.backend) {
-                                Button("Edit") {
-                                    onEditWorkspace(server.id, workspace.id)
-                                }
-                                .tint(.accentColor)
-                            }
-
-                            Button("Delete", role: .destructive) {
-                                onDeleteWorkspace(workspace.id)
-                            }
-                            .tint(.red)
-                        }
+                        .sessionRowActions(rowActions(recentRow(workspace))) { onRowAction($0, recentRow(workspace)) }
                         .libraryHomeListRowSurface()
                     }
                 }
@@ -1511,6 +1533,14 @@ private struct ConnectionLibraryView: View {
         RemuxActiveSessionCollection.sortedForDisplay(activeSessions)
     }
 
+    private func recentRow(_ workspace: SavedWorkspace) -> SessionRow {
+        SessionRow(
+            session: RemoteSessionIdentity(serverID: workspace.serverID, locator: workspace.locator),
+            saved: workspace.id,
+            isRecent: true
+        )
+    }
+
     private var visibleConnectedSessions: [ActiveTerminalSession] {
         guard !showsAllConnectedSessions else { return sortedActiveSessions }
         return Array(sortedActiveSessions.prefix(Self.collapsedConnectedSessionCount))
@@ -1569,13 +1599,13 @@ private struct ConnectionLibraryView: View {
                 )
             },
             onEditServer: onEditServer,
-            onEditWorkspace: onEditWorkspace,
             onConnect: onConnect,
             onConnectAvailableSession: onConnectAvailableSession,
             onRefreshSessions: onRefreshServerSessions,
             onHoldHerdrCore: onHoldHerdrCore,
             onTrustHostKey: onTrustDiscoveryHostKey,
-            onDeleteWorkspace: onDeleteWorkspace,
+            rowActions: rowActions,
+            onRowAction: onRowAction,
             agentDot: herdrCoreListedAgentDot
         )
     }
@@ -1585,15 +1615,6 @@ private struct ConnectionLibraryView: View {
         showsServerSummary: Bool
     ) {
         onAddWorkspace(serverID, showsServerSummary)
-    }
-
-    private func disconnectActiveSession(_ sessionID: SavedWorkspace.ID) {
-        var transaction = Transaction(animation: nil)
-        transaction.disablesAnimations = true
-
-        withTransaction(transaction) {
-            onDisconnectActiveSession(sessionID)
-        }
     }
 }
 
@@ -1645,13 +1666,13 @@ private struct ServerDetailView: View {
     let availableSessions: [AvailableSessionSwitcherItem]
     let onAddWorkspace: (SavedServer.ID) -> Void
     let onEditServer: (SavedServer.ID) -> Void
-    let onEditWorkspace: (SavedServer.ID, SavedWorkspace.ID) -> Void
     let onConnect: (SavedWorkspace.ID) -> Void
     let onConnectAvailableSession: (SavedServer.ID, SessionLocator) -> Void
     let onRefreshSessions: (SavedServer.ID) async -> Void
     let onHoldHerdrCore: (SavedServer.ID) async -> Void
     let onTrustHostKey: (SSHHostKeyTrustChallenge) -> Void
-    let onDeleteWorkspace: (SavedWorkspace.ID) -> Void
+    let rowActions: (SessionRow) -> SessionRowActions
+    let onRowAction: (SessionRowAction, SessionRow) -> Void
     /// A Herdr core space's dot: the server's screen holds its core, which knows every space's agents.
     let agentDot: (RemoteSessionIdentity) -> HerdrCoreAgentStore.Dot?
 
@@ -1709,20 +1730,7 @@ private struct ServerDetailView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(unavailableReason != nil)
-                    // A full swipe takes the first action: Edit where there is one, never Delete.
-                    .swipeActions(edge: .trailing, allowsFullSwipe: SessionBackend.namedInRemux.contains(workspace.backend)) {
-                        if SessionBackend.namedInRemux.contains(workspace.backend) {
-                            Button("Edit") {
-                                onEditWorkspace(server.id, workspace.id)
-                            }
-                            .tint(.accentColor)
-                        }
-
-                        Button("Delete", role: .destructive) {
-                            onDeleteWorkspace(workspace.id)
-                        }
-                        .tint(.red)
-                    }
+                    .sessionRowActions(rowActions(savedRow(workspace))) { onRowAction($0, savedRow(workspace)) }
                 }
 
                 if workspaces.count > Self.collapsedWorkspaceCount {
@@ -1748,6 +1756,9 @@ private struct ServerDetailView: View {
                     .buttonStyle(.plain)
                     .disabled(session.unavailableReason != nil)
                     .accessibilityIdentifier("library.server.available.session")
+                    .sessionRowActions(rowActions(SessionRow(session: session.id))) {
+                        onRowAction($0, SessionRow(session: session.id))
+                    }
                 }
 
                 if let failure = notices.herdrCoreFailure {
@@ -1785,7 +1796,9 @@ private struct ServerDetailView: View {
                             onSelect: { locator in
                                 onConnectAvailableSession(server.id, locator)
                             },
-                            agentDot: agentDot
+                            agentDot: agentDot,
+                            rowActions: rowActions,
+                            onRowAction: onRowAction
                         )
                         .task(id: server.id) {
                             await onHoldHerdrCore(server.id)
@@ -1858,6 +1871,10 @@ private struct ServerDetailView: View {
 
     private func activeSession(for workspaceID: SavedWorkspace.ID) -> ActiveTerminalSession? {
         activeSessions.first { $0.id == workspaceID }
+    }
+
+    private func savedRow(_ workspace: SavedWorkspace) -> SessionRow {
+        SessionRow(session: RemoteSessionIdentity(serverID: server.id, locator: workspace.locator), saved: workspace.id)
     }
 
     private var visibleWorkspaces: [SavedWorkspace] {
@@ -1969,6 +1986,8 @@ private struct ServerAvailableSessionsView: View {
     let sessions: [AvailableSessionSwitcherItem]
     let onSelect: (SessionLocator) -> Void
     let agentDot: (RemoteSessionIdentity) -> HerdrCoreAgentStore.Dot?
+    let rowActions: (SessionRow) -> SessionRowActions
+    let onRowAction: (SessionRowAction, SessionRow) -> Void
 
     @State private var query = ""
 
@@ -1984,6 +2003,9 @@ private struct ServerAvailableSessionsView: View {
                     .buttonStyle(.plain)
                     .disabled(session.unavailableReason != nil)
                     .accessibilityIdentifier("library.server.available.result")
+                    .sessionRowActions(rowActions(SessionRow(session: session.id))) {
+                        onRowAction($0, SessionRow(session: session.id))
+                    }
                 }
 
                 if filteredSessions.isEmpty {

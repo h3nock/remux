@@ -299,6 +299,18 @@ struct SessionDiscoveryState: Equatable {
         )
     }
 
+    /// The list without `locator`'s session, which Delete ended: its row leaves on the answer, before the next list.
+    func removingSession(_ locator: SessionLocator, on backend: SessionBackend) -> Self {
+        guard let lastSuccessfulSessions else { return self }
+        return Self(
+            phase: phase,
+            lastSuccessfulSessions: lastSuccessfulSessions.filter { $0.locator(on: backend) != locator },
+            hostKeyChallenge: hostKeyChallenge,
+            problem: problem,
+            executablePath: executablePath
+        )
+    }
+
     /// A session that just opened exists and runs, whatever the last list said.
     func confirmingExistingSession(named sessionName: String) -> Self {
         guard var lastSuccessfulSessions else { return self }
@@ -585,6 +597,10 @@ final class RemuxRootModel: ObservableObject {
     /// over its terminal, a file's preview, so the agent is in front and readable. The banner's window has closed
     /// whatever was presented by then (`HerdrNotificationBannerAnchor`); a row is tapped where nothing is.
     @Published private(set) var terminalReveal: TerminalReveal?
+    /// What Delete asks before it ends a session on its computer, until the person answers (`answerDeletePrompt`).
+    @Published private(set) var deleteQuestion: SessionDeleteQuestion?
+    /// Why the last Delete or Remove didn't happen, until the person has read it.
+    @Published private(set) var deleteFailure: SessionDeleteFailure?
 
     /// The notifications of every open Herdr session, and the alerts of each computer's Herdr core agents, shown one
     /// at a time over whatever is on screen.
@@ -2118,25 +2134,14 @@ final class RemuxRootModel: ObservableObject {
         herdrModelOnScreen(workspaceID)?.terminalScreenAdapter
     }
 
-    /// What renaming a Herdr core session's space from its row starts with; only the session on screen offers it, as
-    /// a Herdr session offers its workspaces', so what comes of it shows in the sheet.
+    /// What renaming an open Herdr core session's space from its row starts with, in any list; nil while it can't be
+    /// renamed. What comes of it shows on the session's screen.
     func herdrCoreSpaceRenameField(in workspaceID: SavedWorkspace.ID) -> TerminalRenameField? {
-        herdrCoreModelOnScreen(workspaceID)?.spaceRenameField
+        herdrCoreModel(of: workspaceID)?.spaceRenameField
     }
 
     func renameHerdrCoreSpace(to name: String, in workspaceID: SavedWorkspace.ID) {
-        herdrCoreModelOnScreen(workspaceID)?.renameSpace(to: name)
-    }
-
-    /// What closing a Herdr core session from its row asks: its space, or its terminal in no space. Only the session
-    /// on screen offers it, as it offers Rename; nil, with the sheet saying why, when it can't close.
-    func herdrCoreSessionCloseQuestion(in workspaceID: SavedWorkspace.ID) -> HerdrCoreCloseQuestion? {
-        herdrCoreModelOnScreen(workspaceID)?.sessionCloseQuestion()
-    }
-
-    /// The close the person agreed to, worked out again as it goes.
-    func closeHerdrCoreSession(_ question: HerdrCoreCloseQuestion, in workspaceID: SavedWorkspace.ID) {
-        herdrCoreModelOnScreen(workspaceID)?.close(question)
+        herdrCoreModel(of: workspaceID)?.renameSpace(to: name)
     }
 
     /// The current Herdr core session's notice publisher, observed by the sheet that issues its commands.
@@ -2469,17 +2474,288 @@ final class RemuxRootModel: ObservableObject {
         }
     }
 
-    func deleteWorkspace(_ id: SavedWorkspace.ID) async {
+    // MARK: - A session's row: Disconnect, Remove, Delete
+
+    /// What `row`'s session offers (`SessionRowActions`), from what this phone knows of it now: whether it is open
+    /// here and how its connection is, and what its computer last listed.
+    func sessionRowActions(_ row: SessionRow) -> SessionRowActions {
+        let locator = row.session.locator
+        let open = openSession(row.session)
+        let discovery = sessionDiscovery(for: row.session.serverID)
+        let canReachComputer = if let open {
+            open.runtimeState.disconnectedReason == nil
+        } else {
+            discovery[locator.backend].phase != .failed && !discovery.notices.isServerUnchecked
+        }
+        return SessionRowActions(
+            SessionRowActions.Session(
+                backend: locator.backend,
+                name: locator.name,
+                isOpen: open != nil,
+                isSaved: row.saved != nil || open != nil,
+                isListed: discovery.session(locator) != nil,
+                canReachComputer: canReachComputer,
+                renamesSpace: open.map {
+                    $0.runtimeState == .connected && herdrCoreSpaceRenameField(in: $0.id) != nil
+                } ?? false
+            ),
+            in: row
+        )
+    }
+
+    /// The session open on this phone that `session` is.
+    func openSession(_ session: RemoteSessionIdentity) -> ActiveTerminalSession? {
+        activeSessions.first { $0.target.server.id == session.serverID && $0.target.locator == session.locator }
+    }
+
+    /// Remove: the phone forgets the session, and nothing changes on its computer. One open here is let go first, as
+    /// Disconnect lets it go, so the screen moves only if it showed this one.
+    func removeSession(_ id: SavedWorkspace.ID) async {
+        if RemuxActiveSessionCollection.session(id, in: activeSessions) != nil {
+            disconnectActiveSession(id)
+        }
+        closePreparedTransport(for: id)
         do {
             try await dependencies.profileRepository.deleteWorkspace(id: id)
-            closePreparedTransport(for: id)
-            stopTerminalRuntimes(workspaceID: id)
-            RemuxActiveSessionCollection.removeWorkspace(id, from: &activeSessions)
             updateLibrary(try await dependencies.profileRepository.loadSnapshot())
-            state = .library
-            scheduleLibrarySSHPrewarm(snapshot: library)
         } catch {
-            transitionToFailed(error)
+            deleteFailure = SessionDeleteFailure(title: "Couldn't Remove Session", message: error.localizedDescription)
+        }
+    }
+
+    /// What Delete has to say now: its question, else why the last one didn't happen.
+    var deletePrompt: SessionDeletePrompt? {
+        deleteQuestion.map(SessionDeletePrompt.question) ?? deleteFailure.map(SessionDeletePrompt.failure)
+    }
+
+    /// Asks before ending `session` on its computer, one question at a time. A tmux or Herdr session's is known at
+    /// once, from what its computer last listed. A Herdr core session's is core's close plan, worked out on the
+    /// computer's link as the desktop's Close Space works it out; the link is used until the person answers, and opened
+    /// for the question if no screen holds it. What keeps a core session from being asked about is said instead.
+    func askToDelete(_ session: RemoteSessionIdentity) async {
+        guard deleteQuestion == nil, let server = library.server(id: session.serverID) else { return }
+        let name = shownName(of: session)
+        guard let core = session.locator.core else {
+            let listed = sessionDiscovery(for: server.id).session(session.locator)
+            let isRunning = openSession(session) != nil || listed?.isRunning != false
+            deleteQuestion = SessionDeleteQuestion(
+                session: session, name: name, serverName: server.displayName, ending: isRunning ? .running : .stopped
+            )
+            return
+        }
+        let link = await herdrCoreLinks.useListed(server.id)
+        let target: HerdrCoreCloseTarget = switch core.place {
+        case .space(let id): .space(id)
+        case .terminal(let address): .pane(address)
+        }
+        let planned = link.listed.map { $0.core == core.core ? link.closePlan(target) : .failure(.gone) }
+            ?? .failure(.disconnected)
+        guard case .success(let plan) = planned, deleteQuestion == nil else {
+            herdrCoreLinks.release(server.id)
+            if case .failure(let refusal) = planned, let message = Self.deleteRefusalMessage(refusal) {
+                deleteFailure = SessionDeleteFailure(title: Self.deleteFailureTitle, message: message)
+            }
+            return
+        }
+        deleteQuestion = SessionDeleteQuestion(
+            session: session, name: name, serverName: server.displayName, ending: .core(HerdrCoreCloseQuestion(plan: plan))
+        )
+    }
+
+    /// The person answered what Delete asked, or read why it didn't happen.
+    func answerDeletePrompt(agreed: Bool) {
+        guard let question = deleteQuestion else {
+            deleteFailure = nil
+            return
+        }
+        deleteQuestion = nil
+        if agreed {
+            Task { await delete(question) }
+        } else if case .core = question.ending {
+            herdrCoreLinks.release(question.session.serverID)
+        }
+    }
+
+    private func delete(_ question: SessionDeleteQuestion) async {
+        switch question.ending {
+        case .core(let close):
+            await closeHerdrCoreSession(close, of: question)
+        case .running, .stopped:
+            await endOnComputer(question)
+        }
+    }
+
+    /// A Herdr core session's Delete: its close, as Close Space closes a space on the desktop. One open here closes
+    /// through its screen, which stays until core takes the close and leaves with it (`leaveClosedSession`); any other
+    /// through the computer's link, and its saved space goes once core has taken it, as an open one's does. The link's
+    /// use taken for the question ends once core has answered.
+    private func closeHerdrCoreSession(_ close: HerdrCoreCloseQuestion, of question: SessionDeleteQuestion) async {
+        let session = question.session
+        defer { herdrCoreLinks.release(session.serverID) }
+        if let open = openSession(session), let model = herdrCoreModel(of: open.id) {
+            model.close(close) { [weak self] outcome in self?.reportCoreDelete(outcome, of: question) }
+            return
+        }
+        guard let core = session.locator.core, let link = herdrCoreLinks.link(session.serverID) else { return }
+        let outcome = await link.close(close.plan, on: core.core)
+        if case .closed(let carried, _) = outcome, case .space? = carried.place, carried.place == core.place {
+            for workspace in library.workspaces(for: session.serverID) where workspace.locator == session.locator {
+                forgetClosedSpace(workspace.id)
+            }
+        }
+        reportCoreDelete(outcome, of: question)
+    }
+
+    /// What came of a Herdr core session's Delete, in Delete's words, as the screen says a close's: nothing, once core
+    /// took it and ended everything, or when no answer came, which core's next listing shows.
+    private func reportCoreDelete(_ outcome: HerdrCoreCloseOutcome, of question: SessionDeleteQuestion) {
+        switch outcome {
+        case .closed(_, let refused):
+            guard let refusal = refused.values.first(where: { $0.kind != "not_found" }) else { return }
+            deleteFailure = SessionDeleteFailure(
+                title: "Some Programs Didn't End",
+                message: "“\(question.name)” was deleted, but Herdr core didn't end every program: \(refusal.message)"
+            )
+        case .grown:
+            failedToDelete(question, "It changed since you were asked. Delete it again to see what will end.")
+        case .refused(let refusal):
+            if let message = Self.deleteRefusalMessage(refusal) { failedToDelete(question, message) }
+        case .notWritten(let write):
+            switch write {
+            case .changedElsewhere: failedToDelete(question, "Its layout changed elsewhere.")
+            case .refused(let refusal): failedToDelete(question, "Herdr core didn't save the layout: \(refusal.message)")
+            case .notFound, .unchanged, .written: failedToDelete(question, "Remux couldn't change its layout.")
+            case .unanswered, .ended: break
+            }
+        case .ended:
+            break
+        }
+    }
+
+    /// A tmux or Herdr session's Delete: tmux kills it; Herdr stops it and deletes it (`RemoteSessionEnd`), in one
+    /// exec. One open here is let go first, as Disconnect lets it go, so its screen neither shows it ending nor opens it
+    /// again, as a Herdr session's screen would after its server stops, which starts it again; its row leaves with it,
+    /// and its records and listing go at once, so it doesn't come back as one to open. Any other session's row stays
+    /// until the computer has ended it. If it didn't end, everything taken comes back as it was, the session open
+    /// again, on screen if it was, and the person is told why.
+    private func endOnComputer(_ question: SessionDeleteQuestion) async {
+        let session = question.session
+        let locator = session.locator
+        guard let server = library.server(id: session.serverID) else { return }
+        let records = library.workspaces(for: server.id).filter { $0.locator == locator }
+        let open = openSession(session)
+        let wasShown = open.map { state == .terminal($0.id) } ?? false
+        if let open {
+            disconnectActiveSession(open.id)
+            await forget(locator, records: records, on: server.id)
+        }
+
+        do {
+            let sshAuth = try await resolveSSHAuth(for: server)
+            let workspace = open?.target.workspace ?? records.first
+                ?? SavedWorkspace(serverID: server.id, backend: locator.backend, sessionName: locator.name)
+            try await dependencies.endSession(locator, for: target(server: server, workspace: workspace, sshAuth: sshAuth))
+            GhosttyRuntimeTrace.flowEvent(HerdrCoreLinks.flow(server.id), event: "sessionDeleted", fields: [
+                "backend": locator.backend.rawValue, "wasOpen": "\(open != nil)",
+            ])
+            if open == nil { await forget(locator, records: records, on: server.id) }
+        } catch {
+            GhosttyRuntimeTrace.flowEvent(HerdrCoreLinks.flow(server.id), event: "sessionDeleteFailed", fields: [
+                "backend": locator.backend.rawValue, "error": String(describing: error),
+            ])
+            if let open {
+                var discovery = sessionDiscovery(for: server.id)
+                discovery[locator.backend] = discovery[locator.backend].confirmingExistingSession(named: locator.name)
+                sessionDiscoveries[server.id] = discovery
+                await restore(records, reopening: open.target.workspace, onScreen: wasShown)
+            }
+            failedToDelete(question, Self.deleteFailureReason(error, serverName: server.displayName))
+            return
+        }
+        refreshSessions(for: server.id)
+    }
+
+    /// Takes a session Delete ends off the phone: its records, and its computer's listing of it.
+    private func forget(_ locator: SessionLocator, records: [SavedWorkspace], on serverID: SavedServer.ID) async {
+        var discovery = sessionDiscovery(for: serverID)
+        discovery[locator.backend] = discovery[locator.backend].removingSession(locator, on: locator.backend)
+        sessionDiscoveries[serverID] = discovery
+        await forgetWorkspaces(records.map(\.id))
+    }
+
+    private func forgetWorkspaces(_ ids: [SavedWorkspace.ID]) async {
+        guard !ids.isEmpty else { return }
+        do {
+            for id in ids {
+                closePreparedTransport(for: id)
+                try await dependencies.profileRepository.deleteWorkspace(id: id)
+            }
+            updateLibrary(try await dependencies.profileRepository.loadSnapshot())
+        } catch {
+            // Kept, a record shows while its computer lists the session, which a refresh says.
+            GhosttyRuntimeTrace.flowEvent("session.delete", event: "forgetFailed", fields: ["error": String(describing: error)])
+        }
+    }
+
+    /// Puts back what a Delete that didn't end its session took off the phone: its records, and the session open again,
+    /// on screen only if it was, unless it has been opened again since.
+    private func restore(_ records: [SavedWorkspace], reopening workspace: SavedWorkspace, onScreen: Bool) async {
+        do {
+            for record in records {
+                try await dependencies.profileRepository.saveWorkspace(record)
+            }
+            updateLibrary(try await dependencies.profileRepository.loadSnapshot())
+        } catch {
+            GhosttyRuntimeTrace.flowEvent("session.delete", event: "restoreFailed", fields: ["error": String(describing: error)])
+        }
+        guard RemuxActiveSessionCollection.session(workspace.id, in: activeSessions) == nil,
+              let server = library.server(id: workspace.serverID),
+              let sshAuth = try? await resolveSSHAuth(for: server)
+        else { return }
+        let shown = state
+        activate(server: server, workspace: workspace, sshAuth: sshAuth)
+        if !onScreen { state = shown }
+    }
+
+    private func failedToDelete(_ question: SessionDeleteQuestion, _ reason: String) {
+        deleteFailure = SessionDeleteFailure(
+            title: Self.deleteFailureTitle,
+            message: "“\(question.name)” is still on \(question.serverName). \(reason)"
+        )
+    }
+
+    private static let deleteFailureTitle = "Couldn't Delete Session"
+
+    /// A session as its rows name it: as its computer lists it now, else as it was opened or saved.
+    private func shownName(of session: RemoteSessionIdentity) -> String {
+        sessionDiscovery(for: session.serverID).session(session.locator)?.name
+            ?? openSession(session)?.target.workspace.sessionName
+            ?? library.workspaces(for: session.serverID).first { $0.locator == session.locator }?.sessionName
+            ?? session.locator.name
+    }
+
+    /// Why a Herdr core session can't be asked about, in Delete's words; nil for one that is gone already, whose row
+    /// goes with core's listing.
+    private static func deleteRefusalMessage(_ refusal: HerdrCoreCloseRefusal) -> String? {
+        switch refusal {
+        case .disconnected: "Remux isn't connected to Herdr core."
+        case .needsNewerCore(let version):
+            "Deleting from Remux needs Herdr core \(HerdrCoreHello.closingVersion) or newer. This computer has \(version)."
+        case .layoutUnavailable: "Remux can't delete anything while this computer's Herdr layout can't be read."
+        case .notClosable: "Herdr doesn't let this session be deleted."
+        case .gone: nil
+        }
+    }
+
+    /// Why a tmux or Herdr session's end didn't happen: the program's own words, else what kept Remux from the server.
+    private static func deleteFailureReason(_ error: any Error, serverName: String) -> String {
+        if let error = error as? RemoteSessionEndError { return error.localizedDescription }
+        let reason = GhosttyTerminalDisconnectReasonClassifier.transportStartFailure(error)
+        if let message = reason.causeMessage(serverName: serverName) { return message }
+        return switch reason.kind {
+        case .authentication: "Remux couldn't sign in to \(serverName)."
+        case .hostKey: "Remux couldn't verify \(serverName)'s key."
+        default: "Remux couldn't reach \(serverName)."
         }
     }
 

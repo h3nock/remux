@@ -132,7 +132,8 @@ final class SessionAgentsCoreProjectionTests: XCTestCase {
     func testCoreAgentsArePinnedFirstThenByStateAmongTheSessionsAgents() throws {
         let start = ContinuousClock.now
         let devbox = ActiveSessionSwitcherItem(
-            id: UUID(), backend: .herdr, sessionName: "default", serverName: "devbox", runtimeState: .connected, isSelected: false
+            id: UUID(), session: RemoteSessionIdentity(serverID: UUID(), locator: SessionLocator(backend: .herdr, name: "default")),
+            backend: .herdr, sessionName: "default", serverName: "devbox", runtimeState: .connected, isSelected: false
         )
         let tui = try HerdrSnapshotJSON.presentation([("w1:p1", .working)], seen: start)
         let mac = try computer([
@@ -203,7 +204,8 @@ final class SessionAgentsCoreProjectionTests: XCTestCase {
     /// Herdr TUI session's agent's row, nor on the dimmed row of a computer that isn't connected.
     func testOnlyAConnectedComputersAgentsOfferPin() throws {
         let devbox = ActiveSessionSwitcherItem(
-            id: UUID(), backend: .herdr, sessionName: "default", serverName: "devbox", runtimeState: .connected, isSelected: false
+            id: UUID(), session: RemoteSessionIdentity(serverID: UUID(), locator: SessionLocator(backend: .herdr, name: "default")),
+            backend: .herdr, sessionName: "default", serverName: "devbox", runtimeState: .connected, isSelected: false
         )
         let tui = try HerdrSnapshotJSON.presentation([("w1:p1", .working)], seen: .now)
         let records = [Record.record("t1", word: "idle", space: "s1")]
