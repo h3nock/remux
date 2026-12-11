@@ -843,17 +843,11 @@ private struct ActiveSessionSwitcherRow: View {
                     }
                 }
 
-                HStack(spacing: 6) {
-                    Text(session.backend.rowLine([session.serverName]))
-
-                    Text("·")
-                        .accessibilityHidden(true)
-
-                    TerminalRuntimeStateIndicator(state: session.runtimeState)
-                }
-                .font(.footnote)
-                .foregroundStyle(TerminalSelectionSheetPalette.secondary)
-                .lineLimit(1)
+                (Text(session.backend.rowLine([session.serverName]) + " · ")
+                    + TerminalRuntimeStateIndicator(state: session.runtimeState).text)
+                    .font(.footnote)
+                    .foregroundStyle(TerminalSelectionSheetPalette.secondary)
+                    .rowLineLimit(1)
             }
 
             Spacer(minLength: 8)

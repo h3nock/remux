@@ -2246,8 +2246,9 @@ private struct ServerLibraryRow: View {
                     .font(.headline)
                     .lineLimit(1)
 
+                // The counts alone: the address is on the computer's page.
                 Text(
-                    server.displayAddress + " · " + serverSummary(
+                    serverSummary(
                         sessionCount: sessionCount,
                         connectedSessionCount: connectedSessionCount,
                         latestWorkspace: nil
