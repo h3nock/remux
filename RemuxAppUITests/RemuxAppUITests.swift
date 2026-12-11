@@ -2673,7 +2673,7 @@ final class RemuxAppUITests: XCTestCase {
         struct Step: Decodable {
             /// capture, server, open, show-all, switcher, disconnect, hold-session, resume-latest, swipe-resume, swipe-row,
             /// hold-row, keyboard, type, paste, rotate, harness, expect, gone, tap, home, setting, clipboard, paste-elsewhere, background,
-            /// activate, wait, ready, tabs, panes, pick-tab, pick-pane, close-sheet, flick, drag-hold.
+            /// activate, wait, ready, tabs, panes, pick-tab, pick-pane, close-sheet, pull-sheet, flick, drag-hold.
             let action: String
             let text: String?
             /// The row's identifier for `open`; the server page's available rows by default.
@@ -3069,6 +3069,17 @@ final class RemuxAppUITests: XCTestCase {
                 for close in ["terminal.windows.close", "terminal.panes.close"] where app.buttons[close].exists {
                     app.buttons[close].tap()
                 }
+            case "pull-sheet":
+                // The sheet whose navigation bar is titled `text` pulled down by that bar, as a person closes it.
+                let bar = app.navigationBars[step.text ?? ""].firstMatch
+                XCTAssertTrue(bar.waitForExistence(timeout: 5), "No bar \(step.text ?? "")")
+                mark("pull")
+                bar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).press(
+                    forDuration: 0.05,
+                    thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)),
+                    withVelocity: .fast,
+                    thenHoldForDuration: 0
+                )
             case "preview":
                 // The file path on the terminal's first row held, then Preview from its menu, until the file shows.
                 let screen = app.otherElements["terminal.screen"].firstMatch

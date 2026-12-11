@@ -92,24 +92,32 @@ final class HerdrCoreAgentStore {
         Set(looks.values.lazy.filter { $0.server == serverID }.map(\.terminal))
     }
 
-    /// The dot of a session's space on its computer, as its row shows it (`Computer.dot(of:)`).
+    /// The dot of a session's space on its computer, as the computer's page shows it, which holds its link for it
+    /// (`Computer.dot(of:)`).
     func dot(of session: HerdrCoreSessionID?, on serverID: SavedServer.ID) -> Dot? {
         computers[serverID]?.dot(of: session)
     }
 
-    /// The computers with a Herdr core session open in `sessions`, as Home lists them under Active Sessions: Home shows
-    /// these computers' agents, all of each one's, and no other's. A computer's page and the New Session sheet hold its
-    /// link while they show, so Home would otherwise list its agents as they come and drop them as they go.
-    func computers(openIn sessions: [ActiveTerminalSession]) -> [SavedServer.ID: Computer] {
-        computers.filter { serverID, _ in
-            sessions.contains { $0.target.server.id == serverID && $0.target.workspace.backend == .herdrCore }
-        }
+    /// A computer as the app shows its agents anywhere but its own page: all of them while a Herdr core session of it
+    /// is open in `sessions`, as Home lists them under Active Sessions, else none. Its page and the New Session sheet
+    /// hold its link while they show, so Home, the Sessions sheet and the terminal's Home button would otherwise show its
+    /// agents as they come and drop them as they go.
+    func computer(_ serverID: SavedServer.ID, openIn sessions: [ActiveTerminalSession]) -> Computer? {
+        guard sessions.contains(where: { $0.target.server.id == serverID && $0.target.workspace.backend == .herdrCore })
+        else { return nil }
+        return computers[serverID]
     }
 
-    /// What the terminal's Home button says of the core agents: blocked while one nobody is looking at needs the
-    /// person, else done while one has finished, else nothing, by each agent's own state, as alerts go.
-    var waitingStatus: TerminalAgentStatus? {
-        computers.lazy.flatMap { serverID, computer in
+    /// Every computer as `computer(_:openIn:)` shows it.
+    func computers(openIn sessions: [ActiveTerminalSession]) -> [SavedServer.ID: Computer] {
+        computers.filter { serverID, _ in computer(serverID, openIn: sessions) != nil }
+    }
+
+    /// What the terminal's Home button says of the core agents shown (`computers(openIn:)`): blocked while one nobody
+    /// is looking at needs the person, else done while one has finished, else nothing, by each agent's own state, as
+    /// alerts go.
+    func waitingStatus(openIn sessions: [ActiveTerminalSession]) -> TerminalAgentStatus? {
+        computers(openIn: sessions).lazy.flatMap { serverID, computer in
             let looked = self.looking(on: serverID)
             return computer.agents.agents.lazy
                 .filter { !looked.contains($0.address) }

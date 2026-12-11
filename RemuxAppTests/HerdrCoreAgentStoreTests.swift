@@ -87,7 +87,7 @@ final class HerdrCoreAgentStoreTests: XCTestCase {
     }
 
     /// The Home button's dot: blocked while an agent nobody looks at needs the person, else done while one has
-    /// finished, by each agent's own state.
+    /// finished, by each agent's own state; nothing for a computer with no core session open.
     func testTheHomeButtonSaysWhatNobodyIsLookingAt() throws {
         let store = HerdrCoreAgentStore()
         store.follow(mac, serverName: "mac", runtimeState: .connected, listed: try Self.listed([
@@ -96,19 +96,21 @@ final class HerdrCoreAgentStoreTests: XCTestCase {
             Record.record("t3", word: "working", space: "s1"),
             Record.record("t4", word: "blocked", parent: "t3"),
         ]))
-        XCTAssertEqual(store.waitingStatus, .blocked)
+        XCTAssertNil(store.waitingStatus(openIn: []), "only a page holds the link")
+        let open = [session(on: mac, SavedWorkspace(serverID: mac, backend: .herdrCore, sessionName: "api", core: api))]
+        XCTAssertEqual(store.waitingStatus(openIn: open), .blocked)
         let screen = UUID()
         store.look(screen, at: "t1", on: mac)
-        XCTAssertEqual(store.waitingStatus, .done)
+        XCTAssertEqual(store.waitingStatus(openIn: open), .done)
         store.look(screen, at: "t2", on: mac)
-        XCTAssertEqual(store.waitingStatus, .blocked)
+        XCTAssertEqual(store.waitingStatus(openIn: open), .blocked)
         store.drop(mac)
-        XCTAssertNil(store.waitingStatus)
+        XCTAssertNil(store.waitingStatus(openIn: open))
     }
 
-    /// Home shows a computer's agents, every space's, only while a core session of it is open, a terminal's included:
-    /// not for a link a page holds alone, nor beside a tmux session on it, nor for another computer. The page keeps
-    /// its own dots from the store.
+    /// The app shows a computer's agents anywhere but its page, every space's, only while a core session of it is
+    /// open, a terminal's included: not for a link a page or the New Session sheet holds alone, nor beside a tmux
+    /// session on it, nor for another computer. The page keeps its own dots from the store.
     func testHomeShowsAComputersAgentsOnlyWhileOneOfItsCoreSessionsIsOpen() throws {
         let store = HerdrCoreAgentStore()
         let listed = try Self.listed([
@@ -123,12 +125,15 @@ final class HerdrCoreAgentStoreTests: XCTestCase {
 
         let tmux = session(on: mac, SavedWorkspace(serverID: mac, sessionName: "base"))
         XCTAssertEqual(store.computers(openIn: [tmux]), [:])
+        XCTAssertNil(store.computer(mac, openIn: [tmux]))
 
         let open = session(on: mac, SavedWorkspace(serverID: mac, backend: .herdrCore, sessionName: "api", core: api))
         let shown = store.computers(openIn: [tmux, open])
         XCTAssertEqual(Array(shown.keys), [mac])
         XCTAssertEqual(shown[mac]?.agents.agents.map(\.address), ["t1", "t2"])
         XCTAssertEqual(shown[mac]?.dot(of: web), HerdrCoreAgentStore.Dot(status: .working, isStale: false), "a space not open")
+        XCTAssertEqual(store.computer(mac, openIn: [tmux, open]), shown[mac])
+        XCTAssertNil(store.computer(box, openIn: [tmux, open]))
 
         let terminal = HerdrCoreSessionID(core: "c0re", place: .terminal("t9"))
         let alone = session(on: box, SavedWorkspace(serverID: box, backend: .herdrCore, sessionName: "t9", core: terminal))

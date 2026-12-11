@@ -422,9 +422,9 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertNotEqual(harness.model.terminalReveal, first, "a new one")
     }
 
-    /// The computer's page holds its core link and puts dots on its rows, and Home shows none of its agents; a core
-    /// session of it open, Home shows them all, a space not open too; disconnected, they go from Home while the page
-    /// keeps its dots.
+    /// The computer's page holds its core link and puts dots on its rows, and Home, the Sessions sheet's dots and the
+    /// terminal's Home button show none of its agents; a core session of it open, they show them all, a space not
+    /// open too; disconnected, they go while the page keeps its dots.
     func testHomeShowsACoreComputersAgentsOnlyWhileOneOfItsSessionsIsOpen() async throws {
         let pair = makePasswordBackedServer()
         let layout = #"{"spaces":[{"id":"s1","name":"work","tabs":[]},{"id":"s2","name":"web","tabs":[]}]}"#
@@ -447,19 +447,29 @@ final class RemuxRootModelTests: XCTestCase {
         addTeardownBlock { page.cancel() }
         let listed = await waitUntil { model.herdrCoreAgents.computers[serverID]?.agents["t2"] != nil }
         XCTAssertTrue(listed, "the page's link didn't list the agents")
-        let work = try XCTUnwrap(model.sessionDiscovery(for: serverID).herdrCore.sessions.first { $0.name == "work" })
-            .locator(on: .herdrCore)
-        let pageDot = { model.herdrCoreAgentDot(of: RemoteSessionIdentity(serverID: serverID, locator: work))?.status }
+        let spaces = model.sessionDiscovery(for: serverID).herdrCore.sessions
+        let work = try XCTUnwrap(spaces.first { $0.name == "work" }).locator(on: .herdrCore)
+        let web = try XCTUnwrap(spaces.first { $0.name == "web" }).locator(on: .herdrCore)
+        let pageDot = { model.herdrCoreAgents.dot(of: work.core, on: serverID)?.status }
+        let sheetDot = { model.herdrCoreAgentDot(of: RemoteSessionIdentity(serverID: serverID, locator: web))?.status }
         XCTAssertEqual(pageDot(), .blocked)
         XCTAssertEqual(model.herdrCoreAgents.computers(openIn: model.activeSessions), [:], "Home")
+        XCTAssertNil(sheetDot(), "the Sessions sheet")
+        XCTAssertNil(model.waitingAgentStatus, "the Home button")
 
         await model.connectToDiscoveredSession(work, on: serverID)
         let session = try XCTUnwrap(model.activeSessions.first)
         let shown = model.herdrCoreAgents.computers(openIn: model.activeSessions)
         XCTAssertEqual(shown[serverID]?.agents.agents.map(\.address), ["t1", "t2"])
+        XCTAssertEqual(sheetDot(), .working, "a space not open")
+        XCTAssertEqual(model.herdrCoreAgentDot(ofSession: session.id)?.status, .blocked, "the sheet's row of the session")
 
         model.disconnectActiveSession(session.id)
         XCTAssertEqual(model.herdrCoreAgents.computers(openIn: model.activeSessions), [:], "Home")
+        XCTAssertNil(sheetDot(), "the Sessions sheet")
+        XCTAssertNotNil(model.library.workspace(id: session.id), "a recent session")
+        XCTAssertNil(model.herdrCoreAgentDot(ofSession: session.id), "the sheet's recent row")
+        XCTAssertNil(model.waitingAgentStatus, "the Home button")
         XCTAssertEqual(pageDot(), .blocked, "the page's dot stays")
     }
 

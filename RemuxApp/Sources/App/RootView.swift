@@ -800,7 +800,6 @@ private struct RemuxWorkspaceShell: View {
                 onDisconnectActiveSession: model.disconnectActiveSession,
                 herdrAgents: model.herdrAgents(of:),
                 herdrCoreAgents: model.herdrCoreAgents,
-                herdrCoreListedAgentDot: model.herdrCoreAgentDot(of:),
                 onOpenHerdrAgent: model.openHerdrAgent,
                 onPinHerdrCoreAgent: { entry, pinned in
                     guard case .computer(let serverID) = entry.session.id else { return }
@@ -1150,11 +1149,10 @@ private struct ConnectionLibraryView: View {
     let onDisconnectActiveSession: (SavedWorkspace.ID) -> Void
     /// An open Herdr session's agents, which Home follows as they change.
     let herdrAgents: (SavedWorkspace.ID) -> HerdrAgentPresentation?
-    /// The agents of each computer whose Herdr core link something holds, which Home follows as they change; it shows
-    /// those of a computer with a core session open (`HerdrCoreAgentStore.computers(openIn:)`).
+    /// The agents of each computer whose Herdr core link something holds, which Home follows as they change: Home shows
+    /// those of a computer with a core session open (`HerdrCoreAgentStore.computers(openIn:)`), a computer's page its
+    /// own, for which it holds the link (`HerdrCoreAgentStore.dot(of:on:)`).
     let herdrCoreAgents: HerdrCoreAgentStore
-    /// A Herdr core space's dot on its computer's page, which holds the computer's link to show it.
-    let herdrCoreListedAgentDot: (RemoteSessionIdentity) -> HerdrCoreAgentStore.Dot?
     /// Opens an agent from a list: a Herdr session at its pane, a core agent at its terminal.
     let onOpenHerdrAgent: (SessionAgentsProjection.Session, HerdrAgentPresentation.Agent) -> Void
     /// Pins a core agent, or unpins it.
@@ -1577,7 +1575,7 @@ private struct ConnectionLibraryView: View {
             onHoldHerdrCore: onHoldHerdrCore,
             onTrustHostKey: onTrustDiscoveryHostKey,
             onDeleteWorkspace: onDeleteWorkspace,
-            agentDot: herdrCoreListedAgentDot
+            agentDot: { herdrCoreAgents.dot(of: $0.locator.core, on: $0.serverID) }
         )
     }
 
