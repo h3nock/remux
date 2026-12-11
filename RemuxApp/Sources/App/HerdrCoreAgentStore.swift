@@ -98,10 +98,10 @@ final class HerdrCoreAgentStore {
         computers[serverID]?.dot(of: session)
     }
 
-    /// A computer as the app shows its agents anywhere but its own page: all of them while a Herdr core session of it
-    /// is open in `sessions`, as Home lists them under Active Sessions, else none. Its page and the New Session sheet
-    /// hold its link while they show, so Home, the Sessions sheet and the terminal's Home button would otherwise show its
-    /// agents as they come and drop them as they go.
+    /// A computer as the app shows its agents anywhere but its own page, and announces them: all of them while a
+    /// Herdr core session of it is open in `sessions`, as Home lists them under Active Sessions, else none. Its page and
+    /// the New Session sheet hold its link while they show, so Home, the Sessions sheet, the terminal's Home button and
+    /// the banners would otherwise show its agents as they come and drop them as they go.
     func computer(_ serverID: SavedServer.ID, openIn sessions: [ActiveTerminalSession]) -> Computer? {
         guard sessions.contains(where: { $0.target.server.id == serverID && $0.target.workspace.backend == .herdrCore })
         else { return nil }

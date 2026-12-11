@@ -2208,7 +2208,8 @@ final class RemuxRootModel: ObservableObject {
         case .session(let workspaceID):
             return herdrModel(of: workspaceID)?.notificationState
         case .computer(let serverID):
-            guard let computer = herdrCoreAgents.computers[serverID] else { return nil }
+            // A banner waiting its turn shows by the rule it came by (`herdrCoreAlerted`).
+            guard let computer = herdrCoreAgents.computer(serverID, openIn: activeSessions) else { return nil }
             let looking = herdrCoreAgents.looking(on: serverID)
             return HerdrNotificationSessionState(
                 isShown: !looking.isEmpty,
@@ -3066,9 +3067,11 @@ final class RemuxRootModel: ObservableObject {
     }
 
     /// A core agent became blocked or finished a turn nobody looked at: its banner at once, as the desktop's toast,
-    /// unless a person is looking at it (`HerdrNotificationPolicy`).
+    /// unless a person is looking at it (`HerdrNotificationPolicy`), and only while a core session of its computer is
+    /// open, as its agents show (`HerdrCoreAgentStore.computer(_:openIn:)`). An alert while none is open is dropped,
+    /// not kept for later: once one opens, the agent shows in the lists as it is.
     private func herdrCoreAlerted(_ serverID: SavedServer.ID, _ alerts: [HerdrCoreAgentAlert]) {
-        guard let computer = herdrCoreAgents.computers[serverID] else { return }
+        guard let computer = herdrCoreAgents.computer(serverID, openIn: activeSessions) else { return }
         for alert in alerts {
             guard let agent = computer.agents[alert.terminal] else { continue }
             let kind: HerdrSemanticNotification.Kind = alert.status == .blocked ? .needsAttention : .finished
