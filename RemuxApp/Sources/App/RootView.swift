@@ -1339,7 +1339,8 @@ private struct ConnectionLibraryView: View {
                 ForEach(visibleConnectedSessions) { session in
                     let row = SessionRow(
                         session: RemoteSessionIdentity(serverID: session.target.server.id, locator: session.target.locator),
-                        saved: session.id
+                        saved: session.id,
+                        editsForm: false
                     )
                     Button {
                         onShowActiveSession(session.id)

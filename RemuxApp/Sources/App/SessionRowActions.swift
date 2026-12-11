@@ -7,7 +7,8 @@ struct SessionRow: Hashable {
     var saved: SavedWorkspace.ID?
     /// The row is in a Recent list, the phone's history, which a session leaves with nothing else changed.
     var isRecent = false
-    /// The list can show a tmux or Herdr session's form: Home and a computer's page can, the Sessions sheet can't.
+    /// The row offers a tmux or Herdr session's form, as the rows of Home's Recent and of a computer's page do; Home's
+    /// Active rows and the Sessions sheet's don't.
     var editsForm = true
 }
 

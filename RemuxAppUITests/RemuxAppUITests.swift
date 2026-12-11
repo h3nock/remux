@@ -2945,6 +2945,11 @@ final class RemuxAppUITests: XCTestCase {
                 XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
             case "home":
                 goHome()
+            case "back":
+                // The pushed page's back button, at the start of its navigation bar.
+                let back = app.navigationBars.firstMatch.buttons.element(boundBy: 0)
+                XCTAssertTrue(back.waitForExistence(timeout: 5), "No back button.")
+                back.tap()
             case "theme":
                 // The terminal theme `text` ("Default", "Mocha" or "Latte") picked in Settings, from Home; back on
                 // Home after.
