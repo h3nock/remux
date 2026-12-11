@@ -521,7 +521,7 @@ final class TmuxTerminalScreenAdapterTests: XCTestCase {
     }
 
     /// Removing a window asks first, saying how many panes close with it; removing a pane asks only when it
-    /// is its window's only pane, since that can close the window.
+    /// is its window's only pane, since that closes the window. In a session with one window, both say the session ends.
     func testRemovalsAskWhereTmuxSessionsAskFirst() async throws {
         let runtime = try GhosttyKitRuntime()
         let session = makeSession(runtime: runtime)
@@ -562,6 +562,27 @@ final class TmuxTerminalScreenAdapterTests: XCTestCase {
             )]
         )
         XCTAssertNil(adapter.askedCloseConfirmation)
+
+        session.handleTopology(TmuxSessionController.TopologySnapshot(
+            sessionName: "removal-test",
+            windows: [window(id: 2, active: true, paneID: 20, name: "logs", zoomed: false)],
+            panes: [pane(id: 20, windowID: 2)],
+            activeWindowID: 2
+        ))
+        let only = adapter.windowSelectionSheetRenderProjection(group: nil).windows
+        XCTAssertEqual(only.map(\.closeConfirmation), [GhosttyCloseConfirmation(
+            title: "Close Window 1?",
+            message: "It’s the only window in “removal-test”, so the session will end too.",
+            action: "Close"
+        )])
+        XCTAssertEqual(
+            adapter.paneSelectionSheetRenderProjection(topLevelID: only[0].id).panes.map(\.closeConfirmation),
+            [GhosttyCloseConfirmation(
+                title: "Close Pane?",
+                message: "It’s the only pane in “removal-test”, so the session will end too.",
+                action: "Close"
+            )]
+        )
 
         await session.shutdown()
     }

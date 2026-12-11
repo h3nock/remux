@@ -853,17 +853,20 @@ extension TmuxTerminalScreenAdapter: GhosttyTerminalScreenModeling {
 
     var topLevelNoun: GhosttyTopLevelNoun { .window }
 
-    /// The windows, each asking before it closes with its panes.
+    /// The windows, each asking before it closes with its panes; the session's only window says the session ends with
+    /// it, as tmux ends a session once its last window goes.
     func windowSelectionSheetRenderProjection(group: UUID?) -> GhosttyWindowSelectionSheetRenderProjection {
         let projection = GhosttyTerminalPresentationProjector.windowSelectionSheetRenderProjection(
             snapshot: topologySnapshot
         )
+        let endingSession = sessionEndedByItsOnlyWindow
         return GhosttyWindowSelectionSheetRenderProjection(
             windows: projection.windows.map { window in
                 var window = window
                 window.closeConfirmation = GhosttyCloseConfirmation(
                     title: "Close Window \(window.displayIndex)?",
-                    message: window.paneCount == 1 ? "Its pane will close." : "Its \(window.paneCount) panes will close.",
+                    message: endingSession.map { "It’s the only window in “\($0)”, so the session will end too." }
+                        ?? (window.paneCount == 1 ? "Its pane will close." : "Its \(window.paneCount) panes will close."),
                     action: "Close"
                 )
                 return window
@@ -881,8 +884,14 @@ extension TmuxTerminalScreenAdapter: GhosttyTerminalScreenModeling {
         }
     }
 
+    /// The tmux session's name while it has one window, whose close, or its only pane's, ends the session.
+    private var sessionEndedByItsOnlyWindow: String? {
+        guard let latestTopology, latestTopology.windows.count == 1 else { return nil }
+        return latestTopology.sessionName
+    }
+
     /// The window's panes; its only pane asks before it closes, since tmux's `kill-pane` closes a window with no panes
-    /// left.
+    /// left, and the session with its only window.
     func paneSelectionSheetRenderProjection(
         topLevelID: UUID
     ) -> GhosttyPaneSelectionSheetRenderProjection {
@@ -897,7 +906,8 @@ extension TmuxTerminalScreenAdapter: GhosttyTerminalScreenModeling {
         guard projection.paneCount == 1, var pane = projection.panes.first else { return projection }
         pane.closeConfirmation = GhosttyCloseConfirmation(
             title: "Close Pane?",
-            message: "It’s the only pane in its window, so the window will close too.",
+            message: sessionEndedByItsOnlyWindow.map { "It’s the only pane in “\($0)”, so the session will end too." }
+                ?? "It’s the only pane in its window, so the window will close too.",
             action: "Close"
         )
         return GhosttyPaneSelectionSheetRenderProjection(
