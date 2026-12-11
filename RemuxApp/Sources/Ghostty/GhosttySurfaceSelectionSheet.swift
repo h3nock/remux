@@ -145,7 +145,7 @@ struct GhosttyWindowSelectionSheet: View {
         .onChange(of: projection.windows.map(\.id)) { _, newValue in
             removal.keep(among: newValue)
         }
-        .ghosttyCloseConfirmationDialog(closeQuestion)
+        .ghosttyCloseQuestionAlert(closeQuestion)
         .terminalRenameAlert($renamePrompt, name: $renameName)
         .overlay(alignment: .bottom) {
             if let commandFailureMessage {
@@ -299,7 +299,7 @@ struct GhosttyPaneSelectionSheet: View {
         .onChange(of: projection.panes.map(\.id)) { _, newValue in
             removal.keep(among: newValue)
         }
-        .ghosttyCloseConfirmationDialog(closeQuestion)
+        .ghosttyCloseQuestionAlert(closeQuestion)
         .terminalRenameAlert($renamePrompt, name: $renameName)
         .overlay(alignment: .bottom) {
             if let commandFailureMessage {
@@ -476,8 +476,29 @@ struct GhosttyTileRemoval<Tile: GhosttyRemovableTile> {
 struct GhosttyCloseQuestion {
     let confirmation: GhosttyCloseConfirmation
     let confirmIdentifier: String
-    /// The dialog answers no as it goes, after any button, so a no after a yes must change nothing.
+    /// Hears the answer once, from the alert's button tapped (`ghosttyCloseAlert`).
     let answer: (Bool) -> Void
+}
+
+/// What a close's alert says: its question, with the button that closes, or why a close didn't happen.
+struct GhosttyCloseAlert: Equatable {
+    let title: String
+    /// What happens, or why not; empty when there is nothing more to say than the title.
+    let message: String
+    /// The destructive button's title, for a question; a failure has OK alone.
+    let action: String?
+    let confirmIdentifier: String
+}
+
+extension GhosttyCloseAlert {
+    init(_ confirmation: GhosttyCloseConfirmation, confirmIdentifier: String) {
+        self.init(
+            title: confirmation.title,
+            message: confirmation.message,
+            action: confirmation.action,
+            confirmIdentifier: confirmIdentifier
+        )
+    }
 }
 
 /// The native rename alert's presentation. Its caller owns the text until the alert is dismissed.
@@ -510,25 +531,35 @@ extension View {
         }
     }
 
-    /// The selection sheets' dialog before a close, in its backend's words.
-    func ghosttyCloseConfirmationDialog(_ question: GhosttyCloseQuestion?) -> some View {
-        confirmationDialog(
-            question?.confirmation.title ?? "",
-            isPresented: Binding(
-                get: { question != nil },
-                set: { isPresented in
-                    if !isPresented { question?.answer(false) }
-                }
-            ),
-            titleVisibility: .visible,
-            presenting: question
-        ) { question in
-            Button(question.confirmation.action, role: .destructive) {
-                question.answer(true)
+    /// The selection sheets' question before a close, in its backend's words, in the alert every close is asked with.
+    func ghosttyCloseQuestionAlert(_ question: GhosttyCloseQuestion?) -> some View {
+        ghosttyCloseAlert(question.map { GhosttyCloseAlert($0.confirmation, confirmIdentifier: $0.confirmIdentifier) }) {
+            question?.answer($0)
+        }
+    }
+
+    /// A close's question, the same alert wherever it is asked: a session's Tabs and Panes sheets, and Delete from
+    /// every list (`sessionDeleteAlert`). An alert sits in the middle of the screen whatever it comes from, leaves what
+    /// it asks about in view, and has Cancel. `answer` hears whether the person agreed, and that a failure was read,
+    /// once, from the button tapped: every way out of an alert is one of its buttons, so the presentation's own
+    /// dismissal, which can come before the button's action, answers nothing.
+    func ghosttyCloseAlert(_ shown: GhosttyCloseAlert?, answer: @escaping (Bool) -> Void) -> some View {
+        alert(
+            shown?.title ?? "",
+            isPresented: Binding(get: { shown != nil }, set: { _ in }),
+            presenting: shown
+        ) { shown in
+            if let action = shown.action {
+                Button("Cancel", role: .cancel) { answer(false) }
+                Button(action, role: .destructive) { answer(true) }
+                    .accessibilityIdentifier(shown.confirmIdentifier)
+            } else {
+                Button("OK", role: .cancel) { answer(false) }
             }
-            .accessibilityIdentifier(question.confirmIdentifier)
-        } message: { question in
-            Text(question.confirmation.message)
+        } message: { shown in
+            if !shown.message.isEmpty {
+                Text(shown.message)
+            }
         }
     }
 }

@@ -1148,8 +1148,9 @@ final class HerdrCoreScreenModel {
     /// carried out that takes the session itself off, its space or its terminal in no space, takes the session off the
     /// screen once core takes it (`onClosed`); one worked out again to less, or short of that, leaves the session to say
     /// what came of it as it says any end. The close holds the link until core has answered it, so a session that
-    /// leaves the screen meanwhile doesn't cut its kills.
-    func close(_ question: HerdrCoreCloseQuestion) {
+    /// leaves the screen meanwhile doesn't cut its kills. `report`, for a close asked from a list, hears what came of it
+    /// instead of the screen, whether or not the screen is still there.
+    func close(_ question: HerdrCoreCloseQuestion, report: (@MainActor (HerdrCoreCloseOutcome) -> Void)? = nil) {
         let core = session.core
         let server = target.server.id
         let closesSession = question.plan.place == session.place
@@ -1165,8 +1166,9 @@ final class HerdrCoreScreenModel {
             default: "\(outcome)"
             }
             GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "closed", fields: fields)
+            report?(outcome)
             guard let self, !self.stopped else { return }
-            if let message = Self.message(outcome) { self.terminalScreenAdapter.presentFailure(message) }
+            if report == nil, let message = Self.message(outcome) { self.terminalScreenAdapter.presentFailure(message) }
             // Not one of the session, or one whose state took the session off already.
             guard closesSession, self.isClosingSession else { return }
             self.isClosingSession = false

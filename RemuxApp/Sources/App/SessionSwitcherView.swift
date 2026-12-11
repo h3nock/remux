@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ActiveSessionSwitcherItem: Identifiable, Equatable {
     let id: SavedWorkspace.ID
+    let session: RemoteSessionIdentity
     let backend: SessionBackend
     let sessionName: String
     let serverName: String
@@ -33,6 +34,7 @@ struct AvailableSessionSwitcherItem: Identifiable, Equatable {
 
 struct RecentSessionSwitcherItem: Identifiable, Equatable {
     let id: SavedWorkspace.ID
+    let session: RemoteSessionIdentity
     let backend: SessionBackend
     let sessionName: String
     let serverName: String
@@ -73,6 +75,7 @@ struct SessionSwitcherProjection: Equatable {
             .map { session in
                 ActiveSessionSwitcherItem(
                     id: session.id,
+                    session: RemoteSessionIdentity(serverID: session.target.server.id, locator: session.target.locator),
                     backend: session.target.workspace.backend,
                     sessionName: session.target.workspace.sessionName,
                     serverName: session.target.server.displayName,
@@ -112,6 +115,7 @@ struct SessionSwitcherProjection: Equatable {
                 }
                 return RecentSessionSwitcherItem(
                     id: workspace.id,
+                    session: identity,
                     backend: workspace.backend,
                     sessionName: workspace.sessionName,
                     serverName: server.displayName,
@@ -185,7 +189,12 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
     let onSelectActiveSession: (SavedWorkspace.ID) -> Void
     let onResumeSession: (SavedWorkspace.ID) -> Void
     let onResumeAvailableSession: (SavedServer.ID, SessionLocator) -> Void
-    let onDisconnectSession: (SavedWorkspace.ID) -> Void
+    /// What a session's row offers (`SessionRowActions`), and what doing one does; Rename is the sheet's own.
+    let rowActions: (SessionRow) -> SessionRowActions
+    let onRowAction: (SessionRowAction, SessionRow) -> Void
+    /// What Delete asks, or why it didn't end a session, until answered.
+    let deletePrompt: SessionDeletePrompt?
+    let onAnswerDeletePrompt: (Bool) -> Void
     let isCreatingSession: Bool
     let onCreateSession: (SavedServer.ID) -> Bool
     let onCancelCreateSession: () -> Void
@@ -204,10 +213,6 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
     /// What renaming a Herdr core session's space from its row starts with; nil when its row doesn't offer it.
     let herdrCoreSpaceRenameField: (SavedWorkspace.ID) -> TerminalRenameField?
     let onRenameHerdrCoreSpace: (String, SavedWorkspace.ID) -> Void
-    /// What closing a Herdr core session from its row asks, which the row offers while the session is on screen
-    /// (`herdrCoreScreen`); nil, with the sheet saying why, when it can't close.
-    let herdrCoreSessionCloseQuestion: (SavedWorkspace.ID) -> HerdrCoreCloseQuestion?
-    let onCloseHerdrCoreSession: (HerdrCoreCloseQuestion, SavedWorkspace.ID) -> Void
     let herdrCoreScreen: (SavedWorkspace.ID) -> HerdrCoreTerminalScreenAdapter?
     /// An open Herdr session's agents, which its row follows as they change.
     let herdrAgents: (SavedWorkspace.ID) -> HerdrAgentPresentation?
@@ -223,7 +228,6 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
     @State private var renamePrompt: TerminalRenamePrompt?
     @State private var renameName = ""
     @State private var workspaceClose: (session: SavedWorkspace.ID, confirmation: HerdrCloseConfirmation)?
-    @State private var coreSessionClose: (session: SavedWorkspace.ID, question: HerdrCoreCloseQuestion)?
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -249,7 +253,9 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
                                     : discoveryFailureMessage,
                                 onRefresh: onRefresh,
                                 onSelect: resumeAvailableSession,
-                                agentDot: herdrCoreListedAgentDot
+                                agentDot: herdrCoreListedAgentDot,
+                                rowActions: rowActions,
+                                onRowAction: perform
                             )
                         case .newSession:
                             newSessionContent()
@@ -269,7 +275,8 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
         // only while Start is creating the session, since the setup can't be cancelled until that finishes.
         .interactiveDismissDisabled(isCreatingSession)
         .terminalRenameAlert($renamePrompt, name: $renameName)
-        .ghosttyCloseConfirmationDialog(workspaceCloseQuestion ?? coreSessionCloseQuestion)
+        .ghosttyCloseQuestionAlert(workspaceCloseQuestion)
+        .sessionDeleteAlert(deletePrompt, isActive: true, answer: onAnswerDeletePrompt)
         .overlay(alignment: .bottom) {
             if let current = projection.activeSessions.first(where: \.isSelected) {
                 Group {
@@ -449,7 +456,9 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
     }
 
     private func activeSessionRow(_ session: ActiveSessionSwitcherItem, disclosure: Bool?) -> some View {
-        Button {
+        let row = SessionRow(session: session.session, saved: session.id, editsForm: false)
+        let actions = rowActions(row)
+        return Button {
             if let disclosure {
                 Haptic.tap()
                 withAnimation(.snappy) { herdrDisclosures[session.id] = !disclosure }
@@ -468,77 +477,32 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
         .buttonStyle(.plain)
         .sessionSwitcherListRow(accessibilityIdentifier: "terminal.sessions.active-session")
         .contextMenu {
-            renameSpaceAction(session)
-            closeCoreSessionAction(session)
+            SessionRowMenu(actions: actions) { perform($0, on: row) }
         }
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            // Red, but not a destructive action: the session keeps running on its server, and a destructive
-            // action has the list take the swiped row out by itself, one row, while a Herdr session leaves
-            // with its workspaces' rows as well and the list then stops the app over the count.
-            Button {
-                Haptic.warning()
-                onDisconnectSession(session.id)
-            } label: {
-                Label("Disconnect", systemImage: "bolt.slash")
-            }
-            .tint(.red)
-            .accessibilityIdentifier("terminal.sessions.disconnect")
-
-            renameSpaceAction(session)
-        }
+        // No action has the destructive role: it has the list take the swiped row out by itself, one row, while a
+        // Herdr session leaves with its workspaces' rows as well and the list then stops the app over the count.
+        .sessionRowActions(actions) { perform($0, on: row) }
         .accessibilityAction(named: Text("Disconnect from Remux")) {
-            onDisconnectSession(session.id)
-        }
-        .accessibilityActions {
-            closeCoreSessionAction(session)
+            perform(.disconnect, on: row)
         }
     }
 
-    /// A Herdr core session is one of its core's spaces, which its row renames as a Herdr session's row renames a
-    /// workspace.
-    @ViewBuilder
-    private func renameSpaceAction(_ session: ActiveSessionSwitcherItem) -> some View {
-        if session.runtimeState == .connected, let field = herdrCoreSpaceRenameField(session.id) {
-            Button {
-                Haptic.tap()
-                renameName = field.name
-                renamePrompt = TerminalRenamePrompt(
-                    title: "Rename Session", placeholder: field.placeholder, allowsEmpty: field.allowsEmpty
-                ) { name in onRenameHerdrCoreSpace(name, session.id) }
-            } label: {
-                Label("Rename", systemImage: "pencil")
-            }
-            .accessibilityIdentifier("terminal.sessions.rename")
-        }
-    }
-
-    /// A Herdr core session is one of its core's spaces, or a terminal in no space, which its row closes after the
-    /// question every close asks: in its menu alone, since its swipe disconnects, which leaves everything running.
-    /// Offered while the session is on or coming back, so the menu keeps its shape as a link drops and returns; the
-    /// session says why when it can't close.
-    @ViewBuilder
-    private func closeCoreSessionAction(_ session: ActiveSessionSwitcherItem) -> some View {
-        if session.runtimeState.disconnectedReason == nil, herdrCoreScreen(session.id) != nil {
-            Button(role: .destructive) {
-                guard let question = herdrCoreSessionCloseQuestion(session.id) else { return }
-                Haptic.warning()
-                coreSessionClose = (session.id, question)
-            } label: {
-                Label("Close", systemImage: "xmark")
-            }
-            .accessibilityIdentifier("terminal.sessions.remove")
-        }
-    }
-
-    private var coreSessionCloseQuestion: GhosttyCloseQuestion? {
-        coreSessionClose.map { close in
-            GhosttyCloseQuestion(
-                confirmation: close.question.confirmation,
-                confirmIdentifier: "terminal.sessions.remove.confirm"
-            ) { agreed in
-                if agreed { onCloseHerdrCoreSession(close.question, close.session) }
-                coreSessionClose = nil
-            }
+    /// A row's action: Rename asks for the name here, over the sheet; the others are the app's.
+    private func perform(_ action: SessionRowAction, on row: SessionRow) {
+        switch action {
+        case .rename:
+            guard let id = row.saved, let field = herdrCoreSpaceRenameField(id) else { return }
+            Haptic.tap()
+            renameName = field.name
+            renamePrompt = TerminalRenamePrompt(
+                title: "Rename Session", placeholder: field.placeholder, allowsEmpty: field.allowsEmpty
+            ) { name in onRenameHerdrCoreSpace(name, id) }
+        case .disconnect, .delete:
+            Haptic.warning()
+            onRowAction(action, row)
+        case .edit, .remove:
+            Haptic.tap()
+            onRowAction(action, row)
         }
     }
 
@@ -641,6 +605,9 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
         .buttonStyle(.plain)
         .disabled(session.unavailableReason != nil)
         .sessionSwitcherListRow(accessibilityIdentifier: "terminal.sessions.available-session")
+        .sessionRowActions(rowActions(SessionRow(session: session.id, editsForm: false))) {
+            perform($0, on: SessionRow(session: session.id, editsForm: false))
+        }
     }
 
     private var availableSessionsBrowserRow: some View {
@@ -704,6 +671,11 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
         .buttonStyle(.plain)
         .disabled(session.unavailableReason != nil)
         .sessionSwitcherListRow(accessibilityIdentifier: "terminal.sessions.recent-session")
+        .sessionRowActions(rowActions(recentRow(session))) { perform($0, on: recentRow(session)) }
+    }
+
+    private func recentRow(_ session: RecentSessionSwitcherItem) -> SessionRow {
+        SessionRow(session: session.session, saved: session.id, isRecent: true, editsForm: false)
     }
 
     private var newSessionAction: (() -> Void)? {
@@ -1105,6 +1077,8 @@ private struct AvailableSessionsBrowserView: View {
     let onRefresh: () -> Void
     let onSelect: (AvailableSessionSwitcherItem) -> Void
     let agentDot: (RemoteSessionIdentity) -> HerdrCoreAgentStore.Dot?
+    let rowActions: (SessionRow) -> SessionRowActions
+    let onRowAction: (SessionRowAction, SessionRow) -> Void
 
     @State private var query = ""
 
@@ -1138,6 +1112,9 @@ private struct AvailableSessionsBrowserView: View {
                             .sessionSwitcherListRow(
                                 accessibilityIdentifier: "terminal.sessions.available-result"
                             )
+                            .sessionRowActions(rowActions(SessionRow(session: session.id, editsForm: false))) {
+                                onRowAction($0, SessionRow(session: session.id, editsForm: false))
+                            }
                         }
                     } header: {
                         SessionSwitcherSectionHeader(title: group.serverName)

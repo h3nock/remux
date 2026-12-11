@@ -469,6 +469,7 @@ final class SessionSwitcherProjectionTests: XCTestCase {
     ) -> ActiveSessionSwitcherItem {
         ActiveSessionSwitcherItem(
             id: UUID(),
+            session: RemoteSessionIdentity(serverID: UUID(), locator: SessionLocator(backend: backend, name: sessionName)),
             backend: backend,
             sessionName: sessionName,
             serverName: serverName,

@@ -4970,7 +4970,8 @@ final class RemuxRootModelTests: XCTestCase {
         await waitForStopped(oldModel)
     }
 
-    func testDeleteWorkspaceStopsOwnedTerminalModel() async throws {
+    /// Remove lets go of a session open here and forgets the phone's record of it; nothing is sent to its computer.
+    func testRemoveSessionLetsGoAndForgetsTheRecordOnly() async throws {
         let server = SavedServer(
             displayName: "Build Host",
             host: "build.example.test",
@@ -4978,9 +4979,11 @@ final class RemuxRootModelTests: XCTestCase {
         )
         let workspace = SavedWorkspace(serverID: server.id, sessionName: "base")
         let modelFactory = RecordingTerminalScreenModelFactory()
+        let ended = SessionEndRecorder()
         let harness = makeHarness(
             servers: [server],
             workspaces: [workspace],
+            sessionEnder: { session, _ in ended.record(session) },
             terminalScreenModelFactory: modelFactory.factory
         )
         try await harness.credentialHelper.savePassword("secret", for: server.id)
@@ -4991,11 +4994,298 @@ final class RemuxRootModelTests: XCTestCase {
         let terminalModel = harness.model.terminalRuntime(for: session).tmuxModel
         await waitForConnecting(terminalModel)
 
-        await harness.model.deleteWorkspace(workspace.id)
+        await harness.model.removeSession(workspace.id)
 
         XCTAssertEqual(harness.model.state, .library)
         XCTAssertFalse(harness.model.hasTerminalRuntime(for: session))
+        XCTAssertTrue(harness.model.library.workspaces.isEmpty)
+        XCTAssertNil(harness.model.deletePrompt)
         await waitForStopped(terminalModel)
+        XCTAssertEqual(ended.sessions, [])
+    }
+
+    /// Delete asks first, in words that say the session ends on its computer; agreed, it ends it there, and the row
+    /// leaves at once: its record, and its computer's listing of it.
+    func testDeleteAsksThenEndsATmuxSessionOnItsComputer() async throws {
+        let pair = makePasswordBackedServer()
+        let workspace = SavedWorkspace(serverID: pair.server.id, sessionName: "base")
+        let ended = SessionEndRecorder()
+        let harness = makeHarness(
+            servers: [pair.server],
+            workspaces: [workspace],
+            identities: [pair.identity],
+            tmuxSessionDiscoverer: { _, _, _ in ["base", "logs"] },
+            sessionEnder: { session, _ in ended.record(session) }
+        )
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        await harness.model.load()
+        await harness.model.refreshSessionsAndWait(for: pair.server.id)
+        let identity = RemoteSessionIdentity(serverID: pair.server.id, locator: workspace.locator)
+        let row = SessionRow(session: identity, saved: workspace.id)
+        XCTAssertEqual(harness.model.sessionRowActions(row), SessionRowActions(edit: .edit, deletes: true))
+
+        await harness.model.askToDelete(identity)
+
+        XCTAssertEqual(harness.model.deletePrompt, .question(SessionDeleteQuestion(
+            session: identity, name: "base", serverName: "Build Host", ending: .running
+        )))
+        XCTAssertEqual(harness.model.deletePrompt?.alert, GhosttyCloseAlert(
+            title: "Delete “base”?",
+            message: "This session will end on Build Host, and everything running in it will stop.",
+            action: "Delete",
+            confirmIdentifier: "session.delete.confirm"
+        ))
+
+        harness.model.answerDeletePrompt(agreed: true)
+        let didEnd = await waitUntil { ended.sessions == [workspace.locator] }
+        XCTAssertTrue(didEnd)
+        let didForget = await waitUntil { harness.model.library.workspaces.isEmpty }
+        XCTAssertTrue(didForget)
+        XCTAssertNil(harness.model.deletePrompt)
+    }
+
+    /// Cancel sends nothing and leaves everything as it was.
+    func testDeleteCancelledEndsNothing() async throws {
+        let pair = makePasswordBackedServer()
+        let workspace = SavedWorkspace(serverID: pair.server.id, sessionName: "base")
+        let ended = SessionEndRecorder()
+        let harness = makeHarness(
+            servers: [pair.server],
+            workspaces: [workspace],
+            identities: [pair.identity],
+            tmuxSessionDiscoverer: { _, _, _ in ["base"] },
+            sessionEnder: { session, _ in ended.record(session) }
+        )
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        await harness.model.load()
+        await harness.model.refreshSessionsAndWait(for: pair.server.id)
+        let identity = RemoteSessionIdentity(serverID: pair.server.id, locator: workspace.locator)
+
+        await harness.model.askToDelete(identity)
+        harness.model.answerDeletePrompt(agreed: false)
+        await Task.yield()
+
+        XCTAssertNil(harness.model.deletePrompt)
+        XCTAssertEqual(harness.model.library.workspaces, [workspace])
+        XCTAssertEqual(ended.sessions, [])
+    }
+
+    /// A stopped Herdr session is deleted, and nothing runs in it: its question says so.
+    func testDeleteAsksAboutAStoppedHerdrSessionInItsOwnWords() async throws {
+        let pair = makePasswordBackedServer()
+        let harness = makeHarness(
+            servers: [pair.server],
+            identities: [pair.identity],
+            herdrSessionDiscoverer: { _, _, _ in [DiscoveredSession(name: "notes", isRunning: false)] }
+        )
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        await harness.model.load()
+        await harness.model.refreshSessionsAndWait(for: pair.server.id)
+        let identity = RemoteSessionIdentity(
+            serverID: pair.server.id, locator: SessionLocator(backend: .herdr, name: "notes")
+        )
+        XCTAssertEqual(harness.model.sessionRowActions(SessionRow(session: identity)), SessionRowActions(deletes: true))
+
+        await harness.model.askToDelete(identity)
+
+        XCTAssertEqual(harness.model.deletePrompt?.alert, GhosttyCloseAlert(
+            title: "Delete “notes”?",
+            message: "This stopped session will be deleted from Build Host. Nothing is running in it.",
+            action: "Delete",
+            confirmIdentifier: "session.delete.confirm"
+        ))
+    }
+
+    /// A Delete the computer refused leaves the session as Disconnect would: let go, its record kept and its row listed;
+    /// it says why, in the program's words, and the computer's listing is read again.
+    func testFailedDeleteOfAnOpenSessionLeavesItLetGoAndSaysWhy() async throws {
+        let pair = makePasswordBackedServer()
+        let workspace = SavedWorkspace(serverID: pair.server.id, sessionName: "base")
+        let modelFactory = RecordingTerminalScreenModelFactory()
+        let listings = SessionEndRecorder()
+        let harness = makeHarness(
+            servers: [pair.server],
+            workspaces: [workspace],
+            identities: [pair.identity],
+            tmuxSessionDiscoverer: { _, _, _ in
+                listings.record(workspace.locator)
+                return ["base"]
+            },
+            sessionEnder: { _, _ in throw RemoteSessionEndError.refused("can't find session: base") },
+            terminalScreenModelFactory: modelFactory.factory
+        )
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        await harness.model.load()
+        await harness.model.refreshSessionsAndWait(for: pair.server.id)
+        await harness.model.connect(to: workspace.id)
+        let opened = try XCTUnwrap(harness.model.activeSessions.first)
+        XCTAssertEqual(harness.model.state, .terminal(workspace.id))
+        let identity = RemoteSessionIdentity(serverID: pair.server.id, locator: workspace.locator)
+        let listedBefore = listings.sessions.count
+
+        await harness.model.askToDelete(identity)
+        harness.model.answerDeletePrompt(agreed: true)
+
+        let didFail = await waitUntil { harness.model.deletePrompt != nil }
+        XCTAssertTrue(didFail)
+        XCTAssertEqual(harness.model.deletePrompt, .failure(SessionDeleteFailure(
+            title: "Couldn’t Delete “base”",
+            message: "can't find session: base"
+        )))
+        XCTAssertEqual(harness.model.state, .library)
+        XCTAssertTrue(harness.model.activeSessions.isEmpty)
+        XCTAssertFalse(harness.model.hasTerminalRuntime(for: opened))
+        XCTAssertEqual(harness.model.library.workspaces.map(\.id), [workspace.id])
+        XCTAssertEqual(harness.model.sessionDiscovery(for: pair.server.id).tmux.sessionNames, ["base"])
+        let didListAgain = await waitUntil { listings.sessions.count > listedBefore }
+        XCTAssertTrue(didListAgain)
+
+        harness.model.answerDeletePrompt(agreed: false)
+        XCTAssertNil(harness.model.deletePrompt)
+    }
+
+    /// A Delete that can't reach the computer changes nothing on the phone: a session not open here keeps its record
+    /// and its row, from the last listing, which the failed check keeps.
+    func testFailedDeleteWithTheComputerGoneKeepsTheRow() async throws {
+        let pair = makePasswordBackedServer()
+        let workspace = SavedWorkspace(serverID: pair.server.id, sessionName: "base")
+        let gone = LockedFlag()
+        let harness = makeHarness(
+            servers: [pair.server],
+            workspaces: [workspace],
+            identities: [pair.identity],
+            tmuxSessionDiscoverer: { _, _, _ in
+                if gone.value { throw RemuxSSHConnectError.unreachable(underlying: URLError(.cannotConnectToHost)) }
+                return ["base"]
+            },
+            sessionEnder: { _, _ in throw RemuxSSHConnectError.unreachable(underlying: URLError(.cannotConnectToHost)) }
+        )
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        await harness.model.load()
+        await harness.model.refreshSessionsAndWait(for: pair.server.id)
+        let identity = RemoteSessionIdentity(serverID: pair.server.id, locator: workspace.locator)
+        await harness.model.askToDelete(identity)
+        gone.value = true
+
+        harness.model.answerDeletePrompt(agreed: true)
+        let didFail = await waitUntil {
+            if case .failure? = harness.model.deletePrompt { return true }
+            return false
+        }
+        XCTAssertTrue(didFail)
+        XCTAssertEqual(harness.model.deletePrompt?.alert.title, "Couldn’t Delete “base”")
+        await harness.model.refreshSessionsAndWait(for: pair.server.id)
+        XCTAssertEqual(harness.model.library.workspaces.map(\.id), [workspace.id])
+        XCTAssertEqual(harness.model.sessionDiscovery(for: pair.server.id).tmux.sessionNames, ["base"])
+        XCTAssertTrue(SessionReconciliation.includesSavedWorkspace(workspace, discoveries: harness.model.sessionDiscoveries))
+    }
+
+    /// A Herdr core session's Delete asks in core's own sentence, on a link opened for the question when no screen holds
+    /// one. Cancel lets the link go. Agreed, core closes the space as the desktop's Close Space does, its saved record
+    /// goes, and the link is let go once core has answered.
+    func testDeleteClosesAHerdrCoreSpaceThatIsntOpenHere() async throws {
+        let pair = makePasswordBackedServer()
+        let layout = #"{"spaces":[{"id":"s1","name":"work","tabs":[]}]}"#
+        let transports = HerdrCoreTransports()
+        let harness = makeHarness(
+            servers: [pair.server],
+            identities: [pair.identity],
+            herdrCoreBridgeOpener: { _, _, _ in
+                let transport = try await Self.herdrCore(layout: layout)
+                await transports.append(transport)
+                return transport
+            }
+        )
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        await harness.model.load()
+        await harness.model.refreshSessionsAndWait(for: pair.server.id)
+        let listed = try XCTUnwrap(harness.model.sessionDiscovery(for: pair.server.id).herdrCore.sessions.first)
+        let locator = listed.locator(on: .herdrCore)
+        let saved = SavedWorkspace(serverID: pair.server.id, backend: .herdrCore, sessionName: "work", core: locator.core)
+        try await harness.profileRepository.saveWorkspace(saved)
+        await harness.model.load()
+        let identity = RemoteSessionIdentity(serverID: pair.server.id, locator: locator)
+        XCTAssertEqual(
+            harness.model.sessionRowActions(SessionRow(session: identity, saved: saved.id)),
+            SessionRowActions(deletes: true)
+        )
+        let settled = await waitUntil(timeout: 5) { !harness.model.sessionDiscovery(for: pair.server.id).isLoading }
+        XCTAssertTrue(settled)
+
+        await harness.model.askToDelete(identity)
+        guard case .question(let asked)? = harness.model.deletePrompt, case .core = asked.ending else {
+            return XCTFail("\(String(describing: harness.model.deletePrompt))")
+        }
+        XCTAssertEqual(asked.confirmation.title, "Delete “work”?")
+        XCTAssertTrue(asked.confirmation.message.hasPrefix("Its "), asked.confirmation.message)
+        harness.model.answerDeletePrompt(agreed: false)
+        for _ in 0..<200 where await !transports.allClosed() {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let cancelledLetGo = await transports.allClosed()
+        XCTAssertTrue(cancelledLetGo, "Cancel kept the link")
+
+        await harness.model.askToDelete(identity)
+        harness.model.answerDeletePrompt(agreed: true)
+        let opened = await transports.last
+        let transport = try XCTUnwrap(opened)
+        // The link reads the layout again after its subscription; the close goes from that read.
+        let read = try await CoreTest.request(transport, "doc.get", index: 1)
+        await transport.serve(CoreTest.reply(read.id, #"{"value":\#(layout),"version":1}"#))
+        let write = try await CoreTest.request(transport, "doc.set")
+        await transport.serve(CoreTest.reply(write.id, #"{"version":2}"#))
+        let forgotten = await waitUntil(timeout: 5) { harness.model.library.workspace(id: saved.id) == nil }
+        XCTAssertTrue(forgotten, "the deleted space is still saved")
+        for _ in 0..<200 where await !transports.allClosed() {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let agreedLetGo = await transports.allClosed()
+        XCTAssertTrue(agreedLetGo, "the link was kept after core answered")
+        XCTAssertNil(harness.model.deletePrompt)
+    }
+
+    /// A row's actions read the session's state: open here, saved, listed, and whether its computer answers.
+    func testRowActionsFollowTheSessionsState() async throws {
+        let pair = makePasswordBackedServer()
+        let workspace = SavedWorkspace(serverID: pair.server.id, sessionName: "base")
+        let failing = LockedFlag()
+        let harness = makeHarness(
+            servers: [pair.server],
+            workspaces: [workspace],
+            identities: [pair.identity],
+            tmuxSessionDiscoverer: { _, _, _ in
+                if failing.value { throw RemuxSSHConnectError.unreachable(underlying: URLError(.cannotConnectToHost)) }
+                return ["base"]
+            },
+            herdrSessionDiscoverer: { _, _, _ in
+                if failing.value { throw RemuxSSHConnectError.unreachable(underlying: URLError(.cannotConnectToHost)) }
+                return [DiscoveredSession(name: "default", isRunning: true)]
+            }
+        )
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        await harness.model.load()
+        await harness.model.refreshSessionsAndWait(for: pair.server.id)
+        let identity = RemoteSessionIdentity(serverID: pair.server.id, locator: workspace.locator)
+        let saved = SessionRow(session: identity, saved: workspace.id)
+        let recent = SessionRow(session: identity, saved: workspace.id, isRecent: true)
+        let herdrDefault = SessionRow(session: RemoteSessionIdentity(
+            serverID: pair.server.id, locator: SessionLocator(backend: .herdr, name: "default")
+        ))
+
+        XCTAssertEqual(harness.model.sessionRowActions(saved), SessionRowActions(edit: .edit, deletes: true))
+        XCTAssertEqual(harness.model.sessionRowActions(recent), SessionRowActions(edit: .edit, removes: true))
+        XCTAssertEqual(harness.model.sessionRowActions(herdrDefault), SessionRowActions())
+
+        await harness.model.connect(to: workspace.id)
+        XCTAssertEqual(
+            harness.model.sessionRowActions(saved),
+            SessionRowActions(disconnects: true, edit: .edit, deletes: true)
+        )
+        harness.model.disconnectActiveSession(workspace.id)
+
+        failing.value = true
+        await harness.model.refreshSessionsAndWait(for: pair.server.id)
+        XCTAssertEqual(harness.model.sessionRowActions(saved), SessionRowActions(edit: .edit, removes: true))
     }
 
     func testDeleteServerStopsAssociatedTerminalModels() async throws {
@@ -5746,6 +6036,7 @@ final class RemuxRootModelTests: XCTestCase {
             TrustedHostStore,
             RemuxSSHRootService
         ) async throws -> any HerdrBridgeTransport)? = nil,
+        sessionEnder: (@Sendable (SessionLocator, SessionTarget) async throws -> Void)? = nil,
         terminalScreenModelFactory: RemuxRootModel.TerminalScreenModelFactory? = nil
     ) -> RemuxRootModelHarness {
         let profileRepository = TestConnectionProfileRepository(
@@ -5798,6 +6089,9 @@ final class RemuxRootModelTests: XCTestCase {
                     executablePath: Self.herdrPath,
                     sessions: try await resolvedHerdrSessionDiscoverer(target, trustedHostStore, sshRootService)
                 )
+            },
+            sessionEnder: { session, target, _, _ in
+                try await sessionEnder?(session, target)
             },
             sshAccessVerifier: sshAccessVerifier ?? { _, _, _ in },
             herdrBridgeOpener: herdrBridgeOpener ?? { _, _, _, _ in
@@ -7677,5 +7971,29 @@ private actor HerdrCoreTransports {
             return false
         }
         return !transports.isEmpty
+    }
+}
+
+/// The sessions a test's Delete asked a computer to end.
+private final class SessionEndRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [SessionLocator] = []
+
+    var sessions: [SessionLocator] {
+        lock.withLock { recorded }
+    }
+
+    func record(_ session: SessionLocator) {
+        lock.withLock { recorded.append(session) }
+    }
+}
+
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored = false
+
+    var value: Bool {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
     }
 }

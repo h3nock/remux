@@ -2826,7 +2826,7 @@ final class RemuxAppUITests: XCTestCase {
                 let active = row("terminal.sessions.active-session", step)
                 XCTAssertTrue(active.waitForExistence(timeout: 5), "No active row \(step.text ?? "")")
                 active.swipeLeft()
-                let disconnect = app.buttons["terminal.sessions.disconnect"]
+                let disconnect = app.buttons["session.disconnect"]
                 XCTAssertTrue(disconnect.waitForExistence(timeout: 5))
                 disconnect.tap()
             case "swipe-session":
@@ -2834,7 +2834,7 @@ final class RemuxAppUITests: XCTestCase {
                 let active = row("terminal.sessions.active-session", step)
                 XCTAssertTrue(active.waitForExistence(timeout: 5), "No active row \(step.text ?? "")")
                 active.swipeLeft()
-                XCTAssertTrue(app.buttons["terminal.sessions.disconnect"].waitForExistence(timeout: 5))
+                XCTAssertTrue(app.buttons["session.disconnect"].waitForExistence(timeout: 5))
             case "hold-session":
                 // In the switcher: the active row named `text` (the `index`th) held until its menu opens.
                 let active = row("terminal.sessions.active-session", step)
@@ -2862,11 +2862,12 @@ final class RemuxAppUITests: XCTestCase {
                 mark("tap")
                 resume.tap()
             case "swipe":
-                // A row under `id` named `text` (the `index`th) slides open on its actions, Delete among them.
+                // A row under `id` named `text` (the `index`th) slides open on its actions: Delete or Remove among them.
                 let target = row(step.id ?? "library.session.resume", step)
                 XCTAssertTrue(target.waitForExistence(timeout: 10), "No row for \(step.text ?? "")")
                 target.swipeLeft()
-                XCTAssertTrue(app.buttons["Delete"].waitForExistence(timeout: 5), "The row didn't open on its actions.")
+                let ending = app.buttons.matching(NSPredicate(format: "label IN %@", ["Delete", "Remove"])).firstMatch
+                XCTAssertTrue(ending.waitForExistence(timeout: 5), "The row didn't open on its actions.")
             case "swipe-row":
                 // A row under `id` whose label holds `text` (the `index`th) slides open on its actions; a `tap` then
                 // takes one.
@@ -2944,6 +2945,28 @@ final class RemuxAppUITests: XCTestCase {
                 XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
             case "home":
                 goHome()
+            case "search":
+                // The page's search field, `text` typed into it, so a row below the fold comes into the list.
+                let field = app.searchFields.firstMatch
+                XCTAssertTrue(field.waitForExistence(timeout: 5), "No search field.")
+                field.tap()
+                field.typeText(step.text ?? "")
+            case "swipe-up":
+                // The element `id` swiped up once: a sheet's list scrolls, or the sheet rises to its full height.
+                let target = app.descendants(matching: .any)[step.id ?? ""].firstMatch
+                XCTAssertTrue(target.waitForExistence(timeout: 5), "No \(step.id ?? "")")
+                target.swipeUp()
+            case "back":
+                // The pushed page's back button, at the start of its navigation bar; a search in progress is closed
+                // first, as it hides the bar.
+                let closeSearch = app.buttons["close"]
+                if app.keyboards.firstMatch.exists, closeSearch.exists {
+                    closeSearch.tap()
+                    XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+                }
+                let back = app.navigationBars.firstMatch.buttons.element(boundBy: 0)
+                XCTAssertTrue(back.waitForExistence(timeout: 5), "No back button.")
+                back.tap()
             case "theme":
                 // The terminal theme `text` ("Default", "Mocha" or "Latte") picked in Settings, from Home; back on
                 // Home after.
@@ -3752,7 +3775,7 @@ final class RemuxAppUITests: XCTestCase {
                 // The native popover on iOS 27 dismisses with an outside tap.
                 app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
             }
-            XCTAssertTrue(app.buttons["Close Workspace"].firstMatch.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(app.alerts.firstMatch.waitForNonExistence(timeout: 5))
         }
         func openWorkspace(_ name: String) {
             openSessionSwitcherFromTerminal()
@@ -3950,9 +3973,9 @@ final class RemuxAppUITests: XCTestCase {
         // The action sheet nests each button in another with its identifier.
         let closeWorkspace = app.buttons.matching(identifier: "terminal.window.remove.confirm.1").firstMatch
         XCTAssertTrue(closeWorkspace.waitForExistence(timeout: 5), "web's only tab didn't ask first.")
-        XCTAssertEqual(closeWorkspace.label, "Close Workspace")
-        XCTAssertTrue(app.staticTexts["Close Workspace?"].exists)
-        XCTAssertTrue(app.staticTexts["“web” and its 1 tab and 1 pane will close."].exists)
+        XCTAssertEqual(closeWorkspace.label, "Close")
+        XCTAssertTrue(app.staticTexts["Close “web”?"].exists)
+        XCTAssertTrue(app.staticTexts["Its tab and pane will close."].exists)
         captureLiveHerdrStep("d1-close-workspace", in: configuration)
         closeWorkspace.tap()
         XCTAssertTrue(waitForLabel(of: capsule(3), "Workspace notes", timeout: 10), "web didn't close.")
@@ -3967,9 +3990,9 @@ final class RemuxAppUITests: XCTestCase {
         remove(tile: 1)
         let closeGroup = app.buttons.matching(identifier: "terminal.close.asked.confirm").firstMatch
         XCTAssertTrue(closeGroup.waitForExistence(timeout: 10), "Herdr's question about the group didn't reach the user.")
-        XCTAssertEqual(closeGroup.label, "Close Worktree Group")
+        XCTAssertEqual(closeGroup.label, "Close")
         XCTAssertTrue(app.staticTexts["Close Worktree Group?"].exists)
-        XCTAssertTrue(app.staticTexts["“shop” and its 1 other workspace will close, with 2 tabs and 2 panes."].exists)
+        XCTAssertTrue(app.staticTexts["“shop” and its other workspace will close, with 2 tabs and 2 panes."].exists)
         captureLiveHerdrStep("d2-close-worktree-group", in: configuration)
         closeGroup.tap()
         XCTAssertTrue(waitForLabel(of: more, "More workspaces", timeout: 10), "The sheet didn't leave the closed group.")
@@ -4002,7 +4025,7 @@ final class RemuxAppUITests: XCTestCase {
         )
 
         activeRow.swipeLeft()
-        let disconnect = app.buttons["terminal.sessions.disconnect"]
+        let disconnect = app.buttons["session.disconnect"]
         XCTAssertTrue(disconnect.waitForExistence(timeout: 5))
         captureLiveHerdrStep("disconnect-offered", in: configuration)
         disconnect.tap()
@@ -5573,7 +5596,7 @@ final class RemuxAppUITests: XCTestCase {
             actionIdentifier: "terminal.window.remove.2",
             actionLabel: "Close",
             confirmIdentifier: "terminal.window.remove.confirm.2",
-            confirmLabel: "Close Window 2"
+            confirmLabel: "Close"
         )
         XCTAssertTrue(
             waitForElementToDisappear(app.buttons["terminal.window.tile.2"], timeout: 10),
@@ -8155,7 +8178,7 @@ final class RemuxAppUITests: XCTestCase {
         XCTAssertTrue(activeRow.waitForExistence(timeout: 5))
         activeRow.swipeLeft()
 
-        let disconnectButton = app.buttons["terminal.sessions.disconnect"]
+        let disconnectButton = app.buttons["session.disconnect"]
         XCTAssertTrue(disconnectButton.waitForExistence(timeout: 5))
         disconnectButton.tap()
 
