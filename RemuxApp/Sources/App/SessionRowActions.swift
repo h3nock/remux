@@ -153,10 +153,8 @@ struct SessionRowMenu: View {
 /// the session, the message says only what happens, and the button is the verb.
 struct SessionDeleteQuestion: Equatable {
     enum Ending: Equatable {
-        /// A tmux session, or a running Herdr session: it ends, and the programs in it stop.
-        case running
-        /// A stopped Herdr session: it is deleted, and nothing runs in it.
-        case stopped
+        /// tmux and Herdr TUI identify a session by name.
+        case named
         /// A Herdr core session's close, as core's plan has it, in its own built sentence.
         case core(HerdrCoreCloseQuestion)
     }
@@ -170,16 +168,10 @@ struct SessionDeleteQuestion: Equatable {
         switch ending {
         case .core(let question):
             question.confirmation
-        case .running:
+        case .named:
             GhosttyCloseConfirmation(
                 title: "Delete “\(name)”?",
-                message: "This session will end on \(serverName), and everything running in it will stop.",
-                action: "Delete"
-            )
-        case .stopped:
-            GhosttyCloseConfirmation(
-                title: "Delete “\(name)”?",
-                message: "This stopped session will be deleted from \(serverName). Nothing is running in it.",
+                message: "This will permanently delete the session from \(serverName).",
                 action: "Delete"
             )
         }

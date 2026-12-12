@@ -2539,18 +2539,14 @@ final class RemuxRootModel: ObservableObject {
         deleteQuestion.map(SessionDeletePrompt.question) ?? deleteFailure.map(SessionDeletePrompt.failure)
     }
 
-    /// Asks before ending `session` on its computer, one question at a time. A tmux or Herdr session's is known at
-    /// once, from what its computer last listed. A Herdr core session's is core's close plan, worked out on the
-    /// computer's link as the desktop's Close Space works it out; the link is used until the person answers, and opened
-    /// for the question if no screen holds it. What keeps a core session from being asked about is said instead.
+    /// For tmux and Herdr TUI the confirmation names the session and computer. Herdr core needs a close plan,
+    /// so hold its link until the person answers.
     func askToDelete(_ session: RemoteSessionIdentity) async {
         guard deleteQuestion == nil, let server = library.server(id: session.serverID) else { return }
         let name = shownName(of: session)
         guard let core = session.locator.core else {
-            let listed = sessionDiscovery(for: server.id).session(session.locator)
-            let isRunning = openSession(session) != nil || listed?.isRunning != false
             deleteQuestion = SessionDeleteQuestion(
-                session: session, name: name, serverName: server.displayName, ending: isRunning ? .running : .stopped
+                session: session, name: name, serverName: server.displayName, ending: .named
             )
             return
         }
@@ -2591,7 +2587,7 @@ final class RemuxRootModel: ObservableObject {
         switch question.ending {
         case .core(let close):
             await closeHerdrCoreSession(close, of: question)
-        case .running, .stopped:
+        case .named:
             await endOnComputer(question)
         }
     }

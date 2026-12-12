@@ -5148,11 +5148,11 @@ final class RemuxRootModelTests: XCTestCase {
         await harness.model.askToDelete(identity)
 
         XCTAssertEqual(harness.model.deletePrompt, .question(SessionDeleteQuestion(
-            session: identity, name: "base", serverName: "Build Host", ending: .running
+            session: identity, name: "base", serverName: "Build Host", ending: .named
         )))
         XCTAssertEqual(harness.model.deletePrompt?.alert, GhosttyCloseAlert(
             title: "Delete “base”?",
-            message: "This session will end on Build Host, and everything running in it will stop.",
+            message: "This will permanently delete the session from Build Host.",
             action: "Delete",
             confirmIdentifier: "session.delete.confirm"
         ))
@@ -5191,30 +5191,32 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertEqual(ended.sessions, [])
     }
 
-    /// A stopped Herdr session is deleted, and nothing runs in it: its question says so.
-    func testDeleteAsksAboutAStoppedHerdrSessionInItsOwnWords() async throws {
+    func testHerdrDeleteConfirmationIgnoresLastListedRunningState() async throws {
         let pair = makePasswordBackedServer()
         let harness = makeHarness(
             servers: [pair.server],
             identities: [pair.identity],
-            herdrSessionDiscoverer: { _, _, _ in [DiscoveredSession(name: "notes", isRunning: false)] }
+            herdrSessionDiscoverer: { _, _, _ in
+                [DiscoveredSession(name: "notes", isRunning: false), DiscoveredSession(name: "work", isRunning: true)]
+            }
         )
         try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
         await harness.model.load()
         await harness.model.refreshSessionsAndWait(for: pair.server.id)
-        let identity = RemoteSessionIdentity(
-            serverID: pair.server.id, locator: SessionLocator(backend: .herdr, name: "notes")
-        )
-        XCTAssertEqual(harness.model.sessionRowActions(SessionRow(session: identity)), SessionRowActions(deletes: true))
-
-        await harness.model.askToDelete(identity)
-
-        XCTAssertEqual(harness.model.deletePrompt?.alert, GhosttyCloseAlert(
-            title: "Delete “notes”?",
-            message: "This stopped session will be deleted from Build Host. Nothing is running in it.",
-            action: "Delete",
-            confirmIdentifier: "session.delete.confirm"
-        ))
+        for name in ["notes", "work"] {
+            let identity = RemoteSessionIdentity(
+                serverID: pair.server.id, locator: SessionLocator(backend: .herdr, name: name)
+            )
+            XCTAssertEqual(harness.model.sessionRowActions(SessionRow(session: identity)), SessionRowActions(deletes: true))
+            await harness.model.askToDelete(identity)
+            XCTAssertEqual(harness.model.deletePrompt?.alert, GhosttyCloseAlert(
+                title: "Delete “\(name)”?",
+                message: "This will permanently delete the session from Build Host.",
+                action: "Delete",
+                confirmIdentifier: "session.delete.confirm"
+            ))
+            harness.model.answerDeletePrompt(agreed: false)
+        }
     }
 
     /// A Delete the computer refused leaves the session as Disconnect would: let go, its record kept and its row listed;
