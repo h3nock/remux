@@ -1,0 +1,90 @@
+import Foundation
+
+/// A computer's page as one list: every session on the computer, the ones this phone opened first, newest first, then
+/// the rest by name; narrowed to one kind by the page's filter and to the names that hold every word typed into its
+/// search.
+struct ServerSessionList: Equatable {
+    enum Row: Identifiable, Equatable {
+        /// A session this phone opened: its record.
+        case saved(SavedWorkspace)
+        /// A session its computer lists that this phone never opened.
+        case found(AvailableSessionSwitcherItem)
+
+        enum ID: Hashable {
+            case saved(SavedWorkspace.ID)
+            case found(RemoteSessionIdentity)
+        }
+
+        var id: ID {
+            switch self {
+            case .saved(let workspace): .saved(workspace.id)
+            case .found(let session): .found(session.id)
+            }
+        }
+
+        var name: String {
+            switch self {
+            case .saved(let workspace): workspace.sessionName
+            case .found(let session): session.name
+            }
+        }
+
+        var backend: SessionBackend {
+            switch self {
+            case .saved(let workspace): workspace.backend
+            case .found(let session): session.id.locator.backend
+            }
+        }
+    }
+
+    /// The kinds the filter offers besides All, in discovery's order: those of the computer's sessions, and none while
+    /// they are all of one kind.
+    let kinds: [SessionBackend]
+    /// The kind the list is narrowed to: the one chosen, while the filter offers it.
+    let kind: SessionBackend?
+    /// What is typed into the search, with the spaces around it left out; empty while nothing is typed.
+    let query: String
+    let rows: [Row]
+
+    /// Home counts the same two groups as the unfiltered page. The projection already excludes saved sessions
+    /// from `found`, and connected sessions are part of the total.
+    static func homeSummary(
+        saved: [SavedWorkspace],
+        found: [AvailableSessionSwitcherItem],
+        connected: Int,
+        discovery: ServerSessionDiscovery
+    ) -> String {
+        let count = saved.count + found.count
+        if count == 0 {
+            if discovery.isIdle || discovery.isLoading { return "Checking…" }
+            if discovery.notices.isServerUnchecked { return "Couldn't check" }
+            return "No sessions"
+        }
+        let total = count == 1 ? "1 session" : "\(count) sessions"
+        return connected > 0 ? "\(total) · \(connected) connected" : total
+    }
+
+    /// `saved` in the library's order (newest first) and `found` in the projection's (by name): the list keeps both.
+    init(saved: [SavedWorkspace], found: [AvailableSessionSwitcherItem], kind: SessionBackend?, query: String) {
+        let all = saved.map(Row.saved) + found.map(Row.found)
+        let present = Set(all.map(\.backend))
+        let kindsPresent = ServerSessionDiscovery.backends.filter(present.contains)
+        let kinds = kindsPresent.count > 1 ? kindsPresent : []
+        let kind = kind.flatMap { kinds.contains($0) ? $0 : nil }
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let words = query.split(whereSeparator: \.isWhitespace)
+        let rows = all.filter { row in
+            (kind == nil || row.backend == kind) && words.allSatisfy { row.name.localizedStandardContains($0) }
+        }
+        self.kinds = kinds
+        self.kind = kind
+        self.query = query
+        self.rows = rows
+    }
+
+    /// No session the list shows matches the search: of the chosen kind, or of any while none is chosen.
+    var findsNothing: Bool {
+        !query.isEmpty && rows.isEmpty
+    }
+}

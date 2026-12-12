@@ -26,7 +26,8 @@ struct SessionBackendLogo: View {
 }
 
 extension SessionBackend {
-    /// The kind's full name, as VoiceOver says it on a session's row: the Herdr TUI is named as such.
+    /// The kind's full name, where no icon shows which program it is: the filter's menu, the search prompt, and what
+    /// VoiceOver says on a session's row. The Herdr TUI is named as such.
     var kindName: String {
         self == .herdr ? "Herdr TUI" : displayName
     }

@@ -2555,7 +2555,6 @@ final class RemuxAppUITests: XCTestCase {
         let expectText: String?
         /// Frames the loading row first, as soon as it shows.
         let capturesLoading: Bool?
-        let opensShowAll: Bool?
         /// A change the harness makes on the server once the case is listed: the test writes `<step>.request` in
         /// `stepDirectory`, and the page then shows `stepExpectText`, pulled to refresh first when `stepRefreshes`.
         let step: String?
@@ -2567,7 +2566,7 @@ final class RemuxAppUITests: XCTestCase {
     }
 
     /// Home lists the case's core on the server page, frame by frame: Home, the server page once listed, and as the
-    /// case asks, the loading row, Show All, and the page after a change on the server. Skipped without
+    /// case asks, the loading row and the page after a change on the server. Skipped without
     /// REMUX_LIVE_HERDR_CORE_HOME_UI_CONFIG.
     func testLiveHerdrCoreHomeWhenConfigured() throws {
         guard let path = ProcessInfo.processInfo.environment["REMUX_LIVE_HERDR_CORE_HOME_UI_CONFIG"], !path.isEmpty else {
@@ -2633,16 +2632,6 @@ final class RemuxAppUITests: XCTestCase {
         _ = loading.waitForNonExistence(timeout: 20)
         capture("server")
 
-        if configuration.opensShowAll == true {
-            let showAll = app.buttons["library.server.available.view-all"]
-            XCTAssertTrue(showAll.waitForExistence(timeout: 5))
-            showAll.tap()
-            XCTAssertTrue(app.descendants(matching: .any)["library.server.available.result"].firstMatch.waitForExistence(timeout: 5))
-            capture("show-all")
-            app.navigationBars.buttons.element(boundBy: 0).tap()
-            XCTAssertTrue(listed.waitForExistence(timeout: 5))
-        }
-
         if let step = configuration.step {
             let directory = try XCTUnwrap(configuration.stepDirectory)
             let done = URL(fileURLWithPath: directory).appendingPathComponent("\(step).done")
@@ -2671,7 +2660,7 @@ final class RemuxAppUITests: XCTestCase {
 
     private struct LiveHerdrCorePaneConfiguration: Decodable {
         struct Step: Decodable {
-            /// capture, server, open, show-all, switcher, disconnect, hold-session, resume-latest, swipe-resume, swipe-row,
+            /// capture, server, open, switcher, disconnect, hold-session, resume-latest, swipe-resume, swipe-row,
             /// hold-row, keyboard, type, paste, rotate, harness, expect, gone, tap, home, setting, clipboard, paste-elsewhere, background,
             /// activate, wait, ready, tabs, panes, pick-tab, pick-pane, close-sheet, pull-sheet, flick, drag-hold.
             let action: String
@@ -2797,23 +2786,19 @@ final class RemuxAppUITests: XCTestCase {
                     "The server page didn't list the core's spaces."
                 )
             case "open":
-                // The server page shows a few rows; the rest are under Show All.
-                var target = row(step.id ?? "library.server.available.session", step)
-                if !target.waitForExistence(timeout: 5), step.id == nil {
-                    let showAll = app.buttons["library.server.available.view-all"]
-                    XCTAssertTrue(showAll.waitForExistence(timeout: 5))
-                    showAll.tap()
-                    target = row("library.server.available.result", step)
+                // A session the server page found (no `id`) is found through the page's search, as the page lists
+                // every session: the row may be below the fold or under the search field. A row named by `id` is
+                // tapped where it is.
+                let identifier = step.id ?? "library.server.available.session"
+                let field = app.searchFields.firstMatch
+                if step.id == nil, field.waitForExistence(timeout: 2) {
+                    // Once the page lists its sessions.
+                    _ = app.descendants(matching: .any)[identifier].firstMatch.waitForExistence(timeout: 20)
+                    field.tap()
+                    field.typeText(step.text ?? "")
                 }
+                let target = row(identifier, step)
                 XCTAssertTrue(target.waitForExistence(timeout: 20), "No row for \(step.text ?? "")")
-                mark("tap")
-                target.tap()
-            case "show-all":
-                let showAll = app.buttons["library.server.available.view-all"]
-                XCTAssertTrue(showAll.waitForExistence(timeout: 5))
-                showAll.tap()
-                let target = row("library.server.available.result", step)
-                XCTAssertTrue(target.waitForExistence(timeout: 10), "No Show All row for \(step.text ?? "")")
                 mark("tap")
                 target.tap()
             case "switcher":

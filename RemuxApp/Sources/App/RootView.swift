@@ -1363,10 +1363,7 @@ private struct ConnectionLibraryView: View {
                             showsAllConnectedSessions.toggle()
                         }
                     } label: {
-                        DisclosureRowLabel(
-                            title: showsAllConnectedSessions ? "Show fewer" : "View all \(sortedActiveSessions.count)",
-                            systemImage: showsAllConnectedSessions ? "chevron.up" : "chevron.down"
-                        )
+                        SessionListExpandLabel(isExpanded: showsAllConnectedSessions, nameInset: librarySessionNameInset)
                     }
                     .accessibilityIdentifier("library.connected-sessions.toggle")
                     .libraryHomeListRowSurface()
@@ -1410,10 +1407,7 @@ private struct ConnectionLibraryView: View {
                             showsAllRecentSessions.toggle()
                         }
                     } label: {
-                        DisclosureRowLabel(
-                            title: showsAllRecentSessions ? "Show fewer" : "View all \(recentWorkspaces.count)",
-                            systemImage: showsAllRecentSessions ? "chevron.up" : "chevron.down"
-                        )
+                        SessionListExpandLabel(isExpanded: showsAllRecentSessions, nameInset: librarySessionNameInset)
                     }
                     .accessibilityIdentifier("library.recent-sessions.toggle")
                     .libraryHomeListRowSurface()
@@ -1430,21 +1424,23 @@ private struct ConnectionLibraryView: View {
         Section {
             ForEach(snapshot.servers) { server in
                 let workspaces = visibleWorkspaces(for: server.id)
+                let available = sessionProjection.availableSessions(on: server.id)
                 let latest = workspaces.first
                 let latestUnavailableReason = latest.flatMap {
                     discoveries[server.id]?.unavailableReason(of: $0.locator)
                 }
 
                 NavigationLink {
-                    serverDetail(
-                        for: server,
-                        availableSessions: sessionProjection.availableSessions(on: server.id)
-                    )
+                    serverDetail(for: server, availableSessions: available)
                 } label: {
                     ServerLibraryRow(
                         server: server,
-                        sessionCount: workspaces.count,
-                        connectedSessionCount: connectedSessionCount(for: server.id)
+                        summary: ServerSessionList.homeSummary(
+                            saved: workspaces,
+                            found: available,
+                            connected: connectedSessionCount(for: server.id),
+                            discovery: discoveries[server.id] ?? .idle
+                        )
                     )
                     .padding(.vertical, 4)
                 }
@@ -1653,15 +1649,16 @@ private struct LibraryHomeSectionHeader: View {
     }
 }
 
+/// A computer's page: one list of every session on the computer (`ServerSessionList`), with a search field at the
+/// bottom and, while the sessions are of more than one kind, a filter beside it that narrows the list to one kind.
 private struct ServerDetailView: View {
-    private static let collapsedWorkspaceCount = 3
-    private static let maximumInlineAvailableSessionCount = 3
-
     let server: SavedServer
+    /// The sessions this phone opened, newest first.
     let workspaces: [SavedWorkspace]
     let activeSessions: [ActiveTerminalSession]
     let discovery: ServerSessionDiscovery
     let notices: ServerDiscoveryNotices
+    /// The rest of the computer's sessions, by name.
     let availableSessions: [AvailableSessionSwitcherItem]
     let onAddWorkspace: (SavedServer.ID) -> Void
     let onEditServer: (SavedServer.ID) -> Void
@@ -1676,9 +1673,14 @@ private struct ServerDetailView: View {
     let agentDot: (RemoteSessionIdentity) -> HerdrCoreAgentStore.Dot?
 
     @State private var isReviewingHostKey = false
-    @State private var showsAllWorkspaces = false
+    /// The kind the list is narrowed to, nil for All: the page's own, so leaving the page clears it.
+    @State private var chosenKind: SessionBackend?
+    @State private var query = ""
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
+        let list = ServerSessionList(saved: workspaces, found: availableSessions, kind: chosenKind, query: query)
         List {
             if let challenge = notices.hostKey {
                 Section {
@@ -1696,7 +1698,7 @@ private struct ServerDetailView: View {
                         onEditServer(server.id)
                     }
                     .accessibilityIdentifier("library.server.set-paths")
-                } else if workspaces.isEmpty && availableSessions.isEmpty {
+                } else if workspaces.isEmpty && availableSessions.isEmpty && list.query.isEmpty {
                     Button {
                         onAddWorkspace(server.id)
                     } label: {
@@ -1706,107 +1708,15 @@ private struct ServerDetailView: View {
                     .accessibilityIdentifier("library.server.new-session.empty")
                 }
 
-                ForEach(visibleWorkspaces) { workspace in
-                    let problem = notices.backendProblems[workspace.backend]
-                    let unavailableReason = discovery.unavailableReason(of: workspace.locator)
-                    Button {
-                        if problem?.isFixedByPath == true {
-                            onEditServer(server.id)
-                        } else {
-                            onConnect(workspace.id)
-                        }
-                    } label: {
-                        SessionLibraryRow(
-                            server: server,
-                            workspace: workspace,
-                            runtimeState: activeSession(for: workspace.id)?.runtimeState,
-                            subtitleMode: .lastOpenedOnly,
-                            problem: problem,
-                            unavailableReason: unavailableReason,
-                            agentDot: agentDot(RemoteSessionIdentity(serverID: server.id, locator: workspace.locator))
-                        )
-                        .accessibilityIdentifier("library.session.resume")
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(unavailableReason != nil)
-                    .sessionRowActions(rowActions(savedRow(workspace))) { onRowAction($0, savedRow(workspace)) }
-                }
-
-                if workspaces.count > Self.collapsedWorkspaceCount {
-                    Button {
-                        withAnimation(.snappy) {
-                            showsAllWorkspaces.toggle()
-                        }
-                    } label: {
-                        DisclosureRowLabel(
-                            title: showsAllWorkspaces ? "Show fewer" : "Show more",
-                            systemImage: showsAllWorkspaces ? "chevron.up" : "chevron.down"
-                        )
-                    }
-                    .accessibilityIdentifier("library.server.sessions.toggle")
-                }
-
-                ForEach(inlineAvailableSessions) { session in
-                    Button {
-                        onConnectAvailableSession(server.id, session.id.locator)
-                    } label: {
-                        AvailableServerSessionRow(session: session, agentDot: agentDot(session.id))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(session.unavailableReason != nil)
-                    .accessibilityIdentifier("library.server.available.session")
-                    .sessionRowActions(rowActions(SessionRow(session: session.id))) {
-                        onRowAction($0, SessionRow(session: session.id))
+                ForEach(list.rows) { row in
+                    switch row {
+                    case .saved(let workspace): savedSessionRow(workspace)
+                    case .found(let session): foundSessionRow(session)
                     }
                 }
 
-                if let failure = notices.herdrCoreFailure {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(failure.message(for: .herdrCore))
-                        if let detail = failure.detail {
-                            Text(detail)
-                        }
-                        Text("Pull down to try again.")
-                    }
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("library.server.herdr-core.failed")
-                }
-
-                if discovery.isLoading || discovery.isIdle {
-                    HStack(spacing: 12) {
-                        ProgressView()
-                        Text("Checking the server…")
-                            .foregroundStyle(.secondary)
-                    }
-                    .accessibilityIdentifier("library.server.available.loading")
-                } else if notices.checkFailed {
-                    Text("Couldn't check \(server.displayName), so its other sessions aren't listed. Pull down to try again.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("library.server.check-failed")
-                }
-
-                if availableSessions.count > Self.maximumInlineAvailableSessionCount {
-                    NavigationLink {
-                        ServerAvailableSessionsView(
-                            sessions: availableSessions,
-                            onSelect: { locator in
-                                onConnectAvailableSession(server.id, locator)
-                            },
-                            agentDot: agentDot,
-                            rowActions: rowActions,
-                            onRowAction: onRowAction
-                        )
-                        .task(id: server.id) {
-                            await onHoldHerdrCore(server.id)
-                        }
-                    } label: {
-                        Text("Show All")
-                    }
-                    .accessibilityIdentifier("library.server.available.view-all")
-                }
+                listEnd(list)
+                statusRows
             }
             .libraryHomeListRowSurface()
         }
@@ -1822,31 +1732,21 @@ private struct ServerDetailView: View {
         .task(id: server.id) {
             await onHoldHerdrCore(server.id)
         }
+        // A kind that leaves the computer, or a computer left with one kind, takes the filter with it.
+        .onChange(of: list.kinds) { _, kinds in
+            if let chosenKind, !kinds.contains(chosenKind) {
+                self.chosenKind = nil
+            }
+        }
+        .searchable(text: $query, prompt: Text(searchPrompt(list.kind)))
+        // Session names are names, not words: typed as they are.
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
         .navigationTitle(server.displayName, withSubtitle: server.displayAddress)
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("library.server.detail")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    onEditServer(server.id)
-                } label: {
-                    Text("Edit")
-                }
-                .accessibilityLabel("Edit Server")
-                .accessibilityIdentifier("library.server.edit")
-            }
-            if #available(iOS 26.0, *) {
-                ToolbarSpacer(.fixed, placement: .topBarTrailing)
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    onAddWorkspace(server.id)
-                } label: {
-                    Image(systemName: "plus")
-                }
-                .accessibilityLabel("New Session")
-                .accessibilityIdentifier("library.server.new-session.toolbar")
-            }
+            serverToolbar(list)
         }
         .alert(
             "Trust This Server?",
@@ -1864,8 +1764,163 @@ private struct ServerDetailView: View {
         }
     }
 
-    private var activeWorkspaceIDs: Set<SavedWorkspace.ID> {
-        Set(activeSessions.map(\.id))
+    private func savedSessionRow(_ workspace: SavedWorkspace) -> some View {
+        let problem = notices.backendProblems[workspace.backend]
+        let unavailableReason = discovery.unavailableReason(of: workspace.locator)
+        return Button {
+            if problem?.isFixedByPath == true {
+                onEditServer(server.id)
+            } else {
+                onConnect(workspace.id)
+            }
+        } label: {
+            SessionLibraryRow(
+                server: server,
+                workspace: workspace,
+                runtimeState: activeSession(for: workspace.id)?.runtimeState,
+                subtitleMode: .lastOpenedOnly,
+                problem: problem,
+                unavailableReason: unavailableReason,
+                agentDot: agentDot(RemoteSessionIdentity(serverID: server.id, locator: workspace.locator))
+            )
+            .accessibilityIdentifier("library.session.resume")
+        }
+        .buttonStyle(.plain)
+        .disabled(unavailableReason != nil)
+        .sessionRowActions(rowActions(savedRow(workspace))) { onRowAction($0, savedRow(workspace)) }
+    }
+
+    private func foundSessionRow(_ session: AvailableSessionSwitcherItem) -> some View {
+        Button {
+            onConnectAvailableSession(server.id, session.id.locator)
+        } label: {
+            AvailableServerSessionRow(session: session, agentDot: agentDot(session.id))
+        }
+        .buttonStyle(.plain)
+        .disabled(session.unavailableReason != nil)
+        .accessibilityIdentifier("library.server.available.session")
+        .sessionRowActions(rowActions(SessionRow(session: session.id))) {
+            onRowAction($0, SessionRow(session: session.id))
+        }
+    }
+
+    /// After the rows, when none holds what is typed: the system's word for it.
+    @ViewBuilder
+    private func listEnd(_ list: ServerSessionList) -> some View {
+        if list.findsNothing {
+            ContentUnavailableView.search(text: list.query)
+                .listRowSeparator(.hidden)
+        }
+    }
+
+    /// Why the computer's sessions aren't all listed, after them. Interim: what these rows say and where they go is
+    /// still to be decided.
+    @ViewBuilder
+    private var statusRows: some View {
+        if let failure = notices.herdrCoreFailure {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(failure.message(for: .herdrCore))
+                if let detail = failure.detail {
+                    Text(detail)
+                }
+                Text("Pull down to try again.")
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("library.server.herdr-core.failed")
+        }
+
+        if discovery.isLoading || discovery.isIdle {
+            HStack(spacing: 12) {
+                ProgressView()
+                Text("Checking the server…")
+                    .foregroundStyle(.secondary)
+            }
+            .accessibilityIdentifier("library.server.available.loading")
+        } else if notices.checkFailed {
+            Text("Couldn't check \(server.displayName), so its other sessions aren't listed. Pull down to try again.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("library.server.check-failed")
+        }
+    }
+
+    /// Edit and New Session at the top; at the bottom, the search field, with the kind filter on its left while the
+    /// computer's sessions are of more than one kind. The filter goes before the field, as the kind narrows what the
+    /// search looks through, and away from the field's right end, where the system puts its own close button.
+    @ToolbarContentBuilder
+    private func serverToolbar(_ list: ServerSessionList) -> some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Button {
+                onEditServer(server.id)
+            } label: {
+                Text("Edit")
+            }
+            .accessibilityLabel("Edit Server")
+            .accessibilityIdentifier("library.server.edit")
+        }
+        if #available(iOS 26.0, *) {
+            ToolbarSpacer(.fixed, placement: .topBarTrailing)
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button {
+                onAddWorkspace(server.id)
+            } label: {
+                Image(systemName: "plus")
+            }
+            .accessibilityLabel("New Session")
+            .accessibilityIdentifier("library.server.new-session.toolbar")
+        }
+
+        if !list.kinds.isEmpty {
+            ToolbarItem(placement: .bottomBar) {
+                kindFilter(list)
+            }
+            if #available(iOS 26.0, *) {
+                // Two glass shapes, as Edit and New Session are; next to each other the system draws one.
+                ToolbarSpacer(.fixed, placement: .bottomBar)
+                DefaultToolbarItem(kind: .search, placement: .bottomBar)
+            }
+        }
+    }
+
+    /// A symbol alone, which shows a kind is chosen with a disc in the accent colour: on iOS 26 the image
+    /// `kindFilterOnImage` draws, before it the symbol's filled circle, coloured by the tint. The look is the label's, in the
+    /// button's one style: on iOS 26 a toolbar button restyled while its own menu closes keeps its old look until the
+    /// bar next redraws, while a new label shows as the pick lands.
+    private func kindFilter(_ list: ServerSessionList) -> some View {
+        let isOn = list.kind != nil
+        return Menu {
+            Picker("Kind", selection: $chosenKind.animation()) {
+                Text("All")
+                    .tag(SessionBackend?.none)
+                ForEach(list.kinds, id: \.self) { kind in
+                    Text(kind.kindName)
+                        .tag(Optional(kind))
+                }
+            }
+        } label: {
+            if !isOn {
+                Label("Filter", systemImage: "line.3.horizontal.decrease")
+            } else if #available(iOS 26.0, *) {
+                Label {
+                    Text("Filter")
+                } icon: {
+                    Image(uiImage: kindFilterOnImage(isDark: colorScheme == .dark, textSize: dynamicTypeSize))
+                }
+            } else {
+                Label("Filter", systemImage: "line.3.horizontal.decrease.circle.fill")
+            }
+        }
+        .tint(isOn ? RemuxAccent.fill : nil)
+        .accessibilityValue(list.kind?.kindName ?? "All")
+        .accessibilityIdentifier("library.server.filter")
+    }
+
+    /// The kind by its full name, as in the filter's menu: unlike a row, neither has the kind's icon beside it.
+    private func searchPrompt(_ kind: SessionBackend?) -> String {
+        kind.map { "Search \($0.kindName) sessions" } ?? "Search sessions"
     }
 
     private func activeSession(for workspaceID: SavedWorkspace.ID) -> ActiveTerminalSession? {
@@ -1874,15 +1929,6 @@ private struct ServerDetailView: View {
 
     private func savedRow(_ workspace: SavedWorkspace) -> SessionRow {
         SessionRow(session: RemoteSessionIdentity(serverID: server.id, locator: workspace.locator), saved: workspace.id)
-    }
-
-    private var visibleWorkspaces: [SavedWorkspace] {
-        guard !showsAllWorkspaces else { return workspaces }
-        return Array(workspaces.prefix(Self.collapsedWorkspaceCount))
-    }
-
-    private var inlineAvailableSessions: [AvailableSessionSwitcherItem] {
-        Array(availableSessions.prefix(Self.maximumInlineAvailableSessionCount))
     }
 
     /// At the top: nothing on the server can be checked until the key is reviewed. A key seen for the first
@@ -1931,6 +1977,8 @@ private func sshHostKeyTrustMessage(for challenge: SSHHostKeyTrustChallenge) -> 
     return "Trust only if this fingerprint matches \(challenge.host):\n\n\(fingerprint)"
 }
 
+/// A session its computer lists that this phone never opened, as a computer's page shows it: its kind's word alone, or
+/// after it whatever Herdr says of it, stopped or unavailable with Herdr's reason.
 private struct AvailableServerSessionRow: View {
     let session: AvailableSessionSwitcherItem
     /// A Herdr core space's most urgent agent.
@@ -1940,11 +1988,9 @@ private struct AvailableServerSessionRow: View {
         session.name
     }
 
-    /// The logo tells the kind, and so does the word leading the line; a Herdr session can be listed while stopped, or
-    /// unavailable with Herdr's reason.
-    private var detail: String {
+    private var detail: String? {
         if let reason = session.unavailableReason { return "Unavailable: \(reason)" }
-        return session.isRunning ? "On the server" : "Stopped"
+        return session.isRunning ? nil : "Stopped"
     }
 
     var body: some View {
@@ -1955,7 +2001,7 @@ private struct AvailableServerSessionRow: View {
             VStack(alignment: .leading, spacing: 4) {
                 SessionRowName(name: sessionName, agentDot: agentDot)
                     .truncationMode(.middle)
-                Text(backend.rowLine([detail]))
+                Text(backend.rowLine(detail.map { [$0] } ?? []))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .rowLineLimit(2)
@@ -1974,71 +2020,56 @@ private struct AvailableServerSessionRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
-            "\(sessionName), \(backend.kindName), \(detail)"
-                + (agentDot.map { ", agent \($0.status.word)" } ?? "")
+            ([sessionName, backend.kindName] + [detail, agentDot.map { "agent \($0.status.word)" }].compactMap { $0 })
+                .joined(separator: ", ")
         )
         .accessibilityHint(session.unavailableReason == nil ? "Add this session to Remux" : "")
         .accessibilityAddTraits(session.unavailableReason == nil ? .isButton : [])
     }
 }
 
-private struct ServerAvailableSessionsView: View {
-    let sessions: [AvailableSessionSwitcherItem]
-    let onSelect: (SessionLocator) -> Void
-    let agentDot: (RemoteSessionIdentity) -> HerdrCoreAgentStore.Dot?
-    let rowActions: (SessionRow) -> SessionRowActions
-    let onRowAction: (SessionRowAction, SessionRow) -> Void
+/// Where a session row's name starts on Home and a computer's page: past the kind's icon (30 pt) and the row's 12 pt
+/// gap. A row that ends such a list starts its words there too.
+private let librarySessionNameInset: CGFloat = 30 + 12
 
-    @State private var query = ""
-
-    var body: some View {
-        List {
-            Section {
-                ForEach(filteredSessions) { session in
-                    Button {
-                        onSelect(session.id.locator)
-                    } label: {
-                        AvailableServerSessionRow(session: session, agentDot: agentDot(session.id))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(session.unavailableReason != nil)
-                    .accessibilityIdentifier("library.server.available.result")
-                    .sessionRowActions(rowActions(SessionRow(session: session.id))) {
-                        onRowAction($0, SessionRow(session: session.id))
-                    }
-                }
-
-                if filteredSessions.isEmpty {
-                    ContentUnavailableView.search(text: query)
-                        .listRowSeparator(.hidden)
-                }
-            }
-            .libraryHomeListRowSurface()
-        }
-        .listStyle(.insetGrouped)
-        .libraryHomeGroupedScrollBackground()
-        .navigationTitle("Available Sessions")
-        .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $query, prompt: "Search sessions")
-    }
-
-    private var filteredSessions: [AvailableSessionSwitcherItem] {
-        guard !query.isEmpty else { return sessions }
-        return sessions.filter {
-            $0.name.localizedCaseInsensitiveContains(query)
+/// The kind filter's "on" on iOS 26: a disc in the accent colour with the filter's lines in white, as the bordered
+/// prominent fill draws a chosen toolbar button. 38 pt across, the largest a toolbar draws a label's image (a larger one
+/// is drawn smaller), laid out as 36 pt so the glass button keeps its size. The lines are the size the toolbar draws the
+/// symbol when off, which grows with the text size up to Extra Extra Large, so they don't change size. Drawn in its own
+/// colours: the toolbar draws a label's symbol, and a view drawn under it, in one colour of its own.
+private func kindFilterOnImage(isDark: Bool, textSize: DynamicTypeSize) -> UIImage {
+    let diameter: CGFloat = 38
+    let size = CGSize(width: diameter, height: diameter)
+    let fill = RemuxAccent.uiFill.resolvedColor(with: UITraitCollection(userInterfaceStyle: isDark ? .dark : .light))
+    let lineSize = UIImage.SymbolConfiguration(textStyle: .body, scale: .large)
+        .withTraitCollection(UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(min(textSize, .xxLarge))))
+    let lines = UIImage(systemName: "line.3.horizontal.decrease", withConfiguration: lineSize)?
+        .withTintColor(RemuxAccent.uiOnFill, renderingMode: .alwaysOriginal)
+    return UIGraphicsImageRenderer(size: size).image { _ in
+        fill.setFill()
+        UIBezierPath(ovalIn: CGRect(origin: .zero, size: size)).fill()
+        if let lines {
+            lines.draw(at: CGPoint(x: (diameter - lines.size.width) / 2, y: (diameter - lines.size.height) / 2))
         }
     }
+    .withRenderingMode(.alwaysOriginal)
+    .withAlignmentRectInsets(UIEdgeInsets(top: 1, left: 1, bottom: 1, right: 1))
 }
 
-struct DisclosureRowLabel: View {
-    let title: String
-    let systemImage: String
+/// The row that ends a capped list of sessions: "Show All", and "Show Less" once all show. In the accent colour, at the
+/// size of a row's second line, from where the rows' names start, as every such row reads.
+struct SessionListExpandLabel: View {
+    let isExpanded: Bool
+    /// Where the list's session names start, from the row's content edge.
+    let nameInset: CGFloat
 
     var body: some View {
-        Label(title, systemImage: systemImage)
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(.secondary)
+        Text(isExpanded ? "Show Less" : "Show All")
+            .font(.footnote)
+            .foregroundStyle(RemuxAccent.fill)
+            .padding(.leading, nameInset)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
     }
 }
 
@@ -2250,8 +2281,7 @@ private struct SessionLibraryRow: View {
 
 private struct ServerLibraryRow: View {
     let server: SavedServer
-    let sessionCount: Int
-    let connectedSessionCount: Int
+    let summary: String
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -2267,10 +2297,10 @@ private struct ServerLibraryRow: View {
                     .lineLimit(1)
 
                 // The counts alone: the address is on the computer's page.
-                Text(serverSummary(sessionCount: sessionCount, connectedSessionCount: connectedSessionCount))
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .rowLineLimit(1)
+                Text(summary)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .rowLineLimit(1)
             }
 
             Spacer(minLength: 0)
@@ -2278,18 +2308,6 @@ private struct ServerLibraryRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
-}
-
-private func serverSummary(sessionCount: Int, connectedSessionCount: Int) -> String {
-    var parts = [
-        "\(sessionCount) \(sessionCount == 1 ? "session" : "sessions")"
-    ]
-
-    if connectedSessionCount > 0 {
-        parts.append("\(connectedSessionCount) connected")
-    }
-
-    return parts.joined(separator: " · ")
 }
 
 private struct TerminalSettingsView: View {
