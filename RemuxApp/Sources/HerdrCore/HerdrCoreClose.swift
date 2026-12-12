@@ -329,43 +329,53 @@ struct HerdrCoreCloseQuestion: Equatable, Sendable {
     /// For a pane's close, the pane as its tile names it.
     var pane: String? = nil
 
-    /// The question, in the words of the neighbouring sessions' (`HerdrCloseConfirmation.dialog`): what closes, and how
-    /// many programs end with it. A space is a session, as Remux calls what runs under a computer of every kind.
+    /// The question, in the shape of every close's: the title names what closes, the message says only what happens,
+    /// with how many programs end, which can be more than the screen shows, and the button is the verb. A space is a
+    /// session, as Remux calls what runs under a computer of every kind, and closing it, or a terminal in no space, is a
+    /// session's Delete (`SessionDeleteQuestion`).
     var confirmation: GhosttyCloseConfirmation {
-        let programs = Self.counted(plan.ends.count, "program")
-        let ending = plan.ends.isEmpty ? "" : ", and \(programs) will end"
+        let programs = plan.ends.count
         switch plan.scope {
         case .space(let name, let tabs):
-            return GhosttyCloseConfirmation(
-                title: "Close Session?",
-                message: "“\(name)” and \(tabs == 1 ? "its tab" : "its \(tabs) tabs") will close\(ending).",
-                action: "Close Session"
-            )
+            let closing = tabs == 1 ? "Its tab will close" : "Its \(tabs) tabs will close"
+            let ending = switch programs {
+            case 0: ""
+            case 1: ", and the program in it will end"
+            default: ", and \(programs) programs will end"
+            }
+            return GhosttyCloseConfirmation(title: "Delete “\(name)”?", message: closing + ending + ".", action: "Delete")
         case .tab(let name, let number):
             return GhosttyCloseConfirmation(
-                title: "Close Tab?",
-                message: "\(name.isEmpty ? "Tab \(number)" : "“\(name)”") will close\(ending).",
-                action: "Close Tab"
+                title: name.isEmpty ? "Close Tab \(number)?" : "Close “\(name)”?",
+                message: Self.ending(programs),
+                action: "Close"
             )
         case .pane:
             return GhosttyCloseConfirmation(
-                title: "Close Pane?",
-                message: "\(pane.map { "“\($0)”" } ?? "The pane") will close\(ending).",
-                action: "Close Pane"
+                title: pane.map { "Close “\($0)”?" } ?? "Close Pane?",
+                message: Self.ending(programs),
+                action: "Close"
             )
         case .terminal(let name):
-            let others = plan.ends.count - 1
+            let started = switch programs - 1 {
+            case ...0: ""
+            case 1: ", with the program it started"
+            case let others: ", with the \(others) programs it started"
+            }
             return GhosttyCloseConfirmation(
-                title: "Close Session?",
-                message: others > 0
-                    ? "“\(name)” and \(Self.counted(others, "program")) it started will end."
-                    : "“\(name)” will end.",
-                action: "Close Session"
+                title: "Delete “\(name)”?",
+                message: "This session will end\(started).",
+                action: "Delete"
             )
         }
     }
 
-    private static func counted(_ count: Int, _ noun: String) -> String {
-        count == 1 ? "1 \(noun)" : "\(count) \(noun)s"
+    /// A tab's or pane's programs that end with it; nothing to say when none do.
+    private static func ending(_ programs: Int) -> String {
+        switch programs {
+        case 0: ""
+        case 1: "The program in it will end."
+        default: "\(programs) programs will end."
+        }
     }
 }

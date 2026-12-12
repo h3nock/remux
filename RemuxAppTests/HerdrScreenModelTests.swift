@@ -7509,9 +7509,9 @@ extension HerdrScreenModelTests {
         ))
         try await harness.waitUntil("Herdr's question didn't reach the user") { adapter.askedCloseConfirmation != nil }
         XCTAssertEqual(adapter.askedCloseConfirmation, GhosttyCloseConfirmation(
-            title: "Close Workspace?",
-            message: "“beta” and its 2 tabs and 3 panes will close.",
-            action: "Close Workspace"
+            title: "Close “beta”?",
+            message: "Its 2 tabs and 3 panes will close.",
+            action: "Close"
         ))
         XCTAssertEqual(harness.model.askedCloseConfirmation?.request, .close(.workspace("w2"), group: false))
         if case .commandFailure = adapter.terminalScreenPresentationProjection.statusOverlay {
@@ -7552,9 +7552,9 @@ extension HerdrScreenModelTests {
         ))
         try await harness.waitUntil("beta's other tab didn't close") { harness.model.places.outline?.workspace("w2")?.tabs.count == 1 }
         XCTAssertEqual(try betaTab().closeConfirmation, GhosttyCloseConfirmation(
-            title: "Close Workspace?",
-            message: "“beta” and its 1 tab and 1 pane will close.",
-            action: "Close Workspace"
+            title: "Close “beta”?",
+            message: "Its tab and pane will close.",
+            action: "Close"
         ))
         XCTAssertEqual(adapter.closeTopLevel(try betaTab().id), .queued)
         let close = try await nextWrite(session.bridge, from: &index, command)

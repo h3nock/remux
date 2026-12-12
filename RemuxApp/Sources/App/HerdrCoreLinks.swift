@@ -102,6 +102,14 @@ final class HerdrCoreLinks {
         return entry.link
     }
 
+    /// Uses the server's link, as `use(_:)` does, and returns it once it lists or fails: for a request that needs core's
+    /// listing first, from a screen that doesn't hold the link. A link that fails stays failed, as a use leaves it.
+    func useListed(_ serverID: SavedServer.ID) async -> HerdrCoreLink {
+        let link = use(serverID)
+        await settled(serverID)
+        return link
+    }
+
     /// The server's link now, while something uses it.
     func link(_ serverID: SavedServer.ID) -> HerdrCoreLink? {
         entries[serverID]?.link

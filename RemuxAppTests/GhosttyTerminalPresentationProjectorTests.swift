@@ -884,9 +884,9 @@ final class GhosttyTerminalPresentationProjectorTests: XCTestCase {
         }
         let id = UUID()
         let lastTab = GhosttyCloseConfirmation(
-            title: "Close Workspace?",
-            message: "“web” and its 1 tab and 1 pane will close.",
-            action: "Close Workspace"
+            title: "Close “web”?",
+            message: "Its tab and pane will close.",
+            action: "Close"
         )
         var removal = GhosttyTileRemoval<GhosttyWindowSelectionSheetRenderProjection.Window>()
 
@@ -904,7 +904,7 @@ final class GhosttyTerminalPresentationProjectorTests: XCTestCase {
     /// A tile that goes while its question is up, as when another client closes it, takes the question with it,
     /// so nothing is left to agree to; a question about a tile still listed stays.
     func testATileThatGoesTakesItsRemovalQuestionWithIt() {
-        let lastTab = GhosttyCloseConfirmation(title: "Close Workspace?", message: "“web” will close.", action: "Close Workspace")
+        let lastTab = GhosttyCloseConfirmation(title: "Close “web”?", message: "Its tab and pane will close.", action: "Close")
         let id = UUID()
         let other = UUID()
         let tab = GhosttyWindowSelectionSheetRenderProjection.Window(

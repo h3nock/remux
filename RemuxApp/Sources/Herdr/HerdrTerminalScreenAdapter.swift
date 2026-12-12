@@ -862,24 +862,27 @@ extension HerdrTerminalScreenAdapter: GhosttyTerminalScreenModeling {
 }
 
 extension HerdrCloseConfirmation {
-    /// The question the selection sheets ask: the workspace closes with its tabs and panes, or a worktree
-    /// group's root with its other workspaces.
+    /// The question the selection sheets ask, in the shape of every close's: the workspace closes with its tabs and
+    /// panes, or a worktree group's root with its other workspaces.
     var dialog: GhosttyCloseConfirmation {
         func counted(_ count: Int, _ noun: String) -> String {
             count == 1 ? "1 \(noun)" : "\(count) \(noun)s"
         }
-        let contents = "\(counted(tabCount, "tab")) and \(counted(paneCount, "pane"))"
         guard closesGroup else {
+            func its(_ count: Int, _ noun: String) -> String {
+                count == 1 ? noun : "\(count) \(noun)s"
+            }
             return GhosttyCloseConfirmation(
-                title: "Close Workspace?",
-                message: "“\(label)” and its \(contents) will close.",
-                action: "Close Workspace"
+                title: "Close “\(label)”?",
+                message: "Its \(its(tabCount, "tab")) and \(its(paneCount, "pane")) will close.",
+                action: "Close"
             )
         }
+        let others = otherWorkspaceCount == 1 ? "other workspace" : "\(otherWorkspaceCount) other workspaces"
         return GhosttyCloseConfirmation(
             title: "Close Worktree Group?",
-            message: "“\(label)” and its \(counted(otherWorkspaceCount, "other workspace")) will close, with \(contents).",
-            action: "Close Worktree Group"
+            message: "“\(label)” and its \(others) will close, with \(counted(tabCount, "tab")) and \(counted(paneCount, "pane")).",
+            action: "Close"
         )
     }
 }

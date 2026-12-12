@@ -137,7 +137,7 @@ final class HerdrCoreCloseTests: XCTestCase {
         ))
         XCTAssertEqual(lone.scope, .space(name: "web", tabs: 1))
         XCTAssertEqual(lone.edit, .removeSpace(id: "s2"))
-        XCTAssertEqual(HerdrCoreCloseQuestion(plan: lone).confirmation.message, "“web” and its tab will close, and 1 program will end.")
+        XCTAssertEqual(HerdrCoreCloseQuestion(plan: lone).confirmation.message, "Its tab will close, and the program in it will end.")
     }
 
     /// A pane that is its tab's last closes the tab; a terminal its labels placed is a pane there, and so is a mod.
@@ -238,17 +238,20 @@ final class HerdrCoreCloseTests: XCTestCase {
 
     func testTheQuestionSaysWhatClosesAndHowManyProgramsEnd() throws {
         XCTAssertEqual(HerdrCoreCloseQuestion(plan: try Self.plan(.space("s1"))).confirmation, GhosttyCloseConfirmation(
-            title: "Close Session?", message: "“api” and its 2 tabs will close, and 6 programs will end.", action: "Close Session"
+            title: "Delete “api”?", message: "Its 2 tabs will close, and 6 programs will end.", action: "Delete"
         ))
-        XCTAssertEqual(HerdrCoreCloseQuestion(plan: try Self.plan(.tab(id: "b", holding: "t7"))).confirmation.message,
-                       "“build” will close, and 2 programs will end.")
-        XCTAssertEqual(HerdrCoreCloseQuestion(plan: try Self.plan(.pane("t5"))).confirmation.message,
-                       "Tab 1 will close, and 1 program will end.")
+        XCTAssertEqual(HerdrCoreCloseQuestion(plan: try Self.plan(.tab(id: "b", holding: "t7"))).confirmation, GhosttyCloseConfirmation(
+            title: "Close “build”?", message: "2 programs will end.", action: "Close"
+        ))
+        XCTAssertEqual(HerdrCoreCloseQuestion(plan: try Self.plan(.pane("t5"))).confirmation, GhosttyCloseConfirmation(
+            title: "Close Tab 1?", message: "The program in it will end.", action: "Close"
+        ))
         XCTAssertEqual(HerdrCoreCloseQuestion(plan: try Self.plan(.pane("t7")), pane: "api").confirmation, GhosttyCloseConfirmation(
-            title: "Close Pane?", message: "“api” will close, and 1 program will end.", action: "Close Pane"
+            title: "Close “api”?", message: "The program in it will end.", action: "Close"
         ))
+        XCTAssertEqual(HerdrCoreCloseQuestion(plan: try Self.plan(.pane("t7"))).confirmation.title, "Close Pane?")
         XCTAssertEqual(HerdrCoreCloseQuestion(plan: try Self.plan(.pane("t9"))).confirmation, GhosttyCloseConfirmation(
-            title: "Close Session?", message: "“loose” and 1 program it started will end.", action: "Close Session"
+            title: "Delete “loose”?", message: "This session will end, with the program it started.", action: "Delete"
         ))
     }
 

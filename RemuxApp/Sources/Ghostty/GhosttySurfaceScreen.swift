@@ -673,7 +673,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                     .remuxSheetPresentationBackground()
                     .ghosttyTerminalChromePresentation(presentation.terminalTheme.terminalChromeColorScheme)
             }
-            .ghosttyCloseConfirmationDialog(selectionSheet == nil ? askedCloseQuestion : nil)
+            .ghosttyCloseQuestionAlert(selectionSheet == nil ? askedCloseQuestion : nil)
             .sheet(isPresented: $isShortcutsSettingsPresented) {
                 ShortcutsSettingsSheet(store: shortcutStore)
                     .presentationDetents([.large])
