@@ -422,6 +422,127 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertNotEqual(harness.model.terminalReveal, first, "a new one")
     }
 
+    /// The computer's page holds its core link and puts dots on its rows, and Home, the Sessions sheet's dots and the
+    /// terminal's Home button show none of its agents; a core session of it open, they show them all, a space not
+    /// open too; disconnected, they go while the page keeps its dots.
+    func testHomeShowsACoreComputersAgentsOnlyWhileOneOfItsSessionsIsOpen() async throws {
+        let pair = makePasswordBackedServer()
+        let layout = #"{"spaces":[{"id":"s1","name":"work","tabs":[]},{"id":"s2","name":"web","tabs":[]}]}"#
+        let harness = makeHarness(
+            servers: [pair.server],
+            identities: [pair.identity],
+            herdrCoreBridgeOpener: { _, _, _ in
+                try await Self.herdrCore(layout: layout, terminals: [
+                    HerdrCoreComputerAgentsTests.record("t1", word: "blocked", space: "s1"),
+                    HerdrCoreComputerAgentsTests.record("t2", word: "working", space: "s2"),
+                ])
+            }
+        )
+        let model = harness.model
+        let serverID = pair.server.id
+        try await harness.credentialHelper.savePassword("secret", for: serverID)
+        await model.load()
+        await model.refreshSessionsAndWait(for: serverID)
+        let page = Task { await model.holdHerdrCore(on: serverID) }
+        addTeardownBlock { page.cancel() }
+        let listed = await waitUntil { model.herdrCoreAgents.computers[serverID]?.agents["t2"] != nil }
+        XCTAssertTrue(listed, "the page's link didn't list the agents")
+        let spaces = model.sessionDiscovery(for: serverID).herdrCore.sessions
+        let work = try XCTUnwrap(spaces.first { $0.name == "work" }).locator(on: .herdrCore)
+        let web = try XCTUnwrap(spaces.first { $0.name == "web" }).locator(on: .herdrCore)
+        let pageDot = { model.herdrCoreAgents.dot(of: work.core, on: serverID)?.status }
+        let sheetDot = { model.herdrCoreAgentDot(of: RemoteSessionIdentity(serverID: serverID, locator: web))?.status }
+        XCTAssertEqual(pageDot(), .blocked)
+        XCTAssertEqual(model.herdrCoreAgents.computers(openIn: model.activeSessions), [:], "Home")
+        XCTAssertNil(sheetDot(), "the Sessions sheet")
+        XCTAssertNil(model.waitingAgentStatus, "the Home button")
+
+        await model.connectToDiscoveredSession(work, on: serverID)
+        let session = try XCTUnwrap(model.activeSessions.first)
+        let shown = model.herdrCoreAgents.computers(openIn: model.activeSessions)
+        XCTAssertEqual(shown[serverID]?.agents.agents.map(\.address), ["t1", "t2"])
+        XCTAssertEqual(sheetDot(), .working, "a space not open")
+        XCTAssertEqual(model.herdrCoreAgentDot(ofSession: session.id)?.status, .blocked, "the sheet's row of the session")
+
+        model.disconnectActiveSession(session.id)
+        XCTAssertEqual(model.herdrCoreAgents.computers(openIn: model.activeSessions), [:], "Home")
+        XCTAssertNil(sheetDot(), "the Sessions sheet")
+        XCTAssertNotNil(model.library.workspace(id: session.id), "a recent session")
+        XCTAssertNil(model.herdrCoreAgentDot(ofSession: session.id), "the sheet's recent row")
+        XCTAssertNil(model.waitingAgentStatus, "the Home button")
+        XCTAssertEqual(pageDot(), .blocked, "the page's dot stays")
+    }
+
+    /// A core computer's agents are announced only while a core session of it is open, as they show: an agent blocked
+    /// while only its page holds the link gets no banner or vibration, nor a late one once a session opens, and shows
+    /// blocked in the lists; with a session open the next one is announced; and a banner waiting its turn when the
+    /// session closes, the page still showing, goes unshown.
+    func testACoreComputersAlertsShowOnlyWhileOneOfItsSessionsIsOpen() async throws {
+        let pair = makePasswordBackedServer()
+        let layout = #"{"spaces":[{"id":"s1","name":"work","tabs":[]},{"id":"s2","name":"web","tabs":[]}]}"#
+        let transports = HerdrCoreTransports()
+        let harness = makeHarness(
+            servers: [pair.server],
+            identities: [pair.identity],
+            herdrCoreBridgeOpener: { _, _, _ in
+                let core = try await Self.herdrCore(layout: layout, terminals: [
+                    HerdrCoreComputerAgentsTests.record("t1", word: "working", space: "s1"),
+                    HerdrCoreComputerAgentsTests.record("t2", word: "working", space: "s2"),
+                    HerdrCoreComputerAgentsTests.record("t3", word: "working", space: "s2"),
+                    HerdrCoreComputerAgentsTests.record("t4", word: "working", space: "s2"),
+                ])
+                await transports.append(core)
+                return core
+            }
+        )
+        let model = harness.model
+        let serverID = pair.server.id
+        let recorder = VibrationRecorder()
+        model.herdrNotifications.vibrate = { recorder.alerts.append($0) }
+        try await harness.credentialHelper.savePassword("secret", for: serverID)
+        await model.load()
+        await model.refreshSessionsAndWait(for: serverID)
+        let page = Task { await model.holdHerdrCore(on: serverID) }
+        addTeardownBlock { page.cancel() }
+        let listed = await waitUntil { model.herdrCoreAgents.computers[serverID]?.agents["t4"] != nil }
+        XCTAssertTrue(listed, "the page's link didn't list the agents")
+        let last = await transports.last
+        let core = try XCTUnwrap(last)
+        func blocked(_ terminal: String, seq: UInt64) async -> Bool {
+            let event = CoreTest.event(seq, terminal: terminal, data: #"{"status":{"app":"claude-code","state":"blocked"}}"#)
+            await core.serve(CoreTest.frame(3, event))
+            return await waitUntil(timeout: 3) {
+                model.herdrCoreAgents.computers[serverID]?.agents[terminal]?.state.status == .blocked
+            }
+        }
+
+        let pageOnly = await blocked("t2", seq: 6)
+        XCTAssertTrue(pageOnly, "the page's link didn't hear t2")
+        XCTAssertNil(model.herdrNotifications.banner, "announced with only the page holding the link")
+        let work = try XCTUnwrap(model.sessionDiscovery(for: serverID).herdrCore.sessions.first { $0.name == "work" })
+            .locator(on: .herdrCore)
+        await model.connectToDiscoveredSession(work, on: serverID)
+        let session = try XCTUnwrap(model.activeSessions.first)
+        let late = await waitUntil(timeout: 1.5) { model.herdrNotifications.banner != nil }
+        XCTAssertFalse(late, "a late banner once the session opened")
+        XCTAssertEqual(recorder.alerts, [])
+        XCTAssertEqual(model.herdrCoreAgents.computer(serverID, openIn: model.activeSessions)?.agents["t2"]?.state.status, .blocked)
+
+        let open = await blocked("t3", seq: 7)
+        XCTAssertTrue(open)
+        let shown = await waitUntil(timeout: 3) { model.herdrNotifications.banner?.notification.paneID == "t3" }
+        XCTAssertTrue(shown, "no banner with a session open")
+        let banner = try XCTUnwrap(model.herdrNotifications.banner)
+        XCTAssertEqual(recorder.alerts, [try XCTUnwrap(banner.alert)])
+
+        let behind = await blocked("t4", seq: 8)
+        XCTAssertTrue(behind)
+        model.disconnectActiveSession(session.id)
+        model.herdrNotifications.dismiss(banner.id)
+        XCTAssertNil(model.herdrNotifications.banner, "t4's banner showed with no session open")
+        XCTAssertEqual(recorder.alerts.count, 1)
+    }
+
     /// A Herdr core session whose connection dropped, on a server that can't be reached yet, waits longer between
     /// tries; the network becoming usable again tries at once.
     func testANetworkThatComesBackTriesAWaitingHerdrCoreLinkAtOnce() async throws {

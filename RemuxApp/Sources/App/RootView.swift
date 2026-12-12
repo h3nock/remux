@@ -807,7 +807,6 @@ private struct RemuxWorkspaceShell: View {
                 onRowAction: performSessionRowAction,
                 herdrAgents: model.herdrAgents(of:),
                 herdrCoreAgents: model.herdrCoreAgents,
-                herdrCoreListedAgentDot: model.herdrCoreAgentDot(of:),
                 onOpenHerdrAgent: model.openHerdrAgent,
                 onPinHerdrCoreAgent: { entry, pinned in
                     guard case .computer(let serverID) = entry.session.id else { return }
@@ -1187,10 +1186,10 @@ private struct ConnectionLibraryView: View {
     let onRowAction: (SessionRowAction, SessionRow) -> Void
     /// An open Herdr session's agents, which Home follows as they change.
     let herdrAgents: (SavedWorkspace.ID) -> HerdrAgentPresentation?
-    /// The agents of each computer whose Herdr core a screen holds, which Home follows as they change.
+    /// The agents of each computer whose Herdr core link something holds, which Home follows as they change: Home shows
+    /// those of a computer with a core session open (`HerdrCoreAgentStore.computers(openIn:)`), a computer's page its
+    /// own, for which it holds the link (`HerdrCoreAgentStore.dot(of:on:)`).
     let herdrCoreAgents: HerdrCoreAgentStore
-    /// A Herdr core space's dot, while its computer's agents are followed.
-    let herdrCoreListedAgentDot: (RemoteSessionIdentity) -> HerdrCoreAgentStore.Dot?
     /// Opens an agent from a list: a Herdr session at its pane, a core agent at its terminal.
     let onOpenHerdrAgent: (SessionAgentsProjection.Session, HerdrAgentPresentation.Agent) -> Void
     /// Pins a core agent, or unpins it.
@@ -1212,10 +1211,11 @@ private struct ConnectionLibraryView: View {
             selectedSessionID: nil
         )
 
+        let coreComputers = herdrCoreAgents.computers(openIn: activeSessions)
         let agents = SessionAgentsProjection(
             activeSessions: sessionProjection.activeSessions,
             agents: herdrAgents,
-            computers: herdrCoreAgents.computers
+            computers: coreComputers
         )
 
         Group {
@@ -1224,8 +1224,8 @@ private struct ConnectionLibraryView: View {
             } else {
                 List {
                     agentsSection(agents)
-                    activeSessionsSection
-                    recentSessionsSection
+                    activeSessionsSection(coreComputers)
+                    recentSessionsSection(coreComputers)
                     serversSection(sessionProjection: sessionProjection)
                 }
                 .listStyle(.insetGrouped)
@@ -1332,8 +1332,9 @@ private struct ConnectionLibraryView: View {
         onOpenHerdrAgent(session, agent)
     }
 
+    /// The rows' dots come from `coreComputers`, as the Agents section's agents do.
     @ViewBuilder
-    private var activeSessionsSection: some View {
+    private func activeSessionsSection(_ coreComputers: [SavedServer.ID: HerdrCoreAgentStore.Computer]) -> some View {
         if !sortedActiveSessions.isEmpty {
             Section {
                 ForEach(visibleConnectedSessions) { session in
@@ -1347,9 +1348,7 @@ private struct ConnectionLibraryView: View {
                     } label: {
                         ActiveSessionLibraryRow(
                             session: session,
-                            agentDot: herdrCoreListedAgentDot(
-                                RemoteSessionIdentity(serverID: session.target.server.id, locator: session.target.workspace.locator)
-                            )
+                            agentDot: coreComputers[session.target.server.id]?.dot(of: session.target.workspace.core)
                         )
                         .accessibilityIdentifier("library.active-session.show")
                     }
@@ -1379,7 +1378,7 @@ private struct ConnectionLibraryView: View {
     }
 
     @ViewBuilder
-    private var recentSessionsSection: some View {
+    private func recentSessionsSection(_ coreComputers: [SavedServer.ID: HerdrCoreAgentStore.Computer]) -> some View {
         if !recentWorkspaces.isEmpty {
             Section {
                 ForEach(visibleRecentWorkspaces) { workspace in
@@ -1394,7 +1393,7 @@ private struct ConnectionLibraryView: View {
                                 runtimeState: nil,
                                 subtitleMode: .serverAndLastOpened,
                                 unavailableReason: unavailableReason,
-                                agentDot: herdrCoreListedAgentDot(RemoteSessionIdentity(serverID: server.id, locator: workspace.locator))
+                                agentDot: coreComputers[server.id]?.dot(of: workspace.core)
                             )
                             .accessibilityIdentifier("library.session.resume")
                         }
@@ -1445,8 +1444,7 @@ private struct ConnectionLibraryView: View {
                     ServerLibraryRow(
                         server: server,
                         sessionCount: workspaces.count,
-                        connectedSessionCount: connectedSessionCount(for: server.id),
-                        latestWorkspace: latest
+                        connectedSessionCount: connectedSessionCount(for: server.id)
                     )
                     .padding(.vertical, 4)
                 }
@@ -1607,7 +1605,7 @@ private struct ConnectionLibraryView: View {
             onTrustHostKey: onTrustDiscoveryHostKey,
             rowActions: rowActions,
             onRowAction: onRowAction,
-            agentDot: herdrCoreListedAgentDot
+            agentDot: { herdrCoreAgents.dot(of: $0.locator.core, on: $0.serverID) }
         )
     }
 
@@ -1942,24 +1940,25 @@ private struct AvailableServerSessionRow: View {
         session.name
     }
 
-    /// The logo tells tmux from Herdr; a Herdr session can be listed while stopped, or unavailable with
-    /// Herdr's reason.
+    /// The logo tells the kind, and so does the word leading the line; a Herdr session can be listed while stopped, or
+    /// unavailable with Herdr's reason.
     private var detail: String {
         if let reason = session.unavailableReason { return "Unavailable: \(reason)" }
         return session.isRunning ? "On the server" : "Stopped"
     }
 
     var body: some View {
+        let backend = session.id.locator.backend
         HStack(spacing: 12) {
-            SessionBackendLogo(backend: session.id.locator.backend)
+            SessionBackendLogo(backend: backend)
 
             VStack(alignment: .leading, spacing: 4) {
                 SessionRowName(name: sessionName, agentDot: agentDot)
                     .truncationMode(.middle)
-                Text(detail)
+                Text(backend.rowLine([detail]))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .rowLineLimit(2)
             }
 
             Spacer(minLength: 8)
@@ -1975,7 +1974,7 @@ private struct AvailableServerSessionRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
-            "\(sessionName), \(session.id.locator.backend.displayName), \(detail)"
+            "\(sessionName), \(backend.kindName), \(detail)"
                 + (agentDot.map { ", agent \($0.status.word)" } ?? "")
         )
         .accessibilityHint(session.unavailableReason == nil ? "Add this session to Remux" : "")
@@ -2121,21 +2120,36 @@ private struct ActiveSessionLibraryRow: View {
     /// A Herdr core space's most urgent agent, as its row on Recent and the server's page show it.
     var agentDot: HerdrCoreAgentStore.Dot?
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
+        let backend = session.target.workspace.backend
+        // At accessibility sizes the state goes under the line, whole, rather than squeezing the name and breaking.
+        let stateBelow = typeSize.isAccessibilitySize
         HStack(spacing: 12) {
-            SessionBackendLogo(backend: session.target.workspace.backend)
+            SessionBackendLogo(backend: backend)
 
             VStack(alignment: .leading, spacing: 4) {
                 SessionRowName(name: session.target.workspace.sessionName, agentDot: agentDot)
-                Text(session.target.server.displayName)
+                // The icon says the kind to VoiceOver.
+                Text(backend.rowLine([session.target.server.displayName]))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .rowLineLimit(1)
+                    .accessibilityLabel(session.target.server.displayName)
+
+                if stateBelow {
+                    TerminalRuntimeStateIndicator(state: session.runtimeState)
+                }
             }
 
             Spacer()
 
-            TerminalRuntimeStateIndicator(state: session.runtimeState)
+            if !stateBelow {
+                // Whole: the name gives way.
+                TerminalRuntimeStateIndicator(state: session.runtimeState)
+                    .fixedSize()
+            }
 
             Image(systemName: "chevron.right")
                 .font(.caption.weight(.semibold))
@@ -2165,7 +2179,11 @@ private struct SessionLibraryRow: View {
     /// A Herdr core space's most urgent agent, while its computer's agents are followed.
     var agentDot: HerdrCoreAgentStore.Dot?
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
+        // At accessibility sizes the state goes under the line, whole, rather than squeezing the name and breaking.
+        let stateBelow = typeSize.isAccessibilitySize
         HStack(spacing: 12) {
             SessionBackendLogo(backend: workspace.backend)
 
@@ -2173,12 +2191,18 @@ private struct SessionLibraryRow: View {
                 SessionRowName(name: workspace.sessionName, agentDot: agentDot)
 
                 subtitle
+
+                if stateBelow, let runtimeState {
+                    TerminalRuntimeStateIndicator(state: runtimeState)
+                }
             }
 
             Spacer()
 
-            if let runtimeState {
+            if !stateBelow, let runtimeState {
+                // Whole: the name gives way.
                 TerminalRuntimeStateIndicator(state: runtimeState)
+                    .fixedSize()
             }
 
             if unavailableReason == nil {
@@ -2193,43 +2217,33 @@ private struct SessionLibraryRow: View {
         .accessibilityElement(children: .combine)
     }
 
+    /// One run of text, as a found session's line is, led by the kind's word. VoiceOver hears the line without the word:
+    /// the icon says the kind.
     @ViewBuilder
     private var subtitle: some View {
         if let unavailableReason {
-            Text("Unavailable: \(unavailableReason)")
+            let line = "Unavailable: \(unavailableReason)"
+            Text(workspace.backend.rowLine([line]))
                 .font(.footnote)
                 .foregroundStyle(.secondary)
-                .lineLimit(2)
+                .rowLineLimit(2)
+                .accessibilityLabel(line)
         } else if let problem {
+            let line = problem.sessionRowLine(for: workspace.backend)
             // Wraps rather than truncates: beside a session's state, "Set path" would be cut off.
-            Text(problem.sessionRowLine(for: workspace.backend))
-                .font(.footnote)
-                .foregroundStyle(.orange)
-                .lineLimit(2)
-        } else {
-            lastOpenedSubtitle
-        }
-    }
-
-    @ViewBuilder
-    private var lastOpenedSubtitle: some View {
-        switch subtitleMode {
-        case .serverAndLastOpened:
-            HStack(spacing: 4) {
-                Text(server.displayName)
-                Text("·")
-                    .accessibilityHidden(true)
-                SessionLastOpenedText(date: workspace.lastOpenedAt)
-            }
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-
-        case .lastOpenedOnly:
-            SessionLastOpenedText(date: workspace.lastOpenedAt)
+            (Text(workspace.backend.rowWord + " · ") + Text(line).foregroundStyle(.orange))
                 .font(.footnote)
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .rowLineLimit(2)
+                .accessibilityLabel(line)
+        } else {
+            let lastOpened = SessionLastOpenedText.value(for: workspace.lastOpenedAt)
+            let parts = subtitleMode == .serverAndLastOpened ? [server.displayName, lastOpened] : [lastOpened]
+            Text(workspace.backend.rowLine(parts))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .rowLineLimit(1)
+                .accessibilityLabel(parts.joined(separator: ", "))
         }
     }
 }
@@ -2238,7 +2252,6 @@ private struct ServerLibraryRow: View {
     let server: SavedServer
     let sessionCount: Int
     let connectedSessionCount: Int
-    let latestWorkspace: SavedWorkspace?
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -2253,16 +2266,11 @@ private struct ServerLibraryRow: View {
                     .font(.headline)
                     .lineLimit(1)
 
-                Text(
-                    server.displayAddress + " · " + serverSummary(
-                        sessionCount: sessionCount,
-                        connectedSessionCount: connectedSessionCount,
-                        latestWorkspace: nil
-                    )
-                )
+                // The counts alone: the address is on the computer's page.
+                Text(serverSummary(sessionCount: sessionCount, connectedSessionCount: connectedSessionCount))
                 .font(.footnote)
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .rowLineLimit(1)
             }
 
             Spacer(minLength: 0)
@@ -2272,21 +2280,13 @@ private struct ServerLibraryRow: View {
     }
 }
 
-private func serverSummary(
-    sessionCount: Int,
-    connectedSessionCount: Int,
-    latestWorkspace: SavedWorkspace?
-) -> String {
+private func serverSummary(sessionCount: Int, connectedSessionCount: Int) -> String {
     var parts = [
         "\(sessionCount) \(sessionCount == 1 ? "session" : "sessions")"
     ]
 
     if connectedSessionCount > 0 {
         parts.append("\(connectedSessionCount) connected")
-    }
-
-    if let latestWorkspace {
-        parts.append("latest \(latestWorkspace.sessionName)")
     }
 
     return parts.joined(separator: " · ")
@@ -3013,12 +3013,7 @@ struct ConnectionSetupView: View {
 
     /// Beside Herdr core, the Herdr TUI is named as such; with two kinds, as before.
     private func kindTitle(_ backend: SessionBackend) -> String {
-        guard newSessionKinds.contains(.herdrCore) else { return backend.displayName }
-        return switch backend {
-        case .tmux: "tmux"
-        case .herdr: "Herdr TUI"
-        case .herdrCore: "Herdr core"
-        }
+        newSessionKinds.contains(.herdrCore) ? backend.kindName : backend.displayName
     }
 
     /// A Herdr core session's name: empty, it is called by its folder, which the field shows.

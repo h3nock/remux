@@ -136,6 +136,17 @@ final class SessionSwitcherProjectionTests: XCTestCase {
         XCTAssertEqual(projection.uncheckedServerIDs, [unreachable.id])
     }
 
+    /// Every row leads its line with its kind's word, short beside the kind's icon, and VoiceOver hears the kind's full
+    /// name.
+    func testRowsLeadWithTheirKindsWord() {
+        let kinds: [SessionBackend] = [.tmux, .herdr, .herdrCore]
+        XCTAssertEqual(kinds.map(\.rowWord), ["tmux", "TUI", "Core"])
+        XCTAssertEqual(kinds.map(\.kindName), ["tmux", "Herdr TUI", "Herdr core"])
+        XCTAssertEqual(SessionBackend.herdrCore.rowLine(["Opened 1h ago"]), "Core · Opened 1h ago")
+        XCTAssertEqual(SessionBackend.tmux.rowLine(["Mac mini", "Opened 3d ago"]), "tmux · Mac mini · Opened 3d ago")
+        XCTAssertEqual(SessionBackend.herdr.rowLine([]), "TUI", "A row with nothing else to say")
+    }
+
     @MainActor
     func testLastOpenedPresentationUsesJustNowForRecentDates() {
         let referenceDate = Date(timeIntervalSince1970: 10_000)

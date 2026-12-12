@@ -87,7 +87,7 @@ final class HerdrCoreAgentStoreTests: XCTestCase {
     }
 
     /// The Home button's dot: blocked while an agent nobody looks at needs the person, else done while one has
-    /// finished, by each agent's own state.
+    /// finished, by each agent's own state; nothing for a computer with no core session open.
     func testTheHomeButtonSaysWhatNobodyIsLookingAt() throws {
         let store = HerdrCoreAgentStore()
         store.follow(mac, serverName: "mac", runtimeState: .connected, listed: try Self.listed([
@@ -96,14 +96,37 @@ final class HerdrCoreAgentStoreTests: XCTestCase {
             Record.record("t3", word: "working", space: "s1"),
             Record.record("t4", word: "blocked", parent: "t3"),
         ]))
-        XCTAssertEqual(store.waitingStatus, .blocked)
+        XCTAssertNil(store.waitingStatus(openIn: []), "only a page holds the link")
+        let open = [session(on: mac, SavedWorkspace(serverID: mac, backend: .herdrCore, sessionName: "api", core: api))]
+        XCTAssertEqual(store.waitingStatus(openIn: open), .blocked)
         let screen = UUID()
         store.look(screen, at: "t1", on: mac)
-        XCTAssertEqual(store.waitingStatus, .done)
+        XCTAssertEqual(store.waitingStatus(openIn: open), .done)
         store.look(screen, at: "t2", on: mac)
-        XCTAssertEqual(store.waitingStatus, .blocked)
+        XCTAssertEqual(store.waitingStatus(openIn: open), .blocked)
         store.drop(mac)
-        XCTAssertNil(store.waitingStatus)
+        XCTAssertNil(store.waitingStatus(openIn: open))
+    }
+
+    /// Only a Herdr core session of the computer itself shows its agents, a terminal's included: a tmux session on a
+    /// computer shows none of its agents, and a core session shows no other computer's.
+    func testOnlyACoreSessionOfTheComputerItselfShowsItsAgents() throws {
+        let store = HerdrCoreAgentStore()
+        let listed = try Self.listed([Record.record("t1", word: "blocked", space: "s1")])
+        store.follow(mac, serverName: "mac", runtimeState: .connected, listed: listed)
+        store.follow(box, serverName: "box", runtimeState: .connected, listed: listed)
+        let tmux = session(on: mac, SavedWorkspace(serverID: mac, sessionName: "base"))
+        XCTAssertEqual(store.computers(openIn: [tmux]), [:])
+
+        let terminal = HerdrCoreSessionID(core: "c0re", place: .terminal("t9"))
+        let alone = session(on: box, SavedWorkspace(serverID: box, backend: .herdrCore, sessionName: "t9", core: terminal))
+        XCTAssertEqual(Set(store.computers(openIn: [tmux, alone]).keys), [box])
+    }
+
+    private func session(on serverID: SavedServer.ID, _ workspace: SavedWorkspace) -> ActiveTerminalSession {
+        let server = SavedServer(id: serverID, displayName: "mac", host: "mac.example.test", username: "me", identityID: UUID())
+        let auth = ResolvedSSHAuth.password(username: "me", password: "secret", identityID: server.identityID, displayLabel: "mac")
+        return ActiveTerminalSession(target: SessionTarget(server: server, workspace: workspace, sshAuth: auth))
     }
 }
 
