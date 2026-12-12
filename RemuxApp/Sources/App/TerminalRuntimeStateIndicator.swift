@@ -1,5 +1,7 @@
 import SwiftUI
 
+/// A session's state as its row says it: the state's word in its colour, without a dot, so a dot on a row always
+/// means an agent.
 struct TerminalRuntimeStateIndicator: View {
     let state: TerminalRuntimeState
 
@@ -8,16 +10,9 @@ struct TerminalRuntimeStateIndicator: View {
     }
 
     var body: some View {
-        HStack(spacing: 4) {
-            Circle()
-                .fill(color)
-                .frame(width: 6, height: 6)
-
-            Text(presentation.label)
-                .font(.caption.weight(.medium))
-        }
-        .foregroundStyle(color)
-        .accessibilityElement(children: .combine)
+        Text(presentation.label)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(color)
     }
 
     private var color: Color {
