@@ -2672,8 +2672,8 @@ final class RemuxAppUITests: XCTestCase {
     private struct LiveHerdrCorePaneConfiguration: Decodable {
         struct Step: Decodable {
             /// capture, server, open, show-all, switcher, disconnect, hold-session, resume-latest, swipe-resume, swipe-row,
-            /// keyboard, type, paste, rotate, harness, expect, gone, tap, home, setting, clipboard, paste-elsewhere, background,
-            /// activate, wait, ready, tabs, panes, pick-tab, pick-pane, close-sheet, flick, drag-hold.
+            /// hold-row, keyboard, type, paste, rotate, harness, expect, gone, tap, home, setting, clipboard, paste-elsewhere, background,
+            /// activate, wait, ready, tabs, panes, pick-tab, pick-pane, close-sheet, pull-sheet, flick, drag-hold.
             let action: String
             let text: String?
             /// The row's identifier for `open`; the server page's available rows by default.
@@ -2873,6 +2873,13 @@ final class RemuxAppUITests: XCTestCase {
                 let target = row(step.id ?? "agents.agent", step)
                 XCTAssertTrue(target.waitForExistence(timeout: 10), "No row for \(step.text ?? "")")
                 target.swipeLeft()
+            case "hold-row":
+                // A row under `id` whose label holds `text` (the `index`th) held until its menu opens, Home's server
+                // row by default; a `tap` then takes an item.
+                let target = row(step.id ?? "library.server.row", step)
+                XCTAssertTrue(target.waitForExistence(timeout: 10), "No row for \(step.text ?? "")")
+                mark("hold")
+                target.press(forDuration: step.seconds ?? 1.2)
             case "no-button":
                 XCTAssertFalse(app.buttons[step.text ?? ""].exists, "Shows a button \(step.text ?? "")")
             case "has-button":
@@ -3062,6 +3069,10 @@ final class RemuxAppUITests: XCTestCase {
                 for close in ["terminal.windows.close", "terminal.panes.close"] where app.buttons[close].exists {
                     app.buttons[close].tap()
                 }
+            case "pull-sheet":
+                // The sheet whose navigation bar is titled `text` pulled down by that bar, as a person closes it.
+                mark("pull")
+                pullSheetDown(titled: step.text ?? "")
             case "preview":
                 // The file path on the terminal's first row held, then Preview from its menu, until the file shows.
                 let screen = app.otherElements["terminal.screen"].firstMatch

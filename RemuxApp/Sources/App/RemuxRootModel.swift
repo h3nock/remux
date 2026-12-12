@@ -2156,17 +2156,18 @@ final class RemuxRootModel: ObservableObject {
         return model
     }
 
-    /// The dot of an open or saved Herdr core session's space, while its computer's agents are followed.
+    /// The dot of an open or saved Herdr core session's space, while a core session of its computer is open
+    /// (`HerdrCoreAgentStore.computer(_:openIn:)`).
     func herdrCoreAgentDot(ofSession workspaceID: SavedWorkspace.ID) -> HerdrCoreAgentStore.Dot? {
         let workspace = RemuxActiveSessionCollection.session(workspaceID, in: activeSessions)?.target.workspace
             ?? library.workspace(id: workspaceID)
         guard let workspace else { return nil }
-        return herdrCoreAgents.dot(of: workspace.core, on: workspace.serverID)
+        return herdrCoreAgents.computer(workspace.serverID, openIn: activeSessions)?.dot(of: workspace.core)
     }
 
     /// The same for a session a server lists.
     func herdrCoreAgentDot(of session: RemoteSessionIdentity) -> HerdrCoreAgentStore.Dot? {
-        herdrCoreAgents.dot(of: session.locator.core, on: session.serverID)
+        herdrCoreAgents.computer(session.serverID, openIn: activeSessions)?.dot(of: session.locator.core)
     }
 
     /// Where the agents of the session on screen come from, whose banners don't name it.
@@ -2181,9 +2182,9 @@ final class RemuxRootModel: ObservableObject {
         herdrModel(of: workspaceID)?.agents
     }
 
-    /// What the terminal's Home button says of the open Herdr sessions' agents and the core agents: blocked while one
-    /// that isn't on screen needs the user, else done while one has finished, else nothing. A session that isn't
-    /// connected counts by its agents' last known states, as the agents' list shows them.
+    /// What the terminal's Home button says of the open Herdr sessions' agents and the core agents Home shows: blocked
+    /// while one that isn't on screen needs the user, else done while one has finished, else nothing. A session that
+    /// isn't connected counts by its agents' last known states, as the agents' list shows them.
     var waitingAgentStatus: TerminalAgentStatus? {
         let herdr = activeSessions.lazy
             .compactMap { session -> TerminalAgentStatus? in
@@ -2192,7 +2193,7 @@ final class RemuxRootModel: ObservableObject {
                 return model.agents.waitingStatus(tabOnScreen: tabOnScreen)
             }
             .max()
-        return [herdr, herdrCoreAgents.waitingStatus].compactMap { $0 }.max()
+        return [herdr, herdrCoreAgents.waitingStatus(openIn: activeSessions)].compactMap { $0 }.max()
     }
 
     private func herdrModel(of workspaceID: SavedWorkspace.ID) -> HerdrScreenModel? {
@@ -2207,7 +2208,8 @@ final class RemuxRootModel: ObservableObject {
         case .session(let workspaceID):
             return herdrModel(of: workspaceID)?.notificationState
         case .computer(let serverID):
-            guard let computer = herdrCoreAgents.computers[serverID] else { return nil }
+            // A banner waiting its turn shows by the rule it came by (`herdrCoreAlerted`).
+            guard let computer = herdrCoreAgents.computer(serverID, openIn: activeSessions) else { return nil }
             let looking = herdrCoreAgents.looking(on: serverID)
             return HerdrNotificationSessionState(
                 isShown: !looking.isEmpty,
@@ -3065,9 +3067,11 @@ final class RemuxRootModel: ObservableObject {
     }
 
     /// A core agent became blocked or finished a turn nobody looked at: its banner at once, as the desktop's toast,
-    /// unless a person is looking at it (`HerdrNotificationPolicy`).
+    /// unless a person is looking at it (`HerdrNotificationPolicy`), and only while a core session of its computer is
+    /// open, as its agents show (`HerdrCoreAgentStore.computer(_:openIn:)`). An alert while none is open is dropped,
+    /// not kept for later: once one opens, the agent shows in the lists as it is.
     private func herdrCoreAlerted(_ serverID: SavedServer.ID, _ alerts: [HerdrCoreAgentAlert]) {
-        guard let computer = herdrCoreAgents.computers[serverID] else { return }
+        guard let computer = herdrCoreAgents.computer(serverID, openIn: activeSessions) else { return }
         for alert in alerts {
             guard let agent = computer.agents[alert.terminal] else { continue }
             let kind: HerdrSemanticNotification.Kind = alert.status == .blocked ? .needsAttention : .finished

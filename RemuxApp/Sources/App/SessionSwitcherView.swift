@@ -211,8 +211,8 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
     let herdrCoreScreen: (SavedWorkspace.ID) -> HerdrCoreTerminalScreenAdapter?
     /// An open Herdr session's agents, which its row follows as they change.
     let herdrAgents: (SavedWorkspace.ID) -> HerdrAgentPresentation?
-    /// An open or saved Herdr core session's space's dot, and a listed one's, while its computer's agents are
-    /// followed: core knows every space's agents, open on this phone or not.
+    /// An open or saved Herdr core session's space's dot, and a listed one's, while a core session of its computer is
+    /// open (`HerdrCoreAgentStore.computer(_:openIn:)`): core knows every space's agents, open on this phone or not.
     var herdrCoreAgentDot: (SavedWorkspace.ID) -> HerdrCoreAgentStore.Dot? = { _ in nil }
     var herdrCoreListedAgentDot: (RemoteSessionIdentity) -> HerdrCoreAgentStore.Dot? = { _ in nil }
 
