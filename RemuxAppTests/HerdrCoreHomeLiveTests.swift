@@ -113,7 +113,7 @@ final class HerdrCoreHomeLiveTests: XCTestCase {
         ])
     }
 
-    /// The server page and its Show All list hold the computer's link while Home's refresh lists through it: one
+    /// Two holders of the computer's link (the server page and New Session) while Home's refresh lists through it: one
     /// run of the program and one subscription for all of them, and none left once all have let go.
     func testUsersOfOneComputerShareOneRunAndOneSubscription() async throws {
         let home = try await makeHome(computers: 1, port: configuration.port, discoversTmuxAndHerdr: true)
@@ -121,7 +121,7 @@ final class HerdrCoreHomeLiveTests: XCTestCase {
         let runsBefore = try await runCount()
         await home.model.load()
         let page = Task { await home.model.holdHerdrCore(on: server.id) }
-        let showAll = Task { await home.model.holdHerdrCore(on: server.id) }
+        let newSession = Task { await home.model.holdHerdrCore(on: server.id) }
         await home.model.refreshSessionsAndWait(for: server.id)
         XCTAssertEqual(home.model.sessionDiscovery(for: server.id).herdrCore.phase, .loaded)
         // A refresh while they're shown lists through the same link.
@@ -139,13 +139,13 @@ final class HerdrCoreHomeLiveTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(300))
         let afterOne = home.bridges.counts
         XCTAssertEqual(afterOne.closed, 0, "one user still holds it")
-        showAll.cancel()
-        await showAll.value
+        newSession.cancel()
+        await newSession.value
         try await until("the bridge closed") { home.bridges.counts.closed == 1 }
         try await until("no connect left on the host") { try await self.connectCount() == 0 }
         evidence([
             "case": "users of one computer",
-            "users": "server page + Show All held, two refreshes",
+            "users": "server page + New Session held, two refreshes",
             "runs": whileShown.runs,
             "connect_processes_while_shown": whileShown.connects,
             "bridges_opened": whileShown.counts.opened,

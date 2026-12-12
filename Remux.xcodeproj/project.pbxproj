@@ -138,6 +138,7 @@
 		49DFC5CE97B43E7843476199 /* herdr-wide-cells-patch-A.s2c.bin in Resources */ = {isa = PBXBuildFile; fileRef = DFE379BEA53B0CDD485B3DC1 /* herdr-wide-cells-patch-A.s2c.bin */; };
 		4A02E9ACE7B1C741CA9DF696 /* GhosttyKeyboardVisibilityProjectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9F00A0064AC2897BDF34495 /* GhosttyKeyboardVisibilityProjectionTests.swift */; };
 		4A960ECB625D7B955C33D594 /* GhosttyEarlierOutput.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9BFC69AEEC72A793889D220 /* GhosttyEarlierOutput.swift */; };
+		4A9948FF559BBEDE963BC8B8 /* ServerSessionList.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C1E1EE1CFE45DDAA0640BEF /* ServerSessionList.swift */; };
 		4B1BFC2CA41F50943401E079 /* direct-terminal-0.9.5-05-keyboard.s2c.bin in Resources */ = {isa = PBXBuildFile; fileRef = 3B9F0C98AD825A4C55CFAA9C /* direct-terminal-0.9.5-05-keyboard.s2c.bin */; };
 		4B6AEF6D7727180D52B7F0CD /* HerdrTerminalEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B9BEDE9AAC2DD4552C28F67 /* HerdrTerminalEngine.swift */; };
 		4C0D8772601563E95EAE47A0 /* SSHPublicKeyInstallerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1E986C5E0A55FCDDE19B140 /* SSHPublicKeyInstallerTests.swift */; };
@@ -163,6 +164,7 @@
 		55FCF706AF91DE6D03F5FAF6 /* TmuxTerminalScreenAdapterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1861094273B802BF30CB94A /* TmuxTerminalScreenAdapterTests.swift */; };
 		56BB24F517CE55F41BB4E0D4 /* TerminalPreviewSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44349A06B1D86FBF3C2CB578 /* TerminalPreviewSession.swift */; };
 		56D604389C15E99CE68079FF /* herdr-16-paste-limit-A.expected.json in Resources */ = {isa = PBXBuildFile; fileRef = C8CA05882306FBBA8FA9A48B /* herdr-16-paste-limit-A.expected.json */; };
+		5720DC4197AF43B9B8D06843 /* ServerSessionListTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B2EC7341290000613DBD0B1 /* ServerSessionListTests.swift */; };
 		5751BD0B48442B452FFECD90 /* direct-terminal-0.9.5-05-keyboard.expected.json in Resources */ = {isa = PBXBuildFile; fileRef = B7A1F7C92422FE2F8D604AEF /* direct-terminal-0.9.5-05-keyboard.expected.json */; };
 		575CA070FFCBB959FDD810F0 /* GhosttyTerminalSurfaceInteractionOutcome.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDB40C9C83785C6930E52ACC /* GhosttyTerminalSurfaceInteractionOutcome.swift */; };
 		581869632D0A9887CF899DDB /* RemuxSSHRootService.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC23D872C331C7574737CCDA /* RemuxSSHRootService.swift */; };
@@ -618,6 +620,7 @@
 		3A30CC244E7E9AB1756DFE6C /* direct-terminal-0.9.5-03-missing.expected.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "direct-terminal-0.9.5-03-missing.expected.json"; sourceTree = "<group>"; };
 		3AD4C7AC962EA4CD349D3E47 /* RemoteProgramCommand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteProgramCommand.swift; sourceTree = "<group>"; };
 		3B1C511196E36EC63A430EB9 /* GhosttyManagedSurface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GhosttyManagedSurface.swift; sourceTree = "<group>"; };
+		3B2EC7341290000613DBD0B1 /* ServerSessionListTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerSessionListTests.swift; sourceTree = "<group>"; };
 		3B9F0C98AD825A4C55CFAA9C /* direct-terminal-0.9.5-05-keyboard.s2c.bin */ = {isa = PBXFileReference; lastKnownFileType = archive.macbinary; path = "direct-terminal-0.9.5-05-keyboard.s2c.bin"; sourceTree = "<group>"; };
 		3BCC60608FA4ECD38CC55FAD /* herdr-02-handshake-no-caps-A.c2s.bin */ = {isa = PBXFileReference; lastKnownFileType = archive.macbinary; path = "herdr-02-handshake-no-caps-A.c2s.bin"; sourceTree = "<group>"; };
 		3DB6E40491C90AD3206B4D86 /* HerdrAgentPresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrAgentPresentationTests.swift; sourceTree = "<group>"; };
@@ -706,6 +709,7 @@
 		6B19046A43739DE9328A3612 /* TmuxScreenModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TmuxScreenModel.swift; sourceTree = "<group>"; };
 		6B657FFBCF25A6A1A77FD231 /* GhosttyAttachmentImagePreviewDataTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GhosttyAttachmentImagePreviewDataTests.swift; sourceTree = "<group>"; };
 		6BD3BC00FC2508092E42EE94 /* direct-terminal-0.9.5-04-exit.s2c.bin */ = {isa = PBXFileReference; lastKnownFileType = archive.macbinary; path = "direct-terminal-0.9.5-04-exit.s2c.bin"; sourceTree = "<group>"; };
+		6C1E1EE1CFE45DDAA0640BEF /* ServerSessionList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerSessionList.swift; sourceTree = "<group>"; };
 		6CB27E23EF802914676A097B /* HerdrCoreConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrCoreConnection.swift; sourceTree = "<group>"; };
 		6CD8C05D9656A439B054E886 /* HerdrBridgeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrBridgeTests.swift; sourceTree = "<group>"; };
 		6D0E4B049771220B0C039E3E /* herdr-13-bell-clipboard-A.expected.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "herdr-13-bell-clipboard-A.expected.json"; sourceTree = "<group>"; };
@@ -1048,6 +1052,7 @@
 				DB62707ACD4905DCE40ECBFA /* RemuxPreparedTransportCoordinator.swift */,
 				D20F57C8C6D3F75E3E07DDC9 /* RemuxRootModel.swift */,
 				0CBF1D7B0CCEAA8D032C1DDC /* RootView.swift */,
+				6C1E1EE1CFE45DDAA0640BEF /* ServerSessionList.swift */,
 				1AE08F62BD5FADB0594EF3D1 /* SessionAgentsList.swift */,
 				17520A66241FDC2E0D415926 /* SessionBackendLogo.swift */,
 				CE0C9CAA350FB7CB4E720FDB /* SessionRowActions.swift */,
@@ -1178,6 +1183,7 @@
 				87358B27991E5D2ECE199ECC /* RemuxSmokeTests.swift */,
 				9586DC1E9C276FB8513E59B4 /* RemuxSSHExecSessionTests.swift */,
 				B1D4A5A563B25A2532C6E58A /* ServerDeletionConfirmationTests.swift */,
+				3B2EC7341290000613DBD0B1 /* ServerSessionListTests.swift */,
 				E6A888A0B73CB09C0E30DEBE /* SessionRowActionsTests.swift */,
 				239B2EF875D42701CDBCC42B /* SessionSwitcherProjectionTests.swift */,
 				379F278CE3B7816DF47696F6 /* SFTPTransferLiveTests.swift */,
@@ -2057,6 +2063,7 @@
 				CC4A4379786ED8153C849967 /* SSHTmuxControlCommandBuilder.swift in Sources */,
 				8E312AEB02A4AD0A312DD610 /* SSHTmuxControlInboundStream.swift in Sources */,
 				EBBDE3E254A58C4423E9D1E6 /* SSHTmuxControlTransport.swift in Sources */,
+				4A9948FF559BBEDE963BC8B8 /* ServerSessionList.swift in Sources */,
 				5BC7D568F5A0B3A2CADCEF6E /* SessionAgentsList.swift in Sources */,
 				E69027B85D3D8E9E035815EA /* SessionBackendLogo.swift in Sources */,
 				C1B6BDCBAA899F02F84CCBBC /* SessionRowActions.swift in Sources */,
@@ -2241,6 +2248,7 @@
 				1FB8A4C5B66DAEB4315D3870 /* SSHPublicKeyRemoteInstallerTests.swift in Sources */,
 				B87EC6FA04ECF05EE36E1A5D /* SSHTmuxControlTransportTests.swift in Sources */,
 				B141F33B4F5EB338B2F6A18E /* ServerDeletionConfirmationTests.swift in Sources */,
+				5720DC4197AF43B9B8D06843 /* ServerSessionListTests.swift in Sources */,
 				BBC99B6DBB0358EEC198144B /* SessionRowActionsTests.swift in Sources */,
 				EE3B3FDAFFF5B7FD17855028 /* SessionSwitcherProjectionTests.swift in Sources */,
 				D7E2EF5FBDBD0CC24FC29257 /* ShortcutExecutorTests.swift in Sources */,

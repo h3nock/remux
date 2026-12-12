@@ -343,14 +343,8 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
                                 showsAllRecentSessions.toggle()
                             }
                         } label: {
-                            DisclosureRowLabel(
-                                title: showsAllRecentSessions
-                                    ? "Show fewer"
-                                    : "Show more",
-                                systemImage: showsAllRecentSessions
-                                    ? "chevron.up"
-                                    : "chevron.down"
-                            )
+                            // The sheet's rows: a 28 pt icon and a 12 pt gap before the name.
+                            SessionListExpandLabel(isExpanded: showsAllRecentSessions, nameInset: 28 + 12)
                         }
                         .buttonStyle(.plain)
                         .sessionSwitcherListRow(
