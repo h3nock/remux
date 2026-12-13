@@ -36,13 +36,13 @@ enum HerdrCoreWireError: Error, Equatable, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .frameTooLarge(let length):
-            "Herdr core's data was corrupted: a frame claimed \(length) bytes, more than core ever sends."
+            "Herdr Core's data was corrupted: a frame claimed \(length) bytes, more than core ever sends."
         case .lineTooLong(let length):
-            "Herdr core's data was corrupted: a line ran past \(length) bytes, longer than core ever writes."
+            "Herdr Core's data was corrupted: a line ran past \(length) bytes, longer than core ever writes."
         case .truncated:
-            "The connection to Herdr core ended in the middle of a message."
+            "The connection to Herdr Core ended in the middle of a message."
         case .invalidMessage(let what):
-            "Herdr core sent a message Remux couldn't read (\(what))."
+            "Herdr Core sent a message Remux couldn't read (\(what))."
         }
     }
 }

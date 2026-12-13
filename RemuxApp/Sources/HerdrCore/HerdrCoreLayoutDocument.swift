@@ -610,8 +610,8 @@ enum HerdrCoreDocumentFailure: Error, Equatable, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .unreadable(let detail): "Remux couldn't read this machine's Herdr layout: \(detail)"
-        case .refused(let error): "Herdr core wouldn't give this machine's layout: \(error.message)"
-        case .noReply: "Herdr core didn't send this machine's layout in time."
+        case .refused(let error): "Herdr Core wouldn't give this machine's layout: \(error.message)"
+        case .noReply: "Herdr Core didn't send this machine's layout in time."
         }
     }
 }

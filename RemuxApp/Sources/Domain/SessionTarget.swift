@@ -151,7 +151,7 @@ enum SessionBackend: String, Codable, Sendable {
         switch self {
         case .tmux: "tmux"
         case .herdr: "Herdr"
-        case .herdrCore: "Herdr core"
+        case .herdrCore: "Herdr Core"
         }
     }
 
@@ -993,7 +993,7 @@ enum TmuxConnectionDraftValidator {
         case .herdrCore:
             // A Herdr core session is one of core's spaces, saved by its ids once core makes it
             // (`RemuxRootModel.submitSetup`), never from a form.
-            validation.sessionName = "A Herdr core session is saved once Herdr core makes it."
+            validation.sessionName = "A Herdr Core session is saved once Herdr Core makes it."
             savedName = sessionName
         }
 

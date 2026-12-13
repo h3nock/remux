@@ -285,7 +285,7 @@ final class HerdrCoreLink {
                 guard case .connected(let now) = state, now.generation == connected.generation, listed != nil else {
                     return .failed(HerdrCoreNewSpace.disconnected)
                 }
-                return .failed("No session was made: Herdr core didn't say where its home folder is.")
+                return .failed("No session was made: Herdr Core didn't say where its home folder is.")
             }
             switch outcome {
             case .started(let address):
@@ -304,7 +304,7 @@ final class HerdrCoreLink {
             case .refused where outcome.isHolderUnanswered, .unanswered:
                 return .unanswered(session)
             case .refused(let refusal):
-                return .failed("Herdr core didn't start the terminal: \(refusal.message)")
+                return .failed("Herdr Core didn't start the terminal: \(refusal.message)")
             }
         }
     }
@@ -651,7 +651,7 @@ enum HerdrCoreNewSpace: Equatable, Sendable {
     /// started.
     case failed(String)
 
-    static let disconnected = "No session was made: not connected to Herdr core."
+    static let disconnected = "No session was made: not connected to Herdr Core."
 }
 
 /// herdr-core on the server didn't give Remux a connection.

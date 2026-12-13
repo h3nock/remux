@@ -266,7 +266,7 @@ final class HerdrCoreCloseTests: XCTestCase {
         XCTAssertTrue(try hello("0.1.23").endsSubAgentsWithParent)
         XCTAssertTrue(try hello("0.2.0").endsSubAgentsWithParent)
         XCTAssertEqual(HerdrCoreCloseRefusal.needsNewerCore(version: "0.1.11").message,
-                       "Closing from Remux needs Herdr core 0.1.13 or newer. This computer has 0.1.11.")
+                       "Closing from Remux needs Herdr Core 0.1.13 or newer. This computer has 0.1.11.")
     }
 
     // MARK: - Helpers

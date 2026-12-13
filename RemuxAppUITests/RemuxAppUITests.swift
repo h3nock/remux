@@ -2091,7 +2091,7 @@ final class RemuxAppUITests: XCTestCase {
         XCTAssertTrue(app.otherElements["terminal.input.ready"].waitForExistence(timeout: 2))
     }
 
-    /// The SSH server is simulated: it signs in and reports that none of tmux, Herdr and Herdr core is installed,
+    /// The SSH server is simulated: it signs in and reports that none of tmux, Herdr TUI and Herdr Core is installed,
     /// as the discovery scripts and `herdr-core connect` do on a host without them.
     func testAddServerWithNeitherBackendInstalled() {
         app.launchEnvironment["REMUX_UI_TEST_TMUX_MISSING"] = "1"
@@ -2106,11 +2106,7 @@ final class RemuxAppUITests: XCTestCase {
             "A server without tmux or Herdr should be added."
         )
         XCTAssertFalse(app.alerts["Couldn’t Add Server"].exists)
-        XCTAssertTrue(
-            noBackendRow().waitForExistence(timeout: 5),
-            "The server page should say neither tmux nor Herdr is installed."
-        )
-        XCTAssertEqual(noBackendRow().label, "Remux couldn't find tmux, Herdr or Herdr core on this server.")
+        assertNoBackendNotice()
         XCTAssertFalse(app.buttons["library.server.new-session.empty"].exists)
 
         app.buttons["library.server.set-paths"].tap()
@@ -2228,14 +2224,14 @@ final class RemuxAppUITests: XCTestCase {
         app.launch()
         openFirstServerDetail()
 
-        let session = app.descendants(matching: .any)
-            .matching(identifier: "library.session.resume")
-            .matching(NSPredicate(format: "label CONTAINS %@", "Herdr not found · Set path"))
-            .firstMatch
-        XCTAssertTrue(session.waitForExistence(timeout: 5), "The saved Herdr session should say Herdr is missing.")
-        XCTAssertFalse(noBackendRow().exists)
-        XCTAssertFalse(app.descendants(matching: .any)["library.server.check-failed"].exists)
+        let notice = app.descendants(matching: .any)["library.server.check-failed"]
+        XCTAssertTrue(notice.waitForExistence(timeout: 5))
+        XCTAssertEqual(notice.label, "Check the path for Herdr TUI.")
+        XCTAssertTrue(app.buttons["library.server.set-paths"].exists)
 
+        let session = app.descendants(matching: .any)["library.session.resume"]
+        XCTAssertTrue(session.waitForExistence(timeout: 5))
+        XCTAssertTrue(session.label.contains("default"))
         session.tap()
         XCTAssertTrue(app.textFields["connection.name"].waitForExistence(timeout: 5))
         let executable = app.textFields["connection.herdr-executable"]
@@ -2347,7 +2343,7 @@ final class RemuxAppUITests: XCTestCase {
         )
         app.launch()
         openFirstServerDetail()
-        XCTAssertTrue(noBackendRow().waitForExistence(timeout: 5))
+        assertNoBackendNotice()
 
         let edit = app.buttons["library.server.edit"]
         XCTAssertTrue(edit.waitForExistence(timeout: 2))
@@ -2385,14 +2381,14 @@ final class RemuxAppUITests: XCTestCase {
             ),
             "The server page should check its sessions again after the edit."
         )
-        XCTAssertTrue(
-            noBackendRow().waitForExistence(timeout: 2),
-            "The edited path still finds no tmux."
-        )
+        assertNoBackendNotice()
     }
 
-    private func noBackendRow() -> XCUIElement {
-        app.descendants(matching: .any)["library.server.no-backend"]
+    private func assertNoBackendNotice(file: StaticString = #filePath, line: UInt = #line) {
+        let notice = app.descendants(matching: .any)["library.server.check-failed"]
+        XCTAssertTrue(notice.waitForExistence(timeout: 5), file: file, line: line)
+        XCTAssertEqual(notice.label, "No tmux, Herdr TUI or Herdr Core installation found.", file: file, line: line)
+        XCTAssertTrue(app.buttons["library.server.set-paths"].exists, file: file, line: line)
     }
 
     func testLiveSessionSwitcherDiscoversAndResumesSessionsWhenConfigured() throws {

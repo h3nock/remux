@@ -32,10 +32,10 @@ enum HerdrCoreCloseRefusal: Error, Equatable, Sendable {
     var message: String? {
         switch self {
         case .needsNewerCore(let version):
-            "Closing from Remux needs Herdr core \(HerdrCoreHello.closingVersion) or newer. This computer has \(version)."
+            "Closing from Remux needs Herdr Core \(HerdrCoreHello.closingVersion) or newer. This computer has \(version)."
         case .layoutUnavailable: "Remux can't close anything while this computer's Herdr layout can't be read."
         case .notClosable: "This pane can't be closed."
-        case .disconnected: "Nothing was closed: not connected to Herdr core."
+        case .disconnected: "Nothing was closed: not connected to Herdr Core."
         case .gone: nil
         }
     }
