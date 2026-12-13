@@ -973,11 +973,17 @@ section[tabindex="-1"]:focus {
   }
 }
 @media (min-width: 861px) and (hover: hover) and (pointer: fine) {
+  .specs dd {
+    max-width: 32ch;
+  }
   .specs > div:first-child {
     grid-column: 2 / 6;
   }
   .specs > div:nth-child(2) {
     grid-column: 6 / 9;
+  }
+  .specs > div:nth-child(2) dd {
+    max-width: 22ch;
   }
   .specs > div:last-child {
     grid-column: 9 / -1;
