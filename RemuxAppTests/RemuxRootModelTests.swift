@@ -764,7 +764,7 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertTrue(didFinish)
         XCTAssertEqual(
             harness.model.discoveryNotices(for: pair.server.id),
-            ServerDiscoveryNotices(hostKey: nil, checkFailed: false, backendProblems: [.herdr: .notFound])
+            ServerDiscoveryNotices(hostKey: nil, failure: nil, backendProblems: [.herdr: .notFound])
         )
         let discovery = harness.model.sessionDiscovery(for: pair.server.id)
         XCTAssertEqual(discovery.tmux.executablePath, Self.tmuxPath)
@@ -798,8 +798,123 @@ final class RemuxRootModelTests: XCTestCase {
         )
     }
 
+    func testDiscoveryDistinguishesUnreachableFromSSHAndSignInFailures() {
+        XCTAssertEqual(ServerCheckFailure(RemuxSSHConnectError.unreachable(
+            underlying: IOError(errnoCode: EHOSTUNREACH, reason: "connect")
+        )), .unreachable)
+        XCTAssertEqual(ServerCheckFailure(RemuxSSHConnectError.unreachable(
+            underlying: IOError(errnoCode: ECONNREFUSED, reason: "connect")
+        )), .failed)
+        XCTAssertEqual(ServerCheckFailure(RemuxSSHConnectError.noSSHResponse), .failed)
+        XCTAssertEqual(ServerCheckFailure(SSHClientError.allAuthenticationOptionsFailed), .signIn)
+    }
+
+    func testOfflineLaunchWaitsForNetworkAndForegroundRetriesOnlyTheUnreachableServer() async throws {
+        let pair = makePasswordBackedServer()
+        let workspace = SavedWorkspace(serverID: pair.server.id, sessionName: "main")
+        let path = TestNetworkPath(isUsable: false)
+        let attempts = NIOLockedValueBox(0)
+        let unreachable = RemuxSSHConnectError.unreachable(underlying: POSIXError(.EHOSTUNREACH))
+        let harness = makeHarness(
+            servers: [pair.server],
+            workspaces: [workspace],
+            identities: [pair.identity],
+            networkPath: path,
+            tmuxSessionDiscoverer: { _, _, _ in
+                let count = attempts.withLockedValue { $0 += 1; return $0 }
+                guard count > 1 else { throw unreachable }
+                return ["main"]
+            },
+            herdrSessionDiscoverer: { _, _, _ in throw unreachable },
+            herdrCoreBridgeOpener: { _, _, _ in throw unreachable }
+        )
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        let model = harness.model
+        await model.load()
+        XCTAssertTrue(model.isOffline)
+        await model.connect(to: workspace.id)
+        XCTAssertTrue(model.activeSessions.isEmpty)
+        XCTAssertTrue(model.sessionDiscovery(for: pair.server.id).isIdle)
+        XCTAssertEqual(attempts.withLockedValue { $0 }, 0)
+
+        path.becomeUsable()
+        let failed = await waitUntil {
+            let discovery = model.sessionDiscovery(for: pair.server.id)
+            return !discovery.isLoading && discovery.notices.failure == .unreachable
+        }
+        XCTAssertTrue(failed)
+        XCTAssertFalse(model.isOffline)
+        model.handleAppLifecyclePhase(.background)
+        model.handleAppLifecyclePhase(.active)
+        let recovered = await waitUntil {
+            let discovery = model.sessionDiscovery(for: pair.server.id)
+            return !discovery.isLoading && discovery.tmux.sessionNames == ["main"]
+        }
+        XCTAssertTrue(recovered)
+        XCTAssertNil(model.discoveryNotices(for: pair.server.id).failure)
+        model.retryUnavailableServers()
+        XCTAssertFalse(model.sessionDiscovery(for: pair.server.id).isLoading)
+        XCTAssertEqual(attempts.withLockedValue { $0 }, 2)
+
+        path.setUsable(false)
+        let offline = await waitUntil { model.isOffline }
+        XCTAssertTrue(offline)
+        await model.refreshHome()
+        XCTAssertEqual(model.sessionDiscovery(for: pair.server.id).tmux.sessionNames, ["main"])
+        XCTAssertEqual(attempts.withLockedValue { $0 }, 2)
+    }
+
+    func testTapOnUnreachableComputerRetriesBeforeRecordingAnOpen() async throws {
+        let pair = makePasswordBackedServer()
+        let workspace = SavedWorkspace(serverID: pair.server.id, sessionName: "main")
+        let offline = NIOLockedValueBox(true)
+        let discoverer = SuspendingTmuxSessionDiscoverer()
+        let unreachable = RemuxSSHConnectError.unreachable(underlying: POSIXError(.EHOSTUNREACH))
+        let harness = makeHarness(
+            servers: [pair.server],
+            workspaces: [workspace],
+            identities: [pair.identity],
+            tmuxSessionDiscoverer: { target, _, _ in
+                if offline.withLockedValue({ $0 }) { throw unreachable }
+                return await discoverer.discover(target)
+            },
+            herdrSessionDiscoverer: { _, _, _ in throw unreachable },
+            herdrCoreBridgeOpener: { _, _, _ in throw unreachable }
+        )
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        let model = harness.model
+        await model.load()
+        await model.refreshSessionsAndWait(for: pair.server.id)
+        XCTAssertEqual(model.discoveryNotices(for: pair.server.id).failure, .unreachable)
+        await model.connect(to: workspace.id)
+        XCTAssertEqual(model.state, .library)
+        XCTAssertTrue(model.activeSessions.isEmpty)
+        XCTAssertEqual(model.library.workspace(id: workspace.id), workspace)
+
+        offline.withLockedValue { $0 = false }
+        let abandoned = Task { await model.connect(to: workspace.id) }
+        await discoverer.waitForCall()
+        model.cancelPendingSessionRetry()
+        await discoverer.resumeAll(with: ["main"])
+        await abandoned.value
+        XCTAssertEqual(model.state, .library)
+        XCTAssertTrue(model.activeSessions.isEmpty)
+        XCTAssertEqual(model.sessionDiscovery(for: pair.server.id).tmux.sessionNames, ["main"])
+
+        offline.withLockedValue { $0 = true }
+        await model.refreshHome()
+        XCTAssertEqual(model.discoveryNotices(for: pair.server.id).failure, .unreachable)
+        offline.withLockedValue { $0 = false }
+        let retry = Task { await model.connect(to: workspace.id) }
+        await discoverer.waitForCall()
+        await discoverer.resumeAll(with: ["main"])
+        await retry.value
+        XCTAssertEqual(model.state, .terminal(workspace.id))
+        XCTAssertNil(model.discoveryNotices(for: pair.server.id).failure)
+    }
+
     /// A failure that isn't either backend's, such as the server being unreachable, is the server's.
-    func testAServerNeitherBackendCouldCheckIsAFailedCheck() async throws {
+    func testAServerNoBackendCouldCheckIsAFailedCheck() async throws {
         struct Unreachable: Error {}
         let pair = makePasswordBackedServer()
         let harness = makeHarness(
@@ -807,7 +922,8 @@ final class RemuxRootModelTests: XCTestCase {
             workspaces: [],
             identities: [pair.identity],
             tmuxSessionDiscoverer: { _, _, _ in throw Unreachable() },
-            herdrSessionDiscoverer: { _, _, _ in throw Unreachable() }
+            herdrSessionDiscoverer: { _, _, _ in throw Unreachable() },
+            herdrCoreBridgeOpener: { _, _, _ in throw Unreachable() }
         )
         try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
         await harness.model.load()
@@ -819,7 +935,7 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertTrue(didFail)
         XCTAssertEqual(
             harness.model.discoveryNotices(for: pair.server.id),
-            ServerDiscoveryNotices(hostKey: nil, checkFailed: true, backendProblems: [:])
+            ServerDiscoveryNotices(hostKey: nil, failure: .failed, backendProblems: [:])
         )
     }
 
@@ -832,9 +948,11 @@ final class RemuxRootModelTests: XCTestCase {
         )
         XCTAssertEqual(
             discovery.notices,
-            ServerDiscoveryNotices(hostKey: challenge, checkFailed: false, backendProblems: [:])
+            ServerDiscoveryNotices(hostKey: challenge, failure: nil, backendProblems: [:])
         )
         XCTAssertTrue(discovery.notices.isServerUnchecked)
+        XCTAssertFalse(discovery.shouldRetryOnReturn)
+        XCTAssertEqual(discovery.notices.homeStatus, "Verify Server")
     }
 
     /// A backend that failed for a reason that isn't its own, while the other was checked, leaves no notice:
@@ -912,11 +1030,11 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertNil(discovery.notices.herdrCoreFailure)
 
         let unreachable = ServerSessionDiscovery(
-            tmux: SessionDiscoveryState.idle.failingRefresh(),
-            herdr: SessionDiscoveryState.idle.failingRefresh(),
-            herdrCore: SessionDiscoveryState.idle.failingRefresh(problem: .failed("No route to host"))
+            tmux: SessionDiscoveryState.idle.failingRefresh(checkFailure: .unreachable),
+            herdr: SessionDiscoveryState.idle.failingRefresh(checkFailure: .unreachable),
+            herdrCore: SessionDiscoveryState.idle.failingRefresh(checkFailure: .unreachable)
         )
-        XCTAssertTrue(unreachable.notices.checkFailed)
+        XCTAssertEqual(unreachable.notices.failure, .unreachable)
         XCTAssertNil(unreachable.notices.herdrCoreFailure)
     }
 
@@ -6231,8 +6349,8 @@ final class RemuxRootModelTests: XCTestCase {
             model: RemuxRootModel(
                 dependencies: dependencies,
                 terminalScreenModelFactory: resolvedTerminalScreenModelFactory,
-                makeNetworkPathObserver: { onUsablePathChange in
-                    networkPath.attach(onUsablePathChange)
+                makeNetworkPathObserver: { onPathChange in
+                    networkPath.attach(onPathChange)
                     return networkPath
                 }
             ),
@@ -8053,7 +8171,7 @@ private actor TestSSHCredentialStore: SSHCredentialStore {
 final class TestNetworkPath: RemuxNetworkPathObserving, @unchecked Sendable {
     private let lock = NSLock()
     private var usable: Bool
-    private var onUsablePathChange: (@Sendable () -> Void)?
+    private var onPathChange: (@Sendable () -> Void)?
 
     init(isUsable: Bool = true) {
         usable = isUsable
@@ -8063,16 +8181,18 @@ final class TestNetworkPath: RemuxNetworkPathObserving, @unchecked Sendable {
         lock.withLock { usable }
     }
 
-    func attach(_ onUsablePathChange: @escaping @Sendable () -> Void) {
-        lock.withLock { self.onUsablePathChange = onUsablePathChange }
+    func attach(_ onPathChange: @escaping @Sendable () -> Void) {
+        lock.withLock { self.onPathChange = onPathChange }
     }
 
-    func becomeUsable() {
-        let onUsablePathChange = lock.withLock { () -> (@Sendable () -> Void)? in
-            usable = true
-            return self.onUsablePathChange
+    func becomeUsable() { setUsable(true) }
+
+    func setUsable(_ value: Bool) {
+        let onPathChange = lock.withLock { () -> (@Sendable () -> Void)? in
+            usable = value
+            return self.onPathChange
         }
-        onUsablePathChange?()
+        onPathChange?()
     }
 }
 

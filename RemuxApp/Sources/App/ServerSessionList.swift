@@ -52,12 +52,13 @@ struct ServerSessionList: Equatable {
         saved: [SavedWorkspace],
         found: [AvailableSessionSwitcherItem],
         connected: Int,
-        discovery: ServerSessionDiscovery
+        discovery: ServerSessionDiscovery,
+        isOffline: Bool = false
     ) -> String {
         let count = saved.count + found.count
         if count == 0 {
-            if discovery.isIdle || discovery.isLoading { return "Checking…" }
-            if discovery.notices.isServerUnchecked { return "Couldn't check" }
+            // The trailing label or spinner explains why we have no count.
+            if isOffline || discovery.isIdle || discovery.isLoading || discovery.notices.isServerUnchecked { return "" }
             return "No sessions"
         }
         let total = count == 1 ? "1 session" : "\(count) sessions"
@@ -86,5 +87,22 @@ struct ServerSessionList: Equatable {
     /// No session the list shows matches the search: of the chosen kind, or of any while none is chosen.
     var findsNothing: Bool {
         !query.isEmpty && rows.isEmpty
+    }
+}
+
+extension ServerCheckFailure {
+    var requiresEdit: Bool { self == .signIn || self == .settings }
+}
+
+extension ServerDiscoveryNotices {
+    var homeStatus: String? {
+        if hostKey != nil { return "Verify Server" }
+        switch failure {
+        case .unreachable: return "Unreachable"
+        case .signIn: return "Sign-In Required"
+        case .settings: return "Check Settings"
+        case .failed: return "Couldn’t Check"
+        case nil: return nil
+        }
     }
 }

@@ -94,9 +94,40 @@ final class ServerSessionListTests: XCTestCase {
         let listed = discovery(tmux: ["api"], herdr: [])
         XCTAssertEqual(summary(listed, found: [found("api")]), "1 session")
         XCTAssertEqual(summary(listed.mappingRefreshed { $0.startingRefresh() }, found: [found("api")]), "1 session")
-        XCTAssertEqual(summary(.idle), "Checking…")
+        XCTAssertEqual(summary(.idle), "")
         XCTAssertEqual(summary(discovery(tmux: [], herdr: [])), "No sessions")
-        XCTAssertEqual(summary(.idle.mappingRefreshed { $0.failingRefresh() }), "Couldn't check")
+        let failed = ServerSessionDiscovery.idle.mappingRefreshed { $0.failingRefresh() }
+        XCTAssertEqual(summary(failed), "")
+        XCTAssertEqual(failed.notices.homeStatus, "Couldn’t Check")
+    }
+
+    func testRetryKeepsTheLastListAndStatusUntilAComputerAnswers() {
+        let listed = discovery(tmux: ["api"], herdr: [])
+        let failed = listed.mappingRefreshed { $0.failingRefresh(checkFailure: .unreachable) }
+        let checking = failed.mappingRefreshed { $0.startingRefresh() }
+        XCTAssertTrue(failed.shouldRetryOnReturn)
+        XCTAssertEqual(checking.notices.homeStatus, "Unreachable")
+        XCTAssertEqual(checking.tmux.sessionNames, ["api"])
+        XCTAssertEqual(checking.mappingRefreshed { $0.cancellingRefresh() }, failed)
+        XCTAssertEqual(ServerSessionList.homeSummary(
+            saved: [], found: [found("api")], connected: 0, discovery: checking
+        ), "1 session")
+
+        var recovered = checking
+        recovered.herdrCore = listed.herdr
+        XCTAssertNil(recovered.notices.homeStatus)
+        recovered.herdrCore = .idle.failingRefresh(problem: .notFound)
+        XCTAssertNil(recovered.notices.homeStatus)
+        XCTAssertEqual(recovered.notices.backendProblems, [.herdrCore: .notFound])
+    }
+
+    func testSignInAndSettingsNeedAnEditInsteadOfAnAutomaticRetry() {
+        for reason in [ServerCheckFailure.signIn, .settings] {
+            let failed = ServerSessionDiscovery.idle.mappingRefreshed { $0.failingRefresh(checkFailure: reason) }
+            XCTAssertFalse(failed.shouldRetryOnReturn)
+            XCTAssertEqual(failed.notices.failure?.requiresEdit, true)
+            XCTAssertEqual(failed.notices.homeStatus, reason == .signIn ? "Sign-In Required" : "Check Settings")
+        }
     }
 
     /// A chosen kind keeps its own sessions alone, in their order.
