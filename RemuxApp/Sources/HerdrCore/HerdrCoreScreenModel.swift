@@ -1104,10 +1104,22 @@ final class HerdrCoreScreenModel {
     /// can't close, the screen says why. Whether it asked.
     @discardableResult
     func askToClose(_ target: HerdrCoreCloseTarget) -> Bool {
-        guard let question = closeQuestion(target) else { return false }
-        askedClose = question
-        didChange()
-        return true
+        let planned = link.flatMap { $0.listed?.core == session.core ? $0.closePlan(target) : nil } ?? .failure(.disconnected)
+        switch planned {
+        case .success(let plan):
+            GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "closeAsked", fields: Self.traceFields(plan))
+            if case .pane(let address) = target, plan.scope == .pane {
+                askedClose = HerdrCoreCloseQuestion(plan: plan, pane: terminalScreenAdapter.paneTitle(of: address))
+            } else {
+                askedClose = HerdrCoreCloseQuestion(plan: plan)
+            }
+            didChange()
+            return true
+        case .failure(let refusal):
+            GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "closeRefused", fields: ["refusal": "\(refusal)"])
+            if let message = refusal.message { terminalScreenAdapter.presentFailure(message) }
+            return false
+        }
     }
 
     /// The person answered the close asked; agreeing closes it.
@@ -1116,32 +1128,6 @@ final class HerdrCoreScreenModel {
         askedClose = nil
         if agreed { close(question) }
         didChange()
-    }
-
-    /// What closing the session itself asks, from its row in Sessions: its space, or its terminal in no space; nil,
-    /// with the screen saying why, when it can't close.
-    func sessionCloseQuestion() -> HerdrCoreCloseQuestion? {
-        switch session.place {
-        case .space(let id): closeQuestion(.space(id))
-        case .terminal(let address): closeQuestion(.pane(address))
-        }
-    }
-
-    /// What closing `target` asks, worked out from what the link lists now; nil, with the screen saying why, when it
-    /// can't close, as while the link isn't connected and listed: Close stays offered, so the sheets keep their shape
-    /// as a link drops and returns.
-    private func closeQuestion(_ target: HerdrCoreCloseTarget) -> HerdrCoreCloseQuestion? {
-        let planned = link.flatMap { $0.listed?.core == session.core ? $0.closePlan(target) : nil } ?? .failure(.disconnected)
-        switch planned {
-        case .success(let plan):
-            GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "closeAsked", fields: Self.traceFields(plan))
-            guard case .pane(let address) = target, plan.scope == .pane else { return HerdrCoreCloseQuestion(plan: plan) }
-            return HerdrCoreCloseQuestion(plan: plan, pane: terminalScreenAdapter.paneTitle(of: address))
-        case .failure(let refusal):
-            GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "closeRefused", fields: ["refusal": "\(refusal)"])
-            if let message = refusal.message { terminalScreenAdapter.presentFailure(message) }
-            return nil
-        }
     }
 
     /// Closes what the person agreed to, worked out again first; the screen says what kept it from closing. A close

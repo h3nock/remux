@@ -1851,7 +1851,8 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         let adapter = harness.model.terminalScreenAdapter
         XCTAssertFalse(adapter.paneSelectionSheetTopologyProjection(topLevelID: nil).shouldDismissSheet)
 
-        harness.model.close(try XCTUnwrap(harness.model.sessionCloseQuestion()))
+        XCTAssertTrue(harness.model.askToClose(.space("s")))
+        harness.model.answerAskedClose(agreed: true)
         let write = try await Self.call(harness.transport, "doc.set")
         await harness.transport.serve(CoreTest.reply(write.id, #"{"version":2}"#))
         try await Self.waitUntil("the session kept its tabs") { harness.model.view.tabs.isEmpty }
@@ -1868,7 +1869,6 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertNil(adapter.askedCloseConfirmation)
         XCTAssertEqual(adapter.commandFailureEvent?.message,
                        "Closing from Remux needs Herdr Core 0.1.13 or newer. This computer has 0.1.11.")
-        XCTAssertNil(harness.model.sessionCloseQuestion())
         try await Task.sleep(for: .milliseconds(100))
         let written = try await Self.calls(harness.transport, "doc.set") + Self.calls(harness.transport, "terminal.kill")
         XCTAssertEqual(written.count, 0)
@@ -1897,7 +1897,6 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         let message = "Nothing was closed: not connected to Herdr Core."
         XCTAssertEqual(adapter.commandFailureEvent?.message, message)
         XCTAssertEqual(adapter.terminalScreenPresentationProjection.statusOverlay, .commandFailure(message))
-        XCTAssertNil(harness.model.sessionCloseQuestion())
 
         try await Self.serveCore(second)
         _ = try await Self.call(second, "terminal.attach")
@@ -1917,7 +1916,8 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         let read = try await Self.call(harness.transport, "doc.get", index: 1)
         await harness.transport.serve(CoreTest.reply(read.id, #"{"value":\#(Self.layout),"version":1}"#))
 
-        harness.model.close(try XCTUnwrap(harness.model.sessionCloseQuestion()))
+        XCTAssertTrue(harness.model.askToClose(.space("s")))
+        harness.model.answerAskedClose(agreed: true)
         let write = try await Self.call(harness.transport, "doc.set")
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(harness.log.closed, 0, "the session went before core took the close")
@@ -1949,10 +1949,11 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         let read = try await Self.call(harness.transport, "doc.get", index: 1)
         await harness.transport.serve(CoreTest.reply(read.id, #"{"value":\#(Self.layout),"version":1}"#))
 
-        let question = try XCTUnwrap(loose.model.sessionCloseQuestion())
+        XCTAssertTrue(loose.model.askToClose(.pane("t3")))
+        let question = try XCTUnwrap(loose.model.askedClose)
         XCTAssertEqual(question.plan.place, .terminal("t3"))
         XCTAssertNil(question.plan.edit)
-        loose.model.close(question)
+        loose.model.answerAskedClose(agreed: true)
         let kill = try await Self.call(harness.transport, "terminal.kill")
         XCTAssertEqual(kill.params["terminal"] as? String, "t3")
         try await Self.waitUntil("the closed terminal stayed on screen") { loose.log.closed == 1 }
@@ -1974,7 +1975,8 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         let read = try await Self.call(harness.transport, "doc.get", index: 1)
         await harness.transport.serve(CoreTest.reply(read.id, #"{"value":\#(Self.layout),"version":1}"#))
 
-        harness.model.close(try XCTUnwrap(harness.model.sessionCloseQuestion()))
+        XCTAssertTrue(harness.model.askToClose(.space("s")))
+        harness.model.answerAskedClose(agreed: true)
         let write = try await Self.call(harness.transport, "doc.set")
         await harness.transport.serve(CoreTest.frame(0, #"{"error":{"code":-32000,"data":{"hint":"","kind":"conflict"},"message":"elsewhere"},"id":\#(write.id),"jsonrpc":"2.0"}"#))
         let readBack = try await Self.call(harness.transport, "doc.get", index: 2)
@@ -2053,14 +2055,6 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(adapter.askedCloseConfirmation, GhosttyCloseConfirmation(
             title: "Close “api”?", message: "The program in it will end.", action: "Close"
         ))
-    }
-
-    /// The session's row asks to close its space, with what ends in it.
-    func testTheSessionsRowAsksToCloseItsSpace() async throws {
-        let harness = try await makeHarness()
-        let question = try XCTUnwrap(harness.model.sessionCloseQuestion())
-        XCTAssertEqual(question.plan.edit, .removeSpace(id: "s"))
-        XCTAssertEqual(question.confirmation.message, "Its 2 tabs will close, and 2 programs will end.")
     }
 
     // MARK: - Earlier output

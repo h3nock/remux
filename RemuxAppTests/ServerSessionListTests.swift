@@ -80,9 +80,9 @@ final class ServerSessionListTests: XCTestCase {
         }
 
         check([], names: ["logs"], summary: "1 session")
-        listed.tmux = listed.tmux.confirmingExistingSession(named: fresh.sessionName)
+        listed.tmux.confirmExistingSession(named: fresh.sessionName)
         check([fresh], names: ["fresh", "logs"], summary: "2 sessions · 1 connected")
-        listed.tmux = listed.tmux.removingSession(fresh.locator, on: .tmux)
+        listed.tmux.removeSession(fresh.locator)
         check([], names: ["logs"], summary: "1 session")
     }
 

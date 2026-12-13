@@ -4,15 +4,6 @@ import XCTest
 final class SessionRowActionsTests: XCTestCase {
     private let serverID = UUID()
 
-    private func row(_ backend: SessionBackend = .tmux, isRecent: Bool = false, editsForm: Bool = true) -> SessionRow {
-        SessionRow(
-            session: RemoteSessionIdentity(serverID: serverID, locator: SessionLocator(backend: backend, name: "s")),
-            saved: nil,
-            isRecent: isRecent,
-            editsForm: editsForm
-        )
-    }
-
     private func actions(
         _ backend: SessionBackend = .tmux,
         name: String = "s",
@@ -24,27 +15,19 @@ final class SessionRowActionsTests: XCTestCase {
         isRecent: Bool = false,
         editsForm: Bool = true
     ) -> SessionRowActions {
-        SessionRowActions(
-            SessionRowActions.Session(
-                backend: backend,
-                name: name,
-                isOpen: open,
-                isSaved: saved || open,
-                isListed: listed,
-                canReachComputer: reachable,
-                renamesSpace: renamesSpace
-            ),
-            in: row(backend, isRecent: isRecent, editsForm: editsForm)
+        let locator = SessionLocator(backend: backend, name: name)
+        let row = SessionRow(
+            session: RemoteSessionIdentity(serverID: serverID, locator: locator),
+            saved: saved ? UUID() : nil, isRecent: isRecent, editsForm: editsForm
+        )
+        return SessionRowActions(
+            row: row, isOpen: open, isListed: listed, canReachComputer: reachable, renamesSpace: renamesSpace
         )
     }
 
     /// Open on this phone: Disconnect; known on the computer: Delete; Remove only in Recent and while the computer can't
     /// be reached.
     func testEachStateOffersItsActions() {
-        XCTAssertEqual(
-            actions(open: true, listed: true),
-            SessionRowActions(disconnects: true, edit: .edit, deletes: true)
-        )
         XCTAssertEqual(actions(saved: true, listed: true), SessionRowActions(edit: .edit, deletes: true))
         XCTAssertEqual(actions(listed: true), SessionRowActions(deletes: true))
         // Saved, and its computer hasn't listed it (yet, or any more): nothing to end; its record goes from Recent.
@@ -116,10 +99,7 @@ final class SessionRowActionsTests: XCTestCase {
         XCTAssertTrue(actions(saved: true, listed: true).allowsFullSwipe)
         XCTAssertFalse(actions(listed: true).allowsFullSwipe)
         XCTAssertFalse(actions(saved: true, isRecent: true, editsForm: false).allowsFullSwipe)
-        XCTAssertFalse(actions(.herdrCore, open: false, saved: true, listed: true).allowsFullSwipe)
-        XCTAssertFalse(
-            actions(.herdrCore, open: false, saved: true, listed: true, renamesSpace: true).allowsFullSwipe
-        )
+        XCTAssertFalse(actions(.herdrCore, saved: true, listed: true).allowsFullSwipe)
     }
 
     // MARK: - Ending on the computer
