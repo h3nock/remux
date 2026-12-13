@@ -57,8 +57,11 @@ struct ServerSessionList: Equatable {
     ) -> String {
         let count = saved.count + found.count
         if count == 0 {
-            // The trailing label or spinner explains why we have no count.
+            // An incomplete list cannot confirm that the computer has no sessions.
             if isOffline || discovery.isIdle || discovery.isLoading || discovery.notices.isServerUnchecked { return "" }
+            if ServerSessionDiscovery.backends.contains(where: {
+                discovery[$0].phase == .failed && discovery[$0].problem != .notFound
+            }) || discovery.notices.isNoBackendInstalled { return "" }
             return "No sessions"
         }
         let total = count == 1 ? "1 session" : "\(count) sessions"
@@ -108,8 +111,64 @@ extension ServerDiscoveryNotices {
         case .unreachable: return "Unreachable"
         case .signIn: return "Sign-In Required"
         case .settings: return "Check Settings"
-        case .failed: return "Couldn’t Check"
+        case .failed: return "Connection Failed"
         case nil: return nil
         }
+    }
+}
+
+/// One explanation for the list, even if more than one backend failed.
+struct SessionListNotice: Equatable {
+    enum Action { case retry, setPaths }
+    let message: String
+    let action: Action
+
+    init(_ message: String, action: Action = .retry) {
+        self.message = message
+        self.action = action
+    }
+}
+
+extension ServerSessionDiscovery {
+    func listNotice(serverName: String, saved: [SavedWorkspace], hasRows: Bool) -> SessionListNotice? {
+        let notices = self.notices
+        // Trust, sign-in and configuration already have specific actions above Sessions.
+        guard notices.hostKey == nil else { return nil }
+        if let failure = notices.failure {
+            guard !failure.requiresEdit else { return nil }
+            let message = failure == .unreachable
+                ? "Can’t reach \(serverName)." : "Couldn’t connect to \(serverName)."
+            return SessionListNotice(hasRows ? "\(message) Sessions may be out of date." : message)
+        }
+        // Wait for the other listings before attributing a shared outage to one backend.
+        guard !isLoading else { return nil }
+        if notices.isNoBackendInstalled {
+            return SessionListNotice("No tmux, Herdr TUI or Herdr Core installation found.", action: .setPaths)
+        }
+
+        // An optional program missing on Automatic is normal unless we have sessions for it.
+        let failed = Self.backends.filter { backend in
+            let state = self[backend]
+            guard state.phase == .failed else { return false }
+            if state.problem == .notFound {
+                return saved.contains { $0.backend == backend } || !state.sessions.isEmpty
+            }
+            return true
+        }
+        guard let backend = failed.first else { return nil }
+        if failed.count > 1 {
+            let partial = Self.backends.contains { self[$0].phase == .loaded }
+            return SessionListNotice(partial ? "Some sessions couldn’t be loaded." : "Couldn’t load sessions.")
+        }
+        let name = backend == .herdrCore ? "Herdr Core" : backend.kindName
+        if let problem = self[backend].problem {
+            if problem.isFixedByPath && backend != .herdrCore {
+                return SessionListNotice("Check the path for \(name).", action: .setPaths)
+            }
+            if case .unsupportedVersion = problem {
+                return SessionListNotice("\(name) requires version \(backend.minimumSupportedVersion) or later.")
+            }
+        }
+        return SessionListNotice("Couldn’t load \(name) sessions.")
     }
 }

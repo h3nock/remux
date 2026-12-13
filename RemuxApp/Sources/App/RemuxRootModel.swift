@@ -479,22 +479,16 @@ struct ServerDiscoveryNotices: Equatable {
         ServerSessionDiscovery.backends.allSatisfy { backendProblems[$0]?.isNotFound == true }
     }
 
-    /// Why Herdr core's link failed, when the server page says it on its own: the server itself could be checked,
-    /// and herdr-core isn't simply missing, which reads as for every backend.
-    var herdrCoreFailure: BackendProblem? {
-        guard !isServerUnchecked, let problem = backendProblems[.herdrCore], !problem.isNotFound else { return nil }
-        return problem
-    }
-
     /// No session on the server could be listed.
     var isServerUnchecked: Bool {
         hostKey != nil || failure != nil
     }
 
-    /// Whether the server page shows a backend's problem: on that backend's saved sessions, or as one line when
-    /// neither backend is installed.
+    /// Open Advanced when a path the user can edit needs attention.
     func showsBackendProblem(savedBackends: Set<SessionBackend>) -> Bool {
-        isNoBackendInstalled || backendProblems.keys.contains(where: savedBackends.contains)
+        isNoBackendInstalled || backendProblems.contains { backend, problem in
+            backend != .herdrCore && problem.isFixedByPath && (problem != .notFound || savedBackends.contains(backend))
+        }
     }
 }
 
@@ -629,7 +623,30 @@ final class RemuxRootModel: ObservableObject {
     @Published private(set) var activeSessions: [ActiveTerminalSession] = []
     @Published private(set) var isSetupActionInProgress = false
     @Published private(set) var isOffline = false
-    @Published private(set) var sessionDiscoveries: [SavedServer.ID: ServerSessionDiscovery] = [:]
+    @Published private(set) var sessionDiscoveries: [SavedServer.ID: ServerSessionDiscovery] = [:] {
+        didSet {
+            // A successful refresh or a live Core connection can resolve an outage before the message expires.
+            if let retry = pendingSessionRetry, retry.message != nil,
+               sessionDiscoveries[retry.session.serverID]?.notices.failure == nil {
+                cancelPendingSessionRetry()
+            }
+        }
+    }
+
+    /// A tap owns its progress and temporary result. Discovery still owns the computer's lasting status.
+    struct SessionRetry: Equatable {
+        let id = UUID()
+        let session: RemoteSessionIdentity
+        var message: String?
+
+        var isConnecting: Bool { message == nil }
+
+        func matching(_ session: RemoteSessionIdentity) -> Self? {
+            self.session == session ? self : nil
+        }
+    }
+
+    @Published private(set) var pendingSessionRetry: SessionRetry?
     /// The last time a person was taken to an agent in an open session: that session's screen closes what it showed
     /// over its terminal, a file's preview, so the agent is in front and readable. The banner's window has closed
     /// whatever was presented by then (`HerdrNotificationBannerAnchor`); a row is tapped where nothing is.
@@ -679,7 +696,6 @@ final class RemuxRootModel: ObservableObject {
     private var currentSetupID: UUID?
     private var activeSetupAction: SetupAction?
     private var editServerTrustSnapshot: EditServerTrustSnapshot?
-    private var pendingSessionRetry: UUID?
     private var sessionRefreshes: [SavedServer.ID: SessionRefresh] = [:]
     /// Each saved server's Herdr core link, whose changes are shown in its discovery.
     private lazy var herdrCoreLinks = HerdrCoreLinks(
@@ -1785,7 +1801,16 @@ final class RemuxRootModel: ObservableObject {
 
     /// Leaving the page abandons navigation, while the shared discovery still updates the list.
     func cancelPendingSessionRetry() {
-        pendingSessionRetry = nil
+        if pendingSessionRetry != nil { pendingSessionRetry = nil }
+    }
+
+    private func showRetryFailure(_ message: String, for retry: SessionRetry) {
+        pendingSessionRetry?.message = message
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard self?.pendingSessionRetry?.id == retry.id else { return }
+            self?.pendingSessionRetry = nil
+        }
     }
 
     private func connect(
@@ -1800,7 +1825,11 @@ final class RemuxRootModel: ObservableObject {
                 showActiveSession(open.id)
                 return
             }
-            guard !isOffline else { return }
+            guard !isOffline else {
+                Haptic.warning()
+                AccessibilityNotification.Announcement("You’re offline").post()
+                return
+            }
             if notices.failure?.requiresEdit == true {
                 let savedID = library.workspace(id: workspaceID)?.id
                 await beginEditServer(serverID: server.id, reconnectWorkspaceID: savedID)
@@ -1810,15 +1839,24 @@ final class RemuxRootModel: ObservableObject {
             // record a stale row unless its backend lists it again.
             if notices.failure == .unreachable {
                 let route = state
-                let retry = UUID()
+                let retry = SessionRetry(session: RemoteSessionIdentity(serverID: server.id, locator: workspace.locator))
                 pendingSessionRetry = retry
                 await refreshSessionsAndWait(for: server.id)
                 guard pendingSessionRetry == retry else { return }
-                pendingSessionRetry = nil
-                let latest = sessionDiscovery(for: server.id)
                 guard !Task.isCancelled, !isOffline, state == route, connectionSetup == nil,
-                      library.server(id: server.id) == server,
-                      latest[workspace.backend].phase == .loaded,
+                      library.server(id: server.id) == server else {
+                    cancelPendingSessionRetry()
+                    return
+                }
+                let latest = sessionDiscovery(for: server.id)
+                if let failure = latest.notices.failure, !failure.requiresEdit {
+                    let message = failure == .unreachable
+                        ? "Couldn’t reach \(server.displayName)" : "Couldn’t connect to \(server.displayName)"
+                    showRetryFailure(message, for: retry)
+                    return
+                }
+                pendingSessionRetry = nil
+                guard latest[workspace.backend].phase == .loaded,
                       let listed = latest.session(workspace.locator), listed.unavailableReason == nil else { return }
             }
         }
@@ -3347,6 +3385,7 @@ final class RemuxRootModel: ObservableObject {
     }
 
     private func cancelAllSessionRefreshes() {
+        cancelPendingSessionRetry()
         let refreshes = sessionRefreshes
         sessionRefreshes.removeAll()
         for (serverID, refresh) in refreshes {

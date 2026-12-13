@@ -718,11 +718,10 @@ final class RemuxRootModelTests: XCTestCase {
 
         let notices = harness.model.discoveryNotices(for: pair.server.id)
         XCTAssertEqual(notices.backendProblems[.herdrCore], .notFound)
-        XCTAssertNil(notices.herdrCoreFailure)
         XCTAssertTrue(notices.isNoBackendInstalled)
     }
 
-    /// A link that fails another way says why on the server, in core's words, while the server itself was checked.
+    /// Discovery keeps the underlying diagnostics even when the list only shows a short explanation.
     func testAFailedHerdrCoreLinkSaysWhy() async throws {
         let pair = makePasswordBackedServer()
         let printed = #"{"error":{"hint":"stop it first","kind":"unavailable","message":"the core is stopping"}}"#
@@ -737,7 +736,7 @@ final class RemuxRootModelTests: XCTestCase {
         await harness.model.refreshSessionsAndWait(for: pair.server.id)
 
         let notices = harness.model.discoveryNotices(for: pair.server.id)
-        XCTAssertEqual(notices.herdrCoreFailure, .failed("the core is stopping\n\nstop it first"))
+        XCTAssertEqual(notices.backendProblems[.herdrCore], .failed("the core is stopping\n\nstop it first"))
         XCTAssertFalse(notices.isNoBackendInstalled)
     }
 
@@ -891,12 +890,22 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertTrue(model.activeSessions.isEmpty)
         XCTAssertEqual(model.library.workspace(id: workspace.id), workspace)
 
+        let session = RemoteSessionIdentity(serverID: pair.server.id, locator: workspace.locator)
+        XCTAssertEqual(model.pendingSessionRetry?.session, session)
+        XCTAssertEqual(model.pendingSessionRetry?.message, "Couldn’t reach Build Host")
+        let cleared = await waitUntil(timeout: 5) { model.pendingSessionRetry == nil }
+        XCTAssertTrue(cleared)
+        XCTAssertEqual(model.discoveryNotices(for: pair.server.id).failure, .unreachable)
+
         offline.withLockedValue { $0 = false }
         let abandoned = Task { await model.connect(to: workspace.id) }
         await discoverer.waitForCall()
+        XCTAssertEqual(model.pendingSessionRetry?.session, session)
+        XCTAssertNil(model.pendingSessionRetry?.message)
         model.cancelPendingSessionRetry()
         await discoverer.resumeAll(with: ["main"])
         await abandoned.value
+        XCTAssertNil(model.pendingSessionRetry)
         XCTAssertEqual(model.state, .library)
         XCTAssertTrue(model.activeSessions.isEmpty)
         XCTAssertEqual(model.sessionDiscovery(for: pair.server.id).tmux.sessionNames, ["main"])
@@ -911,6 +920,7 @@ final class RemuxRootModelTests: XCTestCase {
         await discoverer.waitForCall()
         await discoverer.resumeAll(with: ["main"])
         await retry.value
+        XCTAssertNil(model.pendingSessionRetry)
         XCTAssertEqual(model.state, .terminal(workspace.id))
         XCTAssertNil(model.discoveryNotices(for: pair.server.id).failure)
     }
@@ -957,14 +967,14 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertEqual(discovery.notices.homeStatus, "Verify Server")
     }
 
-    /// A backend that failed for a reason that isn't its own, while the other was checked, leaves no notice:
-    /// the server answered, and nothing says what to fix.
-    func testABackendFailingForAnotherReasonIsNoNotice() {
+    func testOneFailedRequestLeavesTheComputerReachable() {
         let discovery = ServerSessionDiscovery(
             tmux: SessionDiscoveryState.idle.finishingRefresh(with: tmuxListing(["main"])),
             herdr: SessionDiscoveryState.idle.failingRefresh()
         )
         XCTAssertEqual(discovery.notices, .none)
+        XCTAssertEqual(discovery.listNotice(serverName: "Mini", saved: [], hasRows: true),
+                       SessionListNotice("Couldn’t load Herdr TUI sessions."))
     }
 
     /// Edit Server opens Advanced only for a problem the server page shows.
@@ -1026,10 +1036,11 @@ final class RemuxRootModelTests: XCTestCase {
             herdr: SessionDiscoveryState.idle.failingRefresh(problem: .notFound),
             herdrCore: SessionDiscoveryState.idle.failingRefresh(problem: stopping)
         )
-        XCTAssertEqual(discovery.notices.herdrCoreFailure, stopping)
+        XCTAssertEqual(discovery.listNotice(serverName: "Mini", saved: [], hasRows: true),
+                       SessionListNotice("Couldn’t load Herdr Core sessions."))
 
         discovery.herdrCore = SessionDiscoveryState.idle.failingRefresh(problem: .notFound)
-        XCTAssertNil(discovery.notices.herdrCoreFailure)
+        XCTAssertNil(discovery.listNotice(serverName: "Mini", saved: [], hasRows: true))
 
         let unreachable = ServerSessionDiscovery(
             tmux: SessionDiscoveryState.idle.failingRefresh(checkFailure: .unreachable),
@@ -1037,7 +1048,8 @@ final class RemuxRootModelTests: XCTestCase {
             herdrCore: SessionDiscoveryState.idle.failingRefresh(checkFailure: .unreachable)
         )
         XCTAssertEqual(unreachable.notices.failure, .unreachable)
-        XCTAssertNil(unreachable.notices.herdrCoreFailure)
+        XCTAssertEqual(unreachable.listNotice(serverName: "Mini", saved: [], hasRows: false),
+                       SessionListNotice("Can’t reach Mini."))
     }
 
     /// Herdr's discovery hides a saved Herdr session it no longer lists, as tmux's does for tmux; neither

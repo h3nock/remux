@@ -96,9 +96,14 @@ final class ServerSessionListTests: XCTestCase {
         XCTAssertEqual(summary(listed.mappingRefreshed { $0.startingRefresh() }, found: [found("api")]), "1 session")
         XCTAssertEqual(summary(.idle), "")
         XCTAssertEqual(summary(discovery(tmux: [], herdr: [])), "No sessions")
+        var incomplete = discovery(tmux: [], herdr: [])
+        incomplete.herdrCore = .idle.failingRefresh(problem: .failed("broken"))
+        XCTAssertEqual(summary(incomplete), "")
+        incomplete.herdrCore = .idle.failingRefresh(problem: .notFound)
+        XCTAssertEqual(summary(incomplete), "No sessions")
         let failed = ServerSessionDiscovery.idle.mappingRefreshed { $0.failingRefresh() }
         XCTAssertEqual(summary(failed), "")
-        XCTAssertEqual(failed.notices.homeStatus, "Couldn’t Check")
+        XCTAssertEqual(failed.notices.homeStatus, "Connection Failed")
     }
 
     func testOfflineLibraryHidesConnectedStateAndCountWithoutChangingTheSession() {
@@ -134,7 +139,7 @@ final class ServerSessionListTests: XCTestCase {
     func testReturnRetriesRefusedListsEvenIfCoreAnsweredFirst() {
         var failed = ServerSessionDiscovery.idle.mappingRefreshed { $0.failingRefresh(checkFailure: .failed) }
         failed.herdrCore = .idle.failingRefresh(checkFailure: .failed)
-        XCTAssertEqual(failed.notices.homeStatus, "Couldn’t Check")
+        XCTAssertEqual(failed.notices.homeStatus, "Connection Failed")
         XCTAssertTrue(failed.shouldRetryOnReturn)
 
         let listed = discovery(tmux: ["fresh-tmux"], herdr: ["fresh-tui"])
@@ -155,6 +160,57 @@ final class ServerSessionListTests: XCTestCase {
             XCTAssertEqual(failed.notices.failure?.requiresEdit, true)
             XCTAssertEqual(failed.notices.homeStatus, reason == .signIn ? "Sign-In Required" : "Check Settings")
         }
+    }
+
+    func testEachBackendHasOneRetryWithoutItsDiagnostics() {
+        let loaded = discovery(tmux: ["api"], herdr: ["deploy"])
+        let names: [(SessionBackend, String)] = [(.tmux, "tmux"), (.herdr, "Herdr TUI"), (.herdrCore, "Herdr Core")]
+        for (backend, name) in names {
+            var partial = loaded
+            partial.herdrCore = loaded.herdr
+            partial[backend] = partial[backend].failingRefresh(problem: .failed("raw stderr"))
+            XCTAssertEqual(partial.listNotice(serverName: "Mini", saved: [], hasRows: true),
+                           SessionListNotice("Couldn’t load \(name) sessions."))
+            XCTAssertEqual(partial.tmux.sessionNames, ["api"])
+            XCTAssertEqual(partial.herdr.sessionNames, ["deploy"])
+        }
+    }
+
+    func testCombinedFailureAndRecoveryUseOneSessionsHeader() {
+        let listed = discovery(tmux: ["api"], herdr: [])
+        let failure = SessionDiscoveryState.idle.failingRefresh(problem: .failed("broken"))
+        var mixed = ServerSessionDiscovery(tmux: listed.tmux, herdr: failure, herdrCore: failure)
+        XCTAssertEqual(mixed.listNotice(serverName: "Mini", saved: [], hasRows: true),
+                       SessionListNotice("Some sessions couldn’t be loaded."))
+        mixed.tmux = mixed.tmux.startingRefresh()
+        XCTAssertNil(mixed.listNotice(serverName: "Mini", saved: [], hasRows: true))
+        mixed.tmux = failure
+        XCTAssertEqual(mixed.listNotice(serverName: "Mini", saved: [], hasRows: false),
+                       SessionListNotice("Couldn’t load sessions."))
+        mixed = listed
+        XCTAssertNil(mixed.listNotice(serverName: "Mini", saved: [], hasRows: true))
+    }
+
+    func testOptionalProgramsAreQuietAndPathProblemsOfferSettings() {
+        var listed = discovery(tmux: ["api"], herdr: [])
+        let missing = SessionDiscoveryState.idle.failingRefresh(problem: .notFound)
+        listed.herdrCore = missing
+        listed.herdr = missing
+        XCTAssertNil(listed.listNotice(serverName: "Mini", saved: [], hasRows: true))
+        let savedTUI = saved("deploy", .herdr, openedAgo: 60)
+        XCTAssertEqual(listed.listNotice(serverName: "Mini", saved: [savedTUI], hasRows: true)?.action, .setPaths)
+        listed.herdr = .idle.failingRefresh(problem: .notAtPath("/opt/herdr"))
+        XCTAssertEqual(listed.listNotice(serverName: "Mini", saved: [], hasRows: true)?.action, .setPaths)
+        listed.tmux = missing
+        XCTAssertEqual(listed.listNotice(serverName: "Mini", saved: [], hasRows: false)?.action, .setPaths)
+    }
+
+    func testConnectionAndSignInTakePrecedenceOverBackendMessages() {
+        var failed = ServerSessionDiscovery.idle.mappingRefreshed { $0.failingRefresh() }
+        XCTAssertEqual(failed.listNotice(serverName: "Mini", saved: [], hasRows: false),
+                       SessionListNotice("Couldn’t connect to Mini."))
+        failed.herdrCore = .idle.failingRefresh(checkFailure: .signIn)
+        XCTAssertNil(failed.listNotice(serverName: "Mini", saved: [], hasRows: true))
     }
 
     /// A chosen kind keeps its own sessions alone, in their order.
