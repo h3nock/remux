@@ -62,7 +62,7 @@ struct ServerSessionList: Equatable {
             return "No sessions"
         }
         let total = count == 1 ? "1 session" : "\(count) sessions"
-        return connected > 0 ? "\(total) · \(connected) connected" : total
+        return !isOffline && connected > 0 ? "\(total) · \(connected) connected" : total
     }
 
     /// `saved` in the library's order (newest first) and `found` in the projection's (by name): the list keeps both.
@@ -87,6 +87,13 @@ struct ServerSessionList: Equatable {
     /// No session the list shows matches the search: of the chosen kind, or of any while none is chosen.
     var findsNothing: Bool {
         !query.isEmpty && rows.isEmpty
+    }
+}
+
+extension ActiveTerminalSession {
+    /// A connection can outlive the network path. The offline notice takes precedence over “Connected”.
+    func libraryState(isOffline: Bool) -> TerminalRuntimeState? {
+        isOffline && runtimeState == .connected ? nil : runtimeState
     }
 }
 

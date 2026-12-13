@@ -101,6 +101,16 @@ final class ServerSessionListTests: XCTestCase {
         XCTAssertEqual(failed.notices.homeStatus, "Couldn’t Check")
     }
 
+    func testOfflineLibraryHidesConnectedStateAndCountWithoutChangingTheSession() {
+        let workspace = saved("api", openedAgo: 60)
+        let session = connected(workspace)
+        XCTAssertNil(session.libraryState(isOffline: true))
+        XCTAssertEqual(session.libraryState(isOffline: false), .connected)
+        XCTAssertEqual(ServerSessionList.homeSummary(
+            saved: [workspace], found: [], connected: 1, discovery: .idle, isOffline: true
+        ), "1 session")
+    }
+
     func testRetryKeepsTheLastListAndStatusUntilAComputerAnswers() {
         let listed = discovery(tmux: ["api"], herdr: [])
         let failed = listed.mappingRefreshed { $0.failingRefresh(checkFailure: .unreachable) }

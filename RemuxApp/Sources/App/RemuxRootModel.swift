@@ -218,7 +218,7 @@ struct ActiveTerminalScreenEntry: Identifiable {
     }
 }
 
-/// A failure shared by the computer's sessions. Only an unanswered connection gets automatic retries.
+/// A failure shared by the computer's sessions. Sign-in and settings failures need an edit.
 enum ServerCheckFailure: Equatable {
     case unreachable
     case signIn
@@ -1952,15 +1952,12 @@ final class RemuxRootModel: ObservableObject {
         sessionRefreshes[serverID] = SessionRefresh(id: refreshID, task: task)
     }
 
-    /// A pull on Home checks the computers together. A trust decision or an edit still needs the person.
-    func refreshHome() async {
+    /// A pull starts independent checks. Home needn't wait for the slowest computer's SSH timeout.
+    func refreshHome() {
         for server in library.servers {
             let notices = discoveryNotices(for: server.id)
             guard notices.hostKey == nil, notices.failure?.requiresEdit != true else { continue }
             refreshSessions(for: server.id)
-        }
-        for refresh in sessionRefreshes.values {
-            await refresh.task.value
         }
     }
 

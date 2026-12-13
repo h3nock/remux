@@ -859,7 +859,7 @@ final class RemuxRootModelTests: XCTestCase {
         path.setUsable(false)
         let offline = await waitUntil { model.isOffline }
         XCTAssertTrue(offline)
-        await model.refreshHome()
+        model.refreshHome()
         XCTAssertEqual(model.sessionDiscovery(for: pair.server.id).tmux.sessionNames, ["main"])
         XCTAssertEqual(attempts.withLockedValue { $0 }, 2)
     }
@@ -902,7 +902,9 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertEqual(model.sessionDiscovery(for: pair.server.id).tmux.sessionNames, ["main"])
 
         offline.withLockedValue { $0 = true }
-        await model.refreshHome()
+        model.refreshHome()
+        XCTAssertTrue(model.sessionDiscovery(for: pair.server.id).isLoading)
+        await model.refreshSessionsAndWait(for: pair.server.id)
         XCTAssertEqual(model.discoveryNotices(for: pair.server.id).failure, .unreachable)
         offline.withLockedValue { $0 = false }
         let retry = Task { await model.connect(to: workspace.id) }

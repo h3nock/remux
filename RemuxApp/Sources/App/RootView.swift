@@ -1172,7 +1172,7 @@ private struct ConnectionLibraryView: View {
     let snapshot: ConnectionLibrarySnapshot
     let isOffline: Bool
     let onShowHome: () -> Void
-    let onRefreshHome: () async -> Void
+    let onRefreshHome: @MainActor () -> Void
     let onLeavePage: () -> Void
     let activeSessions: [ActiveTerminalSession]
     let discoveries: [SavedServer.ID: ServerSessionDiscovery]
@@ -1240,7 +1240,7 @@ private struct ConnectionLibraryView: View {
                 .listStyle(.insetGrouped)
                 .environment(\.editMode, $serverEditMode)
                 .animation(.default, value: agents.homeEntries.map(\.id))
-                .refreshable { await onRefreshHome() }
+                .refreshable { onRefreshHome() }
                 .accessibilityIdentifier("library.list")
             }
         }
@@ -1360,6 +1360,7 @@ private struct ConnectionLibraryView: View {
                     } label: {
                         ActiveSessionLibraryRow(
                             session: session,
+                            isOffline: isOffline,
                             agentDot: coreComputers[session.target.server.id]?.dot(of: session.target.workspace.core)
                         )
                         .accessibilityIdentifier("library.active-session.show")
@@ -1456,8 +1457,7 @@ private struct ConnectionLibraryView: View {
                             isOffline: isOffline
                         ),
                         status: isOffline ? nil : discovery.notices.homeStatus,
-                        checking: !isOffline && discovery.isLoading
-                            && (discovery.notices.failure != nil || (workspaces.isEmpty && available.isEmpty))
+                        checking: !isOffline && discovery.isLoading && workspaces.isEmpty && available.isEmpty
                     )
                     .padding(.vertical, 4)
                 }
@@ -1821,7 +1821,7 @@ private struct ServerDetailView: View {
             SessionLibraryRow(
                 server: server,
                 workspace: workspace,
-                runtimeState: activeSession(for: workspace.id)?.runtimeState,
+                runtimeState: activeSession(for: workspace.id)?.libraryState(isOffline: isOffline),
                 subtitleMode: .lastOpenedOnly,
                 problem: problem,
                 unavailableReason: unavailableReason,
@@ -2222,6 +2222,7 @@ private extension View {
 
 private struct ActiveSessionLibraryRow: View {
     let session: ActiveTerminalSession
+    let isOffline: Bool
     /// A Herdr core space's most urgent agent, as its row on Recent and the server's page show it.
     var agentDot: HerdrCoreAgentStore.Dot?
 
@@ -2229,6 +2230,7 @@ private struct ActiveSessionLibraryRow: View {
 
     var body: some View {
         let backend = session.target.workspace.backend
+        let runtimeState = session.libraryState(isOffline: isOffline)
         // At accessibility sizes the state goes under the line, whole, rather than squeezing the name and breaking.
         let stateBelow = typeSize.isAccessibilitySize
         HStack(spacing: 12) {
@@ -2243,16 +2245,16 @@ private struct ActiveSessionLibraryRow: View {
                     .rowLineLimit(1)
                     .accessibilityLabel(session.target.server.displayName)
 
-                if stateBelow {
-                    TerminalRuntimeStateIndicator(state: session.runtimeState)
+                if stateBelow, let runtimeState {
+                    TerminalRuntimeStateIndicator(state: runtimeState)
                 }
             }
 
             Spacer()
 
-            if !stateBelow {
+            if !stateBelow, let runtimeState {
                 // Whole: the name gives way.
-                TerminalRuntimeStateIndicator(state: session.runtimeState)
+                TerminalRuntimeStateIndicator(state: runtimeState)
                     .fixedSize()
             }
 
@@ -2403,10 +2405,10 @@ private struct ServerLibraryRow: View {
 
     @ViewBuilder
     private var indicator: some View {
-        if checking {
-            ProgressView().controlSize(.small).accessibilityLabel("Checking for sessions")
-        } else if let status {
+        if let status {
             Text(status).font(.subheadline).foregroundStyle(.secondary)
+        } else if checking {
+            ProgressView().controlSize(.small).accessibilityLabel("Checking for sessions")
         }
     }
 }
