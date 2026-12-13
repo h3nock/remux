@@ -512,7 +512,7 @@ section[tabindex="-1"]:focus {
     padding-top: 28px;
   }
   .hero-copy {
-    grid-area: 1 / 1 / 2 / 8;
+    grid-area: 1 / 2 / 2 / 8;
   }
   /* The copy shares the device row. Playback controls sit on their own row. */
   .hero-phone {
