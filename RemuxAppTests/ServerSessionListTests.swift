@@ -121,6 +121,23 @@ final class ServerSessionListTests: XCTestCase {
         XCTAssertEqual(recovered.notices.backendProblems, [.herdrCore: .notFound])
     }
 
+    func testReturnRetriesRefusedListsEvenIfCoreAnsweredFirst() {
+        var failed = ServerSessionDiscovery.idle.mappingRefreshed { $0.failingRefresh(checkFailure: .failed) }
+        failed.herdrCore = .idle.failingRefresh(checkFailure: .failed)
+        XCTAssertEqual(failed.notices.homeStatus, "Couldn’t Check")
+        XCTAssertTrue(failed.shouldRetryOnReturn)
+
+        let listed = discovery(tmux: ["fresh-tmux"], herdr: ["fresh-tui"])
+        for core in [listed.herdr, .idle.failingRefresh(problem: .failed("the core is stopping"))] {
+            failed.herdrCore = core
+            XCTAssertNil(failed.notices.failure)
+            XCTAssertTrue(failed.shouldRetryOnReturn)
+            var recovered = listed
+            recovered.herdrCore = core
+            XCTAssertFalse(recovered.shouldRetryOnReturn)
+        }
+    }
+
     func testSignInAndSettingsNeedAnEditInsteadOfAnAutomaticRetry() {
         for reason in [ServerCheckFailure.signIn, .settings] {
             let failed = ServerSessionDiscovery.idle.mappingRefreshed { $0.failingRefresh(checkFailure: reason) }

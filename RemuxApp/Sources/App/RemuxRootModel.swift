@@ -460,8 +460,10 @@ struct ServerSessionDiscovery: Equatable {
     }
 
     var shouldRetryOnReturn: Bool {
-        let notices = notices
-        return notices.failure == .unreachable || (hasIdleBackend && !notices.isServerUnchecked)
+        guard hostKeyChallenge == nil,
+              !Self.backends.contains(where: { self[$0].checkFailure?.requiresEdit == true }) else { return false }
+        // Core can answer independently and clear the server warning while both SSH listings are still stale.
+        return hasIdleBackend || (tmux.checkFailure != nil && herdr.checkFailure != nil)
     }
 }
 
