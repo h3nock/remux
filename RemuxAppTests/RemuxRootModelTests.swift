@@ -169,6 +169,78 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertEqual(harness.model.library.workspace(id: herdrOps.id), herdrOps)
     }
 
+    func testDeepLinkOpenedBeforeLoadOpensItsSessionOnceLoaded() async throws {
+        let pair = makePasswordBackedServer()
+        let harness = makeHarness(servers: [pair.server], identities: [pair.identity])
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        let link = RemuxDeepLink(
+            host: pair.server.host,
+            username: pair.server.username,
+            locator: SessionLocator(backend: .tmux, name: "ops")
+        )
+
+        await harness.model.open(link)
+        XCTAssertTrue(harness.model.activeSessions.isEmpty)
+        await harness.model.load()
+
+        let opened = try XCTUnwrap(harness.model.activeSessions.first)
+        XCTAssertEqual(opened.target.server.id, pair.server.id)
+        XCTAssertEqual(opened.target.locator, link.locator)
+        XCTAssertEqual(harness.model.state, .terminal(opened.id))
+    }
+
+    func testDeepLinkToAnOpenSessionShowsItWithoutOpeningAnother() async throws {
+        let pair = makePasswordBackedServer()
+        let harness = makeHarness(servers: [pair.server], identities: [pair.identity])
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        await harness.model.load()
+        let link = RemuxDeepLink(host: pair.server.host, locator: SessionLocator(backend: .tmux, name: "ops"))
+
+        await harness.model.open(link)
+        let opened = try XCTUnwrap(harness.model.activeSessions.first)
+        await harness.model.showLibrary()
+        await harness.model.open(link)
+
+        XCTAssertEqual(harness.model.activeSessions.map(\.id), [opened.id])
+        XCTAssertEqual(harness.model.state, .terminal(opened.id))
+        XCTAssertEqual(harness.model.acceptedDeepLinkCount, 2)
+    }
+
+    func testAutomaticReconnectLeavesAnotherShownSessionInFront() async throws {
+        let pair = makePasswordBackedServer()
+        let base = SavedWorkspace(serverID: pair.server.id, sessionName: "base")
+        let harness = makeHarness(servers: [pair.server], workspaces: [base], identities: [pair.identity])
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        await harness.model.load()
+        await harness.model.connect(to: base.id)
+
+        await harness.model.open(RemuxDeepLink(host: pair.server.host, locator: SessionLocator(backend: .tmux, name: "ops")))
+        let ops = try XCTUnwrap(harness.model.activeSessions.first { $0.target.workspace.sessionName == "ops" })
+        harness.model.reconnectActiveSession(base.id, source: .foreground)
+        harness.model.reconnectActiveSession(base.id, source: .transportLoss)
+        XCTAssertEqual(harness.model.state, .terminal(ops.id))
+
+        harness.model.reconnectActiveSession(base.id, source: .manualButton)
+        XCTAssertEqual(harness.model.state, .terminal(base.id))
+    }
+
+    func testDeepLinkToAnUnsavedServerOpensNothing() async throws {
+        let pair = makePasswordBackedServer()
+        let harness = makeHarness(servers: [pair.server], identities: [pair.identity])
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        await harness.model.load()
+
+        await harness.model.open(RemuxDeepLink(
+            host: "elsewhere.example.test",
+            locator: SessionLocator(backend: .tmux, name: "ops")
+        ))
+
+        XCTAssertTrue(harness.model.activeSessions.isEmpty)
+        XCTAssertEqual(harness.model.state, .library)
+        XCTAssertEqual(harness.model.library.servers.map(\.id), [pair.server.id])
+        XCTAssertEqual(harness.model.acceptedDeepLinkCount, 0)
+    }
+
     func testLaunchDiscoveryStartsForEverySavedServer() async throws {
         let first = makePasswordBackedServer()
         let second = makePasswordBackedServer()
@@ -866,6 +938,51 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertNil(harness.model.library.server(id: pair.server.id))
         XCTAssertNil(harness.model.library.workspaces.first { $0.sessionName == "late" })
         XCTAssertEqual(harness.model.sessionDiscovery(for: pair.server.id).tmux, .idle)
+    }
+
+    func testServerDeletedWhileCredentialsLoadIsNotOpenedOrSavedBack() async throws {
+        let pair = makePasswordBackedServer()
+        // A second server keeps the shared identity, and its credential, after the first is deleted.
+        let sibling = SavedServer(
+            displayName: "Sibling",
+            host: "sibling.example.test",
+            username: "builder",
+            identityID: pair.identity.id
+        )
+        let harness = makeHarness(
+            servers: [pair.server, sibling],
+            identities: [pair.identity]
+        )
+        try await harness.credentialStore.saveCredential(
+            .password("secret"),
+            identityID: pair.identity.id
+        )
+        await harness.model.load()
+        // Launch discovery also reads these servers' credential. Let it finish so
+        // the load suspended below is the connection's.
+        let launchDiscoveryFinished = await waitUntil {
+            [pair.server.id, sibling.id].allSatisfy {
+                harness.model.sessionDiscovery(for: $0).tmux.phase == .loaded
+            }
+        }
+        XCTAssertTrue(launchDiscoveryFinished)
+        await harness.credentialStore.suspendNextLoad()
+
+        let connectTask = Task {
+            await harness.model.connectToDiscoveredSession(
+                SessionLocator(backend: .tmux, name: "ops"),
+                on: pair.server.id
+            )
+        }
+        await harness.credentialStore.waitForSuspendedLoad()
+        await harness.model.deleteServer(pair.server.id)
+        await harness.credentialStore.resumeSuspendedLoad()
+        await connectTask.value
+
+        XCTAssertTrue(harness.model.activeSessions.isEmpty)
+        XCTAssertNil(harness.model.library.server(id: pair.server.id))
+        let snapshot = try await harness.profileRepository.loadSnapshot()
+        XCTAssertNil(snapshot.server(id: pair.server.id))
     }
 
     func testConnectionSetupFormDisablesTextInputDuringAction() async {

@@ -65,6 +65,11 @@ private struct RemuxRootContentView: View {
                 FailureView(message: message)
             }
         }
+        .onOpenURL { url in
+            GhosttyRuntimeTrace.flowEvent("deepLink", event: "view.openURL", fields: ["url": url.absoluteString])
+            guard let link = RemuxDeepLink(url: url) else { return }
+            Task { await model.open(link) }
+        }
         .task {
             for await event in tailscaleSSHCheckEvents {
                 handleTailscaleSSHCheckEvent(event)
@@ -167,6 +172,10 @@ private struct RemuxWorkspaceShell: View {
             }
 
             retainedTerminalID = ids[0]
+        }
+        // A link opens its session over whatever the shell shows; the model takes none while a form is open.
+        .onChange(of: model.acceptedDeepLinkCount) {
+            isSessionSwitcherPresented = false
         }
         .onChange(of: model.state) { _, state in
             switch state {
