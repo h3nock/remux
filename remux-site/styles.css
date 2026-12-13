@@ -14,7 +14,7 @@
   --qr-edge: var(--line);
   --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
   --sans: "Inter", ui-sans-serif, system-ui, sans-serif;
-  --content: 1010px;
+  --content: 1120px;
   --gutter: 24px;
   --bar: 64px;
   --columns: repeat(12, minmax(0, 1fr));

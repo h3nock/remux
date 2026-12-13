@@ -24,7 +24,7 @@ The website for Remux, served at `getremux.app`. Plain HTML, CSS and JavaScript,
 
 ## Design
 
-- One column of content, 1010 pixels at its widest. Features sit on two columns from 761 pixels up and on one below.
+- The main content and footer share a maximum width of 1120 pixels. Features sit on two columns from 761 pixels up and on one below.
 - Inter sets headings, body text and action buttons. JetBrains Mono sets navigation, keys, technical labels,
   code and the footer.
 - Each feature shows a part of a real screen at phone width. A click or tap opens the whole screen.
