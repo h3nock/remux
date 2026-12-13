@@ -14,7 +14,7 @@
   --qr-edge: var(--line);
   --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
   --sans: "Inter", ui-sans-serif, system-ui, sans-serif;
-  --content: 1010px;
+  --content: 1120px;
   --gutter: 24px;
   --bar: 64px;
   --columns: repeat(12, minmax(0, 1fr));
@@ -355,50 +355,26 @@ section[tabindex="-1"]:focus {
 .icon-btn {
   display: grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
+  width: 44px;
+  height: 44px;
   padding: 0;
   border: 0;
-  border-radius: 50%;
-  background: var(--surface);
+  border-radius: 8px;
+  background: transparent;
   color: var(--dim);
   cursor: pointer;
-  position: relative;
 }
-.icon-btn::before {
-  content: "";
-  position: absolute;
-  inset: -4px;
-}
-.icon-btn:hover {
+.icon-btn:is(:hover, :focus-visible, :active) {
   color: var(--text);
+  background: var(--surface);
 }
 .icon-btn svg {
-  width: 14px;
-  height: 14px;
+  width: 18px;
+  height: 18px;
   fill: currentColor;
 }
-.key {
-  min-width: 44px;
-  min-height: 44px;
-  padding: 0 1.2ch;
-  border: 1px solid var(--btn-line);
-  font: inherit;
-  font-size: 13px;
-  line-height: 1;
-  color: var(--text);
-  background: var(--bg);
-  cursor: pointer;
-}
-.key:hover {
-  border-color: var(--text);
-}
-
-/* Opening */
-.demo-enlarge {
-  cursor: zoom-in;
-}
-.demo-enlarge svg {
+.demo-enlarge svg,
+.viewer .close svg {
   fill: none;
   stroke: currentColor;
   stroke-width: 1.6;
@@ -411,6 +387,11 @@ section[tabindex="-1"]:focus {
 }
 .loop-toggle.is-paused .i-play {
   display: block;
+}
+
+/* Opening */
+.demo-enlarge {
+  cursor: zoom-in;
 }
 .device {
   position: relative;
@@ -449,23 +430,6 @@ section[tabindex="-1"]:focus {
   justify-content: center;
   gap: 2px;
   margin-top: 14px;
-}
-.demo-controls .icon-btn {
-  width: 44px;
-  height: 44px;
-  border-radius: 8px;
-  background: transparent;
-}
-.demo-controls .icon-btn::before {
-  content: none;
-}
-.demo-controls .icon-btn svg {
-  width: 18px;
-  height: 18px;
-}
-.demo-controls .icon-btn:is(:hover, :focus-visible, :active) {
-  color: var(--text);
-  background: var(--surface);
 }
 .hero {
   display: grid;
@@ -512,7 +476,7 @@ section[tabindex="-1"]:focus {
     padding-top: 28px;
   }
   .hero-copy {
-    grid-area: 1 / 1 / 2 / 8;
+    grid-area: 1 / 2 / 2 / 8;
   }
   /* The copy shares the device row. Playback controls sit on their own row. */
   .hero-phone {
@@ -656,6 +620,10 @@ section[tabindex="-1"]:focus {
   }
 }
 @media (min-width: 861px) {
+  /* The full-height hero already leaves space below the controls. */
+  .features {
+    margin-top: 24px;
+  }
   .screens {
     grid-template-columns: var(--columns);
     column-gap: var(--gap);
@@ -973,11 +941,17 @@ section[tabindex="-1"]:focus {
   }
 }
 @media (min-width: 861px) and (hover: hover) and (pointer: fine) {
+  .specs dd {
+    max-width: 32ch;
+  }
   .specs > div:first-child {
     grid-column: 2 / 6;
   }
   .specs > div:nth-child(2) {
     grid-column: 6 / 9;
+  }
+  .specs > div:nth-child(2) dd {
+    max-width: 22ch;
   }
   .specs > div:last-child {
     grid-column: 9 / -1;
@@ -1028,9 +1002,14 @@ section[tabindex="-1"]:focus {
 
 /* Viewer */
 .viewer {
+  /* The backdrop stays dark in both themes. */
+  --text: #fff;
+  --dim: rgb(255 255 255 / .7);
+  --surface: rgb(255 255 255 / .12);
+  --accent: var(--text);
   max-width: 100vw;
-  max-height: 100vh;
-  padding: 0;
+  max-height: 100dvh;
+  padding: 4px;
   border: 0;
   background: transparent;
 }
@@ -1038,19 +1017,19 @@ section[tabindex="-1"]:focus {
   background: rgb(0 0 0 / .9);
 }
 .viewer .close {
-  display: block;
-  margin: 0 0 1em auto;
+  margin: 0 0 12px auto;
 }
 .viewer img {
   display: block;
   max-width: min(92vw, 520px);
-  max-height: 86vh;
+  max-height: min(86vh, 100dvh - 64px);
   width: auto;
   height: auto;
 }
 .viewer video {
   display: block;
-  height: min(78vh, 1130px);
+  /* Allow for both 44px controls, their 12px gaps and the focus rings. */
+  height: min(78vh, 1130px, 100dvh - 120px, 92vw * 1304 / 600);
   width: auto;
   aspect-ratio: 600 / 1304;
   background: #000;
@@ -1061,9 +1040,7 @@ section[tabindex="-1"]:focus {
   display: none;
 }
 .viewer .viewer-toggle {
-  margin: 12px 0 0 auto;
-  color: #fff;
-  background: rgb(255 255 255 / .16);
+  margin: 12px auto 0;
 }
 
 /* Scan panel */
