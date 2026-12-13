@@ -8,8 +8,9 @@ The website for Remux, served at `getremux.app`. Plain HTML, CSS and JavaScript,
 - `styles.css`: every style, in page order: fonts, colour tokens, base, top line, buttons and keys, opening, features,
   install, footer, viewer, scan panel.
 - `script.js`: section keys, the opening recording, the full-size viewer and the scan panel.
-- `assets/fonts/`: JetBrains Mono and Inter, Latin and Latin Extended, and JetBrains Mono's variable file for the
-  light headline weight, with their OFL licences. They are served from the site, so a visit contacts no one else.
+- `assets/fonts/` holds Inter and JetBrains Mono with Latin and Latin Extended coverage and their OFL licences.
+  Both fonts are served locally.
+- `assets/testflight.svg` holds the QR pattern shared by the install section and scan panel.
 - `assets/shots/`: the screens, each at 600, 900 and 1206 pixels wide, and the opening recording as AV1 and H.264
   with its poster.
 - `assets/frame/`: the iPhone frame around the opening recording, and the mask that cuts the screen to its corners.
@@ -24,13 +25,12 @@ The website for Remux, served at `getremux.app`. Plain HTML, CSS and JavaScript,
 ## Design
 
 - One column of content, 1010 pixels at its widest. Features sit on two columns from 761 pixels up and on one below.
-- JetBrains Mono sets the headline, names, labels, buttons and keys; Inter sets running text. The headline and
-  "Get Remux." use the light weight of JetBrains Mono's variable file.
+- Inter sets headings, body text and action buttons. JetBrains Mono sets navigation, keys, technical labels,
+  code and the footer.
 - Each feature shows a part of a real screen at phone width. A click or tap opens the whole screen.
-- Neutrals are near-black and near-white with a slight cool tint. The one colour is the app icon's green: it fills the
-  main button and marks the cursor after the name, the current section and the session name in the footer.
+- The main buttons use the foreground colour of each theme. The green cursor marks the Remux wordmark.
 - Both themes follow the system setting.
-- Layout changes at window widths 374, 520, 559, 760, 860, 900 and 1000, and for windows shorter than 480.
+- Layout changes at window widths 374, 520, 559, 760, 860, 900, 1000 and 1024, and for windows shorter than 480.
 
 ## Behaviour
 
@@ -38,23 +38,18 @@ The website for Remux, served at `getremux.app`. Plain HTML, CSS and JavaScript,
 - The opening recording plays while it is on screen, never on its own with Reduce Motion, and can be paused. A click
   on the phone plays or pauses it in place; its enlarge button opens it full size from the same moment.
 - A screen opens full size at the largest width its image offers.
-- On a computer, the install section shows a QR code to scan with an iPhone, and "Join the TestFlight beta" opens a
-  panel with the same code, since Apple's page only says to open the link on an iPhone. Touch screens follow the link.
+- On a computer, the install section shows a QR code. The TestFlight and Join the beta buttons open a
+  panel with the same code. Touch screens follow the TestFlight link directly.
+- The footer links to the privacy policy and the top of the page.
 
 ## Changing it
 
 - When `styles.css` or `script.js` changes, raise its `?v=` number in `index.html`, so returning visitors get the new
   file.
-- The QR code is inline SVG made with [segno](https://pypi.org/project/segno/), and it appears twice in `index.html`:
-  in the install section and in the scan panel. If the TestFlight link changes, regenerate it and replace the `<path>`
-  inside both `<svg class="qr" …>` elements:
-
-  ```bash
-  python3 -c "import segno; print(segno.make('https://testflight.apple.com/join/fHqG1ruE', error='m', micro=False)\
-    .svg_inline(scale=6, border=2, dark='#000', light=None).replace('#000', 'currentColor'))"
-  ```
-
-  Keep each `<svg>`'s own `class`, `role`, `aria-label` and size attributes.
+- When the beta URL changes, update the TestFlight links in `index.html` and regenerate `assets/testflight.svg`.
+  The current QR uses high error correction (H), a 37 × 37 pattern and a four-module quiet zone on each side.
+  The centre nine-by-nine area is clear for the app icon, which CSS draws behind the transparent SVG.
+  Preserve the quiet zone and test both the inline code and scan panel in both themes.
 - A new screen needs all three widths (`name.webp` at 600, `name-900.webp`, `name-1206.webp`) and a `srcset` listing
   them; the viewer opens the last one.
 

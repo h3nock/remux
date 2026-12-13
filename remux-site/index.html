@@ -23,8 +23,8 @@
   <meta name="twitter:card" content="summary_large_image">
   <link rel="preload" href="./assets/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="./assets/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="./styles.css?v=23">
-  <script src="./script.js?v=8" defer></script>
+  <link rel="stylesheet" href="./styles.css?v=26">
+  <script src="./script.js?v=9" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -44,11 +44,11 @@
     <main id="main">
       <section class="hero" aria-labelledby="name">
         <div class="hero-copy">
-          <h1 id="name">A native iOS client for tmux and herdr.</h1>
+          <h1 id="name">A native iOS client <span>for tmux and herdr.</span></h1>
           <p class="lede">Swipe and tap through your sessions like any iPhone app, and carry on where you left off.</p>
           <div class="actions">
-            <a class="btn pri" href="https://testflight.apple.com/join/fHqG1ruE">Join the TestFlight beta</a>
-            <a class="btn" href="https://github.com/h3nock/remux">Source on GitHub <span aria-hidden="true">↗</span></a>
+            <a class="btn pri" href="https://testflight.apple.com/join/fHqG1ruE">Join the beta</a>
+            <a class="btn" href="https://github.com/h3nock/remux">View on GitHub <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12 12 4M5 4h7v7"/></svg></a>
           </div>
           <p class="note">Direct over SSH, with no account or relay. Built on <a href="https://github.com/ghostty-org/ghostty">Ghostty</a>.</p>
         </div>
@@ -72,15 +72,15 @@
       <section class="features" id="features" aria-labelledby="h-features">
         <p class="enlarge-hint" aria-hidden="true"><span class="hint-click">click</span><span class="hint-tap">tap</span> a screen to enlarge</p>
         <h2 class="visually-hidden" id="h-features">Features</h2>
-        <div class="bento screens">
+        <div class="screens">
           <article class="feat wide flip" aria-labelledby="h-agents">
             <div class="card-copy">
               <h3 id="h-agents">Sessions &amp; agents</h3>
               <p>Keep several sessions attached. Get alerted when a <a href="https://herdr.dev">herdr</a> agent needs you.</p>
             </div>
-            <figure class="shot crop2 c2-home">
+            <figure class="shot c2-home">
               <button class="zoom" type="button" aria-label="Enlarge the Home screenshot">
-                <img src="./assets/shots/home.webp" srcset="./assets/shots/home.webp 600w, ./assets/shots/home-900.webp 900w, ./assets/shots/home-1206.webp 1206w" sizes="(max-width: 520px) calc(100vw - 36px), 380px" width="600" height="1304" loading="lazy" alt="Home in Remux showing agents in priority order above active and recent sessions">
+                <img src="./assets/shots/home.webp" srcset="./assets/shots/home.webp 600w, ./assets/shots/home-900.webp 900w, ./assets/shots/home-1206.webp 1206w" sizes="(max-width: 356px) calc(100vw - 36px), (max-width: 760px) 320px, 350px" width="600" height="1304" loading="lazy" alt="Home in Remux showing agents in priority order above active and recent sessions">
               </button>
             </figure>
           </article>
@@ -89,9 +89,9 @@
               <h3 id="h-windows">Windows &amp; panes</h3>
               <p>Swipe between windows or tabs, and switch panes with the pane map.</p>
             </div>
-            <figure class="shot crop2 c2-windows">
+            <figure class="shot c2-windows">
               <button class="zoom" type="button" aria-label="Enlarge the tmux window picker screenshot">
-                <img src="./assets/shots/windows.webp" srcset="./assets/shots/windows.webp 600w, ./assets/shots/windows-900.webp 900w, ./assets/shots/windows-1206.webp 1206w" sizes="(max-width: 520px) calc(100vw - 36px), 380px" width="600" height="1304" loading="lazy" alt="Picking one of five windows in a tmux session, each showing its latest output">
+                <img src="./assets/shots/windows.webp" srcset="./assets/shots/windows.webp 600w, ./assets/shots/windows-900.webp 900w, ./assets/shots/windows-1206.webp 1206w" sizes="(max-width: 356px) calc(100vw - 36px), (max-width: 760px) 320px, 350px" width="600" height="1304" loading="lazy" alt="Picking one of five windows in a tmux session, each showing its latest output">
               </button>
             </figure>
           </article>
@@ -100,9 +100,9 @@
               <h3 id="h-toolbar">Shortcuts &amp; toolbar</h3>
               <p>Long-press the first key for shortcuts, or the terminal and drag for arrows.</p>
             </div>
-            <figure class="shot crop2 c2-shortcuts">
+            <figure class="shot c2-shortcuts">
               <button class="zoom" type="button" aria-label="Enlarge the saved commands screenshot">
-                <img src="./assets/shots/shortcuts.webp" srcset="./assets/shots/shortcuts.webp 600w, ./assets/shots/shortcuts-900.webp 900w, ./assets/shots/shortcuts-1206.webp 1206w" sizes="(max-width: 520px) calc(100vw - 36px), 380px" width="600" height="1304" loading="lazy" alt="Saved Claude Code commands open above customizable ctrl, esc, and enter toolbar keys">
+                <img src="./assets/shots/shortcuts.webp" srcset="./assets/shots/shortcuts.webp 600w, ./assets/shots/shortcuts-900.webp 900w, ./assets/shots/shortcuts-1206.webp 1206w" sizes="(max-width: 356px) calc(100vw - 36px), (max-width: 760px) 320px, 350px" width="600" height="1304" loading="lazy" alt="Saved Claude Code commands open above customizable ctrl, esc, and enter toolbar keys">
               </button>
             </figure>
           </article>
@@ -111,9 +111,9 @@
               <h3 id="h-composer">Composer &amp; dictation</h3>
               <p>Write longer prompts in the composer, or dictate them on-device.</p>
             </div>
-            <figure class="shot crop2 c2-composer">
+            <figure class="shot c2-composer">
               <button class="zoom" type="button" aria-label="Enlarge the composer screenshot">
-                <img src="./assets/shots/composer.webp" srcset="./assets/shots/composer.webp 600w, ./assets/shots/composer-900.webp 900w, ./assets/shots/composer-1206.webp 1206w" sizes="(max-width: 520px) calc(100vw - 36px), 380px" width="600" height="1304" loading="lazy" alt="A prompt written in the Remux composer with on-device dictation">
+                <img src="./assets/shots/composer.webp" srcset="./assets/shots/composer.webp 600w, ./assets/shots/composer-900.webp 900w, ./assets/shots/composer-1206.webp 1206w" sizes="(max-width: 356px) calc(100vw - 36px), (max-width: 760px) 320px, 350px" width="600" height="1304" loading="lazy" alt="A prompt written in the Remux composer with on-device dictation">
               </button>
             </figure>
           </article>
@@ -122,9 +122,9 @@
               <h3 id="h-previews">Previews</h3>
               <p>Long-press a file path or a <code>localhost</code> link to preview it.</p>
             </div>
-            <figure class="shot crop2 c2-preview-localhost">
+            <figure class="shot c2-preview-localhost">
               <button class="zoom" type="button" aria-label="Enlarge the localhost preview screenshot">
-                <img src="./assets/shots/preview-localhost.webp" srcset="./assets/shots/preview-localhost.webp 600w, ./assets/shots/preview-localhost-900.webp 900w, ./assets/shots/preview-localhost-1206.webp 1206w" sizes="(max-width: 520px) calc(100vw - 36px), 380px" width="600" height="1304" loading="lazy" alt="A 3D electronics bench from a dev server on the remote Mac open at localhost:57332">
+                <img src="./assets/shots/preview-localhost.webp" srcset="./assets/shots/preview-localhost.webp 600w, ./assets/shots/preview-localhost-900.webp 900w, ./assets/shots/preview-localhost-1206.webp 1206w" sizes="(max-width: 356px) calc(100vw - 36px), (max-width: 760px) 320px, 350px" width="600" height="1304" loading="lazy" alt="A 3D electronics bench from a dev server on the remote Mac open at localhost:57332">
               </button>
             </figure>
           </article>
@@ -133,55 +133,50 @@
               <h3 id="h-markup">Files &amp; markup</h3>
               <p>Attach a photo or file. Remux uploads it to your server and adds the path.</p>
             </div>
-            <figure class="shot crop2 c2-markup">
+            <figure class="shot c2-markup">
               <button class="zoom" type="button" aria-label="Enlarge the Markup screenshot">
-                <img src="./assets/shots/markup.webp" srcset="./assets/shots/markup.webp 600w, ./assets/shots/markup-900.webp 900w, ./assets/shots/markup-1206.webp 1206w" sizes="(max-width: 520px) calc(100vw - 36px), 380px" width="600" height="1304" loading="lazy" alt="Circling a lit LED on a breadboard screenshot in Remux Markup before sending it">
+                <img src="./assets/shots/markup.webp" srcset="./assets/shots/markup.webp 600w, ./assets/shots/markup-900.webp 900w, ./assets/shots/markup-1206.webp 1206w" sizes="(max-width: 356px) calc(100vw - 36px), (max-width: 760px) 320px, 350px" width="600" height="1304" loading="lazy" alt="Circling a lit LED on a breadboard screenshot in Remux Markup before sending it">
               </button>
             </figure>
           </article>
         </div>
       </section>
 
-      <section class="install" id="install" aria-labelledby="h-install-title">
-        <h2 class="visually-hidden" id="h-install-title">Install</h2>
-        <div class="bento">
-          <article class="card wide install-card" aria-labelledby="h-install">
-            <div class="get-block">
-              <img class="app-icon" src="./assets/remux-app-icon-152.png" srcset="./assets/remux-app-icon-76.png 76w, ./assets/remux-app-icon-152.png 152w, ./assets/remux-app-icon-228.png 228w" sizes="(min-width: 761px) 76px, 56px" alt="" width="64" height="64">
-              <h3 id="h-install">Get Remux.</h3>
-              <p class="get-line">Remux collects no data, and it's open source under the MIT license.</p>
-              <div class="scan-inline">
-                <svg class="qr" role="img" aria-label="QR code that opens the Remux beta on TestFlight" viewBox="0 0 198 198"><path transform="scale(6)" stroke="currentColor" d="M2 2.5h7m2 0h4m2 0h1m1 0h3m2 0h7m-29 1h1m5 0h1m2 0h1m2 0h1m2 0h4m3 0h1m5 0h1m-29 1h1m1 0h3m1 0h1m5 0h1m1 0h1m1 0h3m3 0h1m1 0h3m1 0h1m-29 1h1m1 0h3m1 0h1m6 0h2m3 0h3m1 0h1m1 0h3m1 0h1m-29 1h1m1 0h3m1 0h1m2 0h1m3 0h2m1 0h1m1 0h1m3 0h1m1 0h3m1 0h1m-29 1h1m5 0h1m1 0h2m5 0h1m2 0h3m1 0h1m5 0h1m-29 1h7m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h7m-19 1h2m2 0h1m2 0h2m-19 1h1m2 0h1m1 0h2m1 0h3m2 0h1m2 0h1m1 0h1m1 0h2m1 0h1m-24 1h1m1 0h1m1 0h1m2 0h1m1 0h2m2 0h2m1 0h1m3 0h3m2 0h1m2 0h1m-29 1h4m2 0h1m2 0h1m1 0h4m1 0h2m1 0h1m1 0h1m2 0h4m-26 1h2m3 0h2m1 0h1m2 0h1m2 0h1m2 0h5m2 0h2m-28 1h1m5 0h1m1 0h2m3 0h1m1 0h3m2 0h4m1 0h1m1 0h2m-29 1h1m1 0h2m1 0h1m3 0h1m2 0h1m1 0h1m1 0h2m1 0h3m-22 1h1m2 0h1m1 0h2m1 0h1m2 0h3m2 0h1m1 0h1m2 0h1m3 0h4m-29 1h1m3 0h1m2 0h3m2 0h2m2 0h3m1 0h2m1 0h1m1 0h1m1 0h1m-28 1h9m1 0h1m4 0h1m1 0h1m2 0h2m1 0h1m3 0h1m-25 1h3m1 0h2m3 0h2m2 0h2m2 0h4m1 0h1m2 0h1m-29 1h1m1 0h1m1 0h4m1 0h4m4 0h1m2 0h1m2 0h2m2 0h2m-26 1h1m1 0h1m1 0h1m1 0h4m1 0h5m1 0h1m1 0h1m4 0h2m-29 1h1m1 0h1m1 0h1m1 0h2m2 0h2m2 0h3m3 0h5m1 0h1m-19 1h4m1 0h1m2 0h1m3 0h1m3 0h1m1 0h3m-29 1h7m2 0h1m3 0h1m2 0h1m3 0h1m1 0h1m1 0h1m2 0h1m-28 1h1m5 0h1m1 0h2m2 0h2m2 0h1m1 0h1m1 0h1m3 0h5m-29 1h1m1 0h3m1 0h1m2 0h1m2 0h1m1 0h5m1 0h5m-25 1h1m1 0h3m1 0h1m1 0h2m12 0h6m-28 1h1m1 0h3m1 0h1m2 0h2m3 0h1m1 0h1m3 0h1m3 0h3m1 0h1m-29 1h1m5 0h1m3 0h5m2 0h4m2 0h1m3 0h1m-28 1h7m1 0h8m1 0h1m2 0h5m2 0h1"/></svg>
-                <div><p>Scan with your iPhone to join the beta.</p><a href="https://testflight.apple.com/join/fHqG1ruE">Or open the link <span aria-hidden="true">↗</span></a></div>
-              </div>
-              <div class="get">
-                <a class="btn pri" href="https://testflight.apple.com/join/fHqG1ruE">Join the TestFlight beta</a>
-                <a class="btn" href="https://github.com/h3nock/remux">Source on GitHub <span aria-hidden="true">↗</span></a>
-              </div>
-            </div>
-            <dl class="specs" aria-label="Technical details">
-              <div><dt>connection</dt><dd>Sign in with a password, private key, Tailscale SSH, or a Secure Enclave key that never leaves your iPhone.</dd></div>
-              <div><dt>terminal</dt><dd>Built on <a href="https://github.com/ghostty-org/ghostty">Ghostty</a>'s terminal core.</dd></div>
-              <div><dt>requirements</dt><dd>iOS 18 or later, and <code>tmux 3.1+</code> or <code>herdr 0.9.3+</code> on your machine.</dd></div>
-            </dl>
-          </article>
+      <section class="install" id="install" aria-labelledby="h-install">
+        <div class="get-block">
+          <img class="app-icon" src="./assets/remux-app-icon-152.png" srcset="./assets/remux-app-icon-76.png 76w, ./assets/remux-app-icon-152.png 152w, ./assets/remux-app-icon-228.png 228w" sizes="48px" alt="" width="48" height="48">
+          <h2 id="h-install">Get Remux.</h2>
+          <p class="get-line">Remux collects no data, and it's open source under the MIT license.</p>
+          <div class="actions">
+            <a class="btn pri" href="https://testflight.apple.com/join/fHqG1ruE">Join the beta</a>
+            <a class="btn" href="https://github.com/h3nock/remux">View on GitHub <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12 12 4M5 4h7v7"/></svg></a>
+          </div>
         </div>
+        <div class="scan-inline">
+          <img class="qr" src="./assets/testflight.svg" width="135" height="135" alt="QR code for the Remux beta on TestFlight">
+          <div class="scan-copy">
+            <p>Scan to join the beta</p>
+            <a href="https://testflight.apple.com/join/fHqG1ruE">View on TestFlight&nbsp;<span aria-hidden="true">↗</span></a>
+          </div>
+        </div>
+        <dl class="specs" aria-label="Technical details">
+          <div><dt>connection</dt><dd>Sign in with a password, private key, Tailscale SSH, or a Secure Enclave key that never leaves your iPhone.</dd></div>
+          <div><dt>terminal</dt><dd>Built on <a href="https://github.com/ghostty-org/ghostty">Ghostty</a>'s terminal core.</dd></div>
+          <div><dt>requirements</dt><dd>iOS 18 or later, and <code>tmux 3.1+</code> or <code>herdr 0.9.3+</code> on your machine.</dd></div>
+        </dl>
       </section>
     </main>
   </div>
 
   <footer class="status">
     <div class="status-in">
-      <span class="s-left"><b>[remux]</b></span>
-      <span class="s-right"><a href="https://github.com/h3nock/remux/blob/main/PRIVACY.md">privacy</a><span aria-hidden="true">│</span><a href="https://github.com/h3nock/remux">github.com/h3nock/remux</a></span>
+      <a class="name" href="#main" aria-label="Remux, back to top">remux</a>
+      <a href="https://github.com/h3nock/remux/blob/main/PRIVACY.md">privacy</a>
+      <a href="#main">back to top <span aria-hidden="true">↑</span></a>
     </div>
   </footer>
 
-  <div class="scan-panel" role="dialog" aria-label="Join the beta on your iPhone" tabindex="-1" hidden>
-    <svg class="qr" role="img" aria-label="QR code that opens the Remux beta on TestFlight" width="198" height="198"><path transform="scale(6)" stroke="currentColor" d="M2 2.5h7m2 0h4m2 0h1m1 0h3m2 0h7m-29 1h1m5 0h1m2 0h1m2 0h1m2 0h4m3 0h1m5 0h1m-29 1h1m1 0h3m1 0h1m5 0h1m1 0h1m1 0h3m3 0h1m1 0h3m1 0h1m-29 1h1m1 0h3m1 0h1m6 0h2m3 0h3m1 0h1m1 0h3m1 0h1m-29 1h1m1 0h3m1 0h1m2 0h1m3 0h2m1 0h1m1 0h1m3 0h1m1 0h3m1 0h1m-29 1h1m5 0h1m1 0h2m5 0h1m2 0h3m1 0h1m5 0h1m-29 1h7m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h7m-19 1h2m2 0h1m2 0h2m-19 1h1m2 0h1m1 0h2m1 0h3m2 0h1m2 0h1m1 0h1m1 0h2m1 0h1m-24 1h1m1 0h1m1 0h1m2 0h1m1 0h2m2 0h2m1 0h1m3 0h3m2 0h1m2 0h1m-29 1h4m2 0h1m2 0h1m1 0h4m1 0h2m1 0h1m1 0h1m2 0h4m-26 1h2m3 0h2m1 0h1m2 0h1m2 0h1m2 0h5m2 0h2m-28 1h1m5 0h1m1 0h2m3 0h1m1 0h3m2 0h4m1 0h1m1 0h2m-29 1h1m1 0h2m1 0h1m3 0h1m2 0h1m1 0h1m1 0h2m1 0h3m-22 1h1m2 0h1m1 0h2m1 0h1m2 0h3m2 0h1m1 0h1m2 0h1m3 0h4m-29 1h1m3 0h1m2 0h3m2 0h2m2 0h3m1 0h2m1 0h1m1 0h1m1 0h1m-28 1h9m1 0h1m4 0h1m1 0h1m2 0h2m1 0h1m3 0h1m-25 1h3m1 0h2m3 0h2m2 0h2m2 0h4m1 0h1m2 0h1m-29 1h1m1 0h1m1 0h4m1 0h4m4 0h1m2 0h1m2 0h2m2 0h2m-26 1h1m1 0h1m1 0h1m1 0h4m1 0h5m1 0h1m1 0h1m4 0h2m-29 1h1m1 0h1m1 0h1m1 0h2m2 0h2m2 0h3m3 0h5m1 0h1m-19 1h4m1 0h1m2 0h1m3 0h1m3 0h1m1 0h3m-29 1h7m2 0h1m3 0h1m2 0h1m3 0h1m1 0h1m1 0h1m2 0h1m-28 1h1m5 0h1m1 0h2m2 0h2m2 0h1m1 0h1m1 0h1m3 0h5m-29 1h1m1 0h3m1 0h1m2 0h1m2 0h1m1 0h5m1 0h5m-25 1h1m1 0h3m1 0h1m1 0h2m12 0h6m-28 1h1m1 0h3m1 0h1m2 0h2m3 0h1m1 0h1m3 0h1m3 0h3m1 0h1m-29 1h1m5 0h1m3 0h5m2 0h4m2 0h1m3 0h1m-28 1h7m1 0h8m1 0h1m2 0h5m2 0h1"/></svg>
-    <p>Scan with your iPhone to join the beta.</p>
-    <a href="https://testflight.apple.com/join/fHqG1ruE">Or open the link <span aria-hidden="true">↗</span></a>
-  </div>
+  <div class="scan-panel" role="dialog" aria-label="Join the beta" hidden></div>
 
   <dialog class="viewer" aria-label="Screen, full size" data-kind="image">
     <button class="key close" type="button">close</button>
