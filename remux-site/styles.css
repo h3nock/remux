@@ -620,6 +620,10 @@ section[tabindex="-1"]:focus {
   }
 }
 @media (min-width: 861px) {
+  /* The full-height hero already leaves space below the controls. */
+  .features {
+    margin-top: 24px;
+  }
   .screens {
     grid-template-columns: var(--columns);
     column-gap: var(--gap);
