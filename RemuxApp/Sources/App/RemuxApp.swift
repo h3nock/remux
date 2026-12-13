@@ -27,6 +27,7 @@ enum GhosttyKitBuildModePolicy {
 @main
 struct RemuxApp: App {
     init() {
+        TerminalFonts.registerImportedFonts()
         GhosttyKeyboardWindowTracker.shared.start()
         #if !DEBUG
         if let failure = GhosttyKitBuildModePolicy.releaseValidationFailure(

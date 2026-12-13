@@ -154,6 +154,7 @@ enum GhosttyTerminalAppearancePolicy {
 
 private struct GhosttyTerminalRendererWarmupKey: Hashable {
     let theme: String
+    let fontFamily: String?
     let fontSize: Float32?
     let screenScale: Int
     let contentSizeCategory: String
@@ -163,6 +164,7 @@ private struct GhosttyTerminalRendererWarmupKey: Hashable {
         screenScale: CGFloat,
         contentSizeCategory: UIContentSizeCategory
     ) {
+        fontFamily = terminalSettings.fontFamily
         theme = terminalSettings.theme.rawValue
         fontSize = terminalSettings.fontSize
         self.screenScale = Int((screenScale * 1000).rounded())

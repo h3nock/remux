@@ -1203,6 +1203,7 @@ private struct ConnectionLibraryView: View {
     private var terminalRendererWarmupID: String {
         [
             terminalSettings.theme.rawValue,
+            terminalSettings.fontFamily ?? "",
             terminalSettings.fontSize.map(String.init(describing:)) ?? "default",
         ].joined(separator: ":")
     }
@@ -2173,6 +2174,13 @@ private struct TerminalSettingsView: View {
     var body: some View {
         Form {
             Section("Font") {
+                NavigationLink {
+                    TerminalFontPicker(family: fontFamilyBinding)
+                } label: {
+                    LabeledContent("Font family", value: settings.fontFamily ?? "Ghostty Default")
+                }
+                .accessibilityIdentifier("settings.font-family")
+
                 Toggle("Use default size", isOn: useDefaultFontBinding)
                     .tint(.accentColor)
                     .accessibilityIdentifier("settings.use-default-font")
@@ -2300,6 +2308,16 @@ private struct TerminalSettingsView: View {
             guard settings == previousSettings else { return }
             settings = updatedSettings
         }
+    }
+
+    private var fontFamilyBinding: Binding<String?> {
+        Binding(
+            get: { settings.fontFamily },
+            set: { family in
+                settings.fontFamily = family
+                sourceSettings = settings
+            }
+        )
     }
 
     private var useDefaultFontBinding: Binding<Bool> {
@@ -2430,6 +2448,7 @@ private struct TerminalThemePreviewPanel: View {
     private func renderTaskID(pointSize: CGSize) -> String {
         [
             settings.theme.id,
+            settings.fontFamily ?? "",
             settings.fontSize.map { String($0) } ?? "default",
             String(Int(pointSize.width.rounded(.down))),
             String(Int(pointSize.height.rounded(.down))),

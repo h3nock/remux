@@ -1318,6 +1318,26 @@ final class RemuxAppUITests: XCTestCase {
         XCTAssertEqual(legacyRSAHostKeys.label, "Allow older RSA host keys")
     }
 
+    @MainActor
+    func testSelectTerminalFontFamilyAndRestoreGhosttyDefault() {
+        launchSimulatorApp()
+        app.buttons["library.settings"].tap()
+        let family = app.buttons["settings.font-family"]
+        XCTAssertTrue(family.waitForExistence(timeout: 5))
+        family.tap()
+        XCTAssertTrue(app.buttons["Import Font…"].exists)
+        let menlo = app.buttons["settings.font.family.Menlo"]
+        XCTAssertTrue(menlo.waitForExistence(timeout: 5))
+        menlo.tap()
+        XCTAssertTrue(family.waitForExistence(timeout: 5))
+        XCTAssertTrue(family.label.contains("Menlo"))
+        family.tap()
+        XCTAssertTrue(menlo.isSelected)
+        app.buttons["settings.font.family.default"].tap()
+        XCTAssertTrue(family.waitForExistence(timeout: 5))
+        XCTAssertTrue(family.label.contains("Ghostty Default"))
+    }
+
     func testSettingsShowHapticsSwitchesOnByDefault() {
         launchSimulatorApp()
         XCTAssertTrue(app.buttons["library.settings"].waitForExistence(timeout: 5))

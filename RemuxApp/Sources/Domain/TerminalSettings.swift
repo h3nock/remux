@@ -137,6 +137,8 @@ struct TerminalSettings: Equatable, Codable, Sendable {
     static let defaultExplicitFontSize: Float32 = 10
     static let `default` = TerminalSettings(fontSize: nil, theme: .ghosttyDefault)
 
+    /// A missing family leaves Ghostty’s built-in font selection unchanged.
+    var fontFamily: String?
     var fontSize: Float32?
     var theme: TerminalTheme
 
@@ -162,12 +164,14 @@ struct TerminalSettings: Equatable, Codable, Sendable {
     init(
         fontSize: Float32?,
         theme: TerminalTheme,
+        fontFamily: String? = nil,
         allowInsecureRSAHostKeys: Bool = false,
         zoomMultipaneWindowsByDefault: Bool = false,
         toolbarKeys: TerminalToolbarKeys = .default,
         vibratesForBellsAndAgents: Bool = true,
         vibratesForKeysAndButtons: Bool = true
     ) {
+        self.fontFamily = fontFamily.flatMap(Self.safeFontFamily)
         self.fontSize = Self.normalizedFontSize(fontSize)
         self.theme = theme
         self.allowInsecureRSAHostKeys = allowInsecureRSAHostKeys
@@ -179,6 +183,7 @@ struct TerminalSettings: Equatable, Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case fontSize
+        case fontFamily
         case theme
         case allowInsecureRSAHostKeys
         case zoomMultipaneWindowsByDefault
@@ -196,6 +201,7 @@ struct TerminalSettings: Equatable, Codable, Sendable {
         self.init(
             fontSize: try container.decodeIfPresent(Float32.self, forKey: .fontSize),
             theme: try container.decodeIfPresent(TerminalTheme.self, forKey: .theme) ?? .ghosttyDefault,
+            fontFamily: try container.decodeIfPresent(String.self, forKey: .fontFamily),
             allowInsecureRSAHostKeys: try container.decodeIfPresent(Bool.self, forKey: .allowInsecureRSAHostKeys) ?? false,
             zoomMultipaneWindowsByDefault: try container.decodeIfPresent(
                 Bool.self,
@@ -217,7 +223,7 @@ struct TerminalSettings: Equatable, Codable, Sendable {
     }
 
     func hasSameTerminalAppearance(as other: TerminalSettings) -> Bool {
-        fontSize == other.fontSize && theme == other.theme
+        fontFamily == other.fontFamily && fontSize == other.fontSize && theme == other.theme
     }
 
     var ghosttyConfigContents: String? {
@@ -226,12 +232,24 @@ struct TerminalSettings: Equatable, Codable, Sendable {
 
     func ghosttyConfigContents(effectiveFontSize: Float32?) -> String? {
         var lines = theme.ghosttyConfigLines
+        if let family = fontFamily.flatMap(Self.safeFontFamily) {
+            lines.append("font-family = \(family)")
+        }
         if let effectiveFontSize = effectiveFontSize ?? fontSize {
             lines.append("font-size = \(Self.configString(for: effectiveFontSize))")
         }
 
         guard !lines.isEmpty else { return nil }
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    // Font metadata and saved settings both reach the line-oriented Ghostty config.
+    static func safeFontFamily(_ family: String) -> String? {
+        let forbidden = CharacterSet.controlCharacters.union(.newlines)
+            .union(CharacterSet(charactersIn: "\\\"#"))
+        guard !family.isEmpty, family == family.trimmingCharacters(in: .whitespaces),
+              family.rangeOfCharacter(from: forbidden) == nil else { return nil }
+        return family
     }
 
     private static func normalizedFontSize(_ value: Float32?) -> Float32? {

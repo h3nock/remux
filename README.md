@@ -31,6 +31,8 @@ Remux connects to your servers over SSH and attaches to the tmux and herdr sessi
 - **Keyboard**: Pick which keys the toolbar shows, and long-press the terminal for arrow keys, like a joystick. Drag further to go faster.
 - **Sign-in**: Use a password, a private key, a Secure Enclave key that never leaves your iPhone, or Tailscale SSH. Passwords and private keys stay in the iOS Keychain.
 
+In **Settings → Font → Font family**, choose a font or import a TrueType (`.ttf`) or OpenType (`.otf`) file from Files. Imported fonts stay in Remux on this device. Choose **Ghostty Default** to restore the original terminal font.
+
 ## Requirements
 
 - An iPhone with iOS 18 or later
