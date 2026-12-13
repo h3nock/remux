@@ -699,69 +699,41 @@ section[tabindex="-1"]:focus {
 }
 .shot img {
   position: absolute;
+  top: 0;
   left: 0;
   width: 100%;
   height: auto;
   max-width: none;
 }
-.shot::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  pointer-events: none;
-  border: 1px solid var(--line);
-  border-radius: inherit;
+/* Mask the full screen before the feature crop and edge fade. */
+.shot img,
+.viewer img,
+.viewer video {
+  -webkit-mask: var(--screen-full) 0 0 / 100% 100% no-repeat;
+  mask: var(--screen-full) 0 0 / 100% 100% no-repeat;
 }
 .c2-home {
   aspect-ratio: 1206 / 1925;
-  border-radius: 16.5% 16.5% 0 0 / 12.65% 12.65% 0 0;
 }
-.c2-home img {
-  top: 0;
-}
-.c2-home::after {
-  border-bottom: 0;
-}
-.c2-windows {
-  aspect-ratio: 1206 / 1210;
-}
-.c2-windows::after {
-  border-top: 0;
-  border-bottom: 0;
-}
+.c2-windows,
 .c2-shortcuts {
   aspect-ratio: 1206 / 1210;
-  border-radius: 0 0 16.5% 16.5% / 0 0 20.12% 20.12%;
+}
+.c2-windows img {
+  top: calc(-287 / 1210 * 100%);
 }
 .c2-shortcuts img {
   top: calc(-1412 / 1210 * 100%);
 }
-.c2-shortcuts::after {
-  border-top: 0;
-}
 .c2-composer {
   aspect-ratio: 1206 / 952;
-  border-radius: 0 0 16.5% 16.5% / 0 0 25.58% 25.58%;
 }
 .c2-composer img {
   top: calc(-1670 / 952 * 100%);
 }
-.c2-composer::after {
-  border-top: 0;
-}
 .c2-preview-localhost,
 .c2-markup {
   aspect-ratio: 1206 / 1100;
-  border-radius: 16.5% 16.5% 0 0 / 22.14% 22.14% 0 0;
-}
-.c2-preview-localhost img,
-.c2-markup img {
-  top: 0;
-}
-.c2-preview-localhost::after,
-.c2-markup::after {
-  border-bottom: 0;
 }
 .c2-shortcuts::before {
   content: "";
@@ -794,28 +766,19 @@ section[tabindex="-1"]:focus {
   outline-offset: 4px;
 }
 .c2-home .zoom,
-.c2-home::after,
 .c2-preview-localhost .zoom,
-.c2-preview-localhost::after,
-.c2-markup .zoom,
-.c2-markup::after {
+.c2-markup .zoom {
   -webkit-mask-image: linear-gradient(#000 calc(100% - 30px), transparent);
   mask-image: linear-gradient(#000 calc(100% - 30px), transparent);
 }
 .c2-shortcuts .zoom,
-.c2-shortcuts::after,
-.c2-composer .zoom,
-.c2-composer::after {
+.c2-composer .zoom {
   -webkit-mask-image: linear-gradient(transparent, #000 30px);
   mask-image: linear-gradient(transparent, #000 30px);
 }
-.c2-windows .zoom,
-.c2-windows::after {
+.c2-windows .zoom {
   -webkit-mask-image: linear-gradient(transparent, #000 30px, #000 calc(100% - 30px), transparent);
   mask-image: linear-gradient(transparent, #000 30px, #000 calc(100% - 30px), transparent);
-}
-.c2-windows img {
-  top: calc(-287 / 1210 * 100%);
 }
 .features {
   position: relative;
@@ -966,7 +929,7 @@ section[tabindex="-1"]:focus {
 /* Computers show the code beside the download copy. Touch devices keep the direct link. */
 @media (min-width: 761px) and (hover: hover) and (pointer: fine) {
   .install {
-    row-gap: 64px;
+    row-gap: 80px;
   }
   .scan-inline {
     display: grid;
@@ -1084,8 +1047,6 @@ section[tabindex="-1"]:focus {
   max-height: 86vh;
   width: auto;
   height: auto;
-  -webkit-mask: var(--screen-full) 0 0 / 100% 100% no-repeat;
-  mask: var(--screen-full) 0 0 / 100% 100% no-repeat;
 }
 .viewer video {
   display: block;
@@ -1093,8 +1054,6 @@ section[tabindex="-1"]:focus {
   width: auto;
   aspect-ratio: 600 / 1304;
   background: #000;
-  -webkit-mask: var(--screen-full) 0 0 / 100% 100% no-repeat;
-  mask: var(--screen-full) 0 0 / 100% 100% no-repeat;
 }
 .viewer[data-kind="image"] video,
 .viewer[data-kind="image"] .viewer-toggle,
