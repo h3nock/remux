@@ -30,7 +30,7 @@ The website for Remux, served at `getremux.app`. Plain HTML, CSS and JavaScript,
 - Each feature shows a part of a real screen at phone width. A click or tap opens the whole screen.
 - The main buttons use the foreground colour of each theme. The green cursor marks the Remux wordmark.
 - Both themes follow the system setting.
-- Layout changes at window widths 374, 520, 559, 760, 860, 900 and 1000, and for windows shorter than 480.
+- Layout changes at window widths 374, 520, 559, 760, 860, 900, 1000 and 1024, and for windows shorter than 480.
 
 ## Behaviour
 
