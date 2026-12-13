@@ -37,9 +37,11 @@ struct RemuxDeepLink: Equatable, Sendable {
         }
 
         // The session name is read as sent: discovery keeps a name's surrounding spaces, and so does the match.
+        // Control characters are refused, since the remote shell drops a trailing newline from the name it attaches.
         guard let host = value("host"),
               let session = items.first(where: { $0.name == "session" })?.value,
-              !session.trimmingCharacters(in: .whitespaces).isEmpty else {
+              !session.trimmingCharacters(in: .whitespaces).isEmpty,
+              !session.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
             return nil
         }
         let backend: SessionBackend

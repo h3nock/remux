@@ -39,6 +39,8 @@ final class RemuxDeepLinkTests: XCTestCase {
             "remux://open?host=mac",
             "remux://open?host=mac&session=",
             "remux://open?host=mac&session=%20%20",
+            "remux://open?host=mac&session=ops%0A",
+            "remux://open?host=mac&session=o%09ps&backend=herdr",
             "remux://connect?host=mac&session=ops",
             "https://open?host=mac&session=ops",
             "remux://open?host=mac&session=ops&backend=screen",

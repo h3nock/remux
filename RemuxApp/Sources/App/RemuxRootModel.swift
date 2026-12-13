@@ -1574,6 +1574,16 @@ final class RemuxRootModel: ObservableObject {
             return
         }
 
+        // A server deleted while its credentials resolved stays deleted: saving the profile would add it back.
+        guard library.server(id: server.id) != nil else {
+            GhosttyRuntimeTrace.flowEnd(
+                flow,
+                event: "model.connect.serverDeleted",
+                fields: ["workspaceID": workspaceID.uuidString]
+            )
+            return
+        }
+
         var openedWorkspace = workspace
         openedWorkspace.lastOpenedAt = Date()
 
