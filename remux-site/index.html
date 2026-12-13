@@ -23,8 +23,8 @@
   <meta name="twitter:card" content="summary_large_image">
   <link rel="preload" href="./assets/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="./assets/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="./styles.css?v=24">
-  <script src="./script.js?v=8" defer></script>
+  <link rel="stylesheet" href="./styles.css?v=25">
+  <script src="./script.js?v=9" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -154,7 +154,10 @@
         </div>
         <div class="scan-inline">
           <img class="qr" src="./assets/testflight.svg" width="135" height="135" alt="QR code for the Remux beta on TestFlight">
-          <div><p>Scan to join the beta</p><a href="https://testflight.apple.com/join/fHqG1ruE">View on TestFlight <span aria-hidden="true">↗</span></a></div>
+          <div class="scan-copy">
+            <p>Scan to join the beta</p>
+            <a href="https://testflight.apple.com/join/fHqG1ruE">View on TestFlight&nbsp;<span aria-hidden="true">↗</span></a>
+          </div>
         </div>
         <dl class="specs" aria-label="Technical details">
           <div><dt>connection</dt><dd>Sign in with a password, private key, Tailscale SSH, or a Secure Enclave key that never leaves your iPhone.</dd></div>
@@ -173,11 +176,7 @@
     </div>
   </footer>
 
-  <div class="scan-panel" role="dialog" aria-label="Join the beta on your iPhone" tabindex="-1" hidden>
-    <img class="qr" src="./assets/testflight.svg" width="135" height="135" alt="QR code for the Remux beta on TestFlight">
-    <p>Scan to join the beta</p>
-    <a href="https://testflight.apple.com/join/fHqG1ruE">View on TestFlight <span aria-hidden="true">↗</span></a>
-  </div>
+  <div class="scan-panel" role="dialog" aria-label="Join the beta" hidden></div>
 
   <dialog class="viewer" aria-label="Screen, full size" data-kind="image">
     <button class="key close" type="button">close</button>

@@ -885,22 +885,17 @@ section[tabindex="-1"]:focus {
   background: var(--qr-paper) url("assets/remux-app-icon-76.png") center / 15.56% no-repeat;
   box-shadow: 0 0 0 1px var(--qr-edge);
 }
-.scan-inline p {
+.scan-copy p {
   font: 400 16px/1.5 var(--sans);
 }
-.scan-inline a,
-.scan-panel a {
+.scan-copy a {
+  margin-top: 8px;
   display: inline-block;
   font: 500 15px/1.5 var(--sans);
   color: var(--dim);
   text-underline-offset: 3px;
 }
-.scan-inline a {
-  white-space: nowrap;
-  margin-top: 8px;
-}
-.scan-inline a:hover,
-.scan-panel a:hover {
+.scan-copy a:hover {
   color: var(--text);
 }
 .specs {
@@ -1114,12 +1109,17 @@ section[tabindex="-1"]:focus {
 
 /* Scan panel */
 .scan-panel {
-  position: absolute;
+  position: fixed;
   z-index: 20;
-  display: grid;
-  gap: 12px;
-  width: 240px;
-  padding: 20px;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  width: max-content;
+  max-width: calc(100% - 32px);
+  max-height: calc(100% - 32px);
+  overflow: auto;
+  padding: 12px;
+  border-radius: 18px;
   background: var(--panel);
   border: 1px solid var(--line);
   box-shadow: 0 12px 32px var(--panel-shadow);
@@ -1127,25 +1127,27 @@ section[tabindex="-1"]:focus {
 .scan-panel[hidden] {
   display: none;
 }
-.scan-panel:focus {
-  outline: none;
+/* Avoid leaving a fragment of the SSH note beside the open card. */
+body:has(.scan-panel:not([hidden], .above)) .hero-copy:has([aria-expanded="true"]) .note {
+  visibility: hidden;
 }
 .scan-panel .qr {
-  width: 180px;
-  justify-self: center;
+  flex: none;
 }
-.scan-panel p {
-  font-family: var(--sans);
-  font-size: 15px;
-  line-height: 1.45;
-  color: var(--text);
+.scan-panel .scan-copy {
+  text-wrap: balance;
 }
-.scan-panel a {
-  justify-self: start;
+.scan-panel.above {
+  --entry-offset: 6px;
 }
 @media (prefers-reduced-motion: no-preference) {
   .scan-panel:not([hidden]) {
-    animation: scan-in 140ms ease-out;
+    animation: scan-in 180ms cubic-bezier(.2, .8, .2, 1);
   }
 }
-@keyframes scan-in { from { opacity: 0; transform: translateY(-4px); } }
+@keyframes scan-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--entry-offset, -6px)) scale(.97);
+  }
+}
