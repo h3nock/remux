@@ -1499,7 +1499,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         let adapter = harness.model.terminalScreenAdapter
         XCTAssertTrue(adapter.canCreateTopLevel)
         XCTAssertEqual(adapter.createTopLevel(inGroup: nil), .missingTarget(.host))
-        let message = "No tab was made: not connected to Herdr core."
+        let message = "No tab was made: not connected to Herdr Core."
         XCTAssertEqual(adapter.commandFailureEvent?.message, message)
         XCTAssertEqual(adapter.terminalScreenPresentationProjection.statusOverlay, .commandFailure(message))
 
@@ -1598,7 +1598,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         try await Self.waitUntil("the link stayed connected") { !harness.model.isConnected }
         XCTAssertTrue(adapter.canSplitPane)
         XCTAssertEqual(adapter.splitFocusedPane(GHOSTTY_SPLIT_DIRECTION_RIGHT), .missingTarget(.focusedPane))
-        XCTAssertEqual(adapter.commandFailureEvent?.message, "No pane was made: not connected to Herdr core.")
+        XCTAssertEqual(adapter.commandFailureEvent?.message, "No pane was made: not connected to Herdr Core.")
         try await Self.serveCore(second)
         _ = try await Self.call(second, "terminal.attach")
         try await Task.sleep(for: .milliseconds(100))
@@ -1632,7 +1632,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         await harness.transport.serve(CoreTest.frame(0, #"{"error":\#(refusal),"id":\#(run.id),"jsonrpc":"2.0"}"#))
         let adapter = harness.model.terminalScreenAdapter
         try await Self.waitUntil("the refusal wasn't shown") { adapter.commandFailureEvent != nil }
-        XCTAssertEqual(adapter.commandFailureEvent?.message, "Herdr core didn't start the terminal: cannot start a terminal")
+        XCTAssertEqual(adapter.commandFailureEvent?.message, "Herdr Core didn't start the terminal: cannot start a terminal")
         XCTAssertEqual(harness.model.view.shown, "t1")
         try await Task.sleep(for: .milliseconds(100))
         let writes = try await Self.calls(harness.transport, "doc.set")
@@ -1867,7 +1867,7 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(adapter.closeTopLevel(tab.id), .missingTarget(.topLevel(tab.id)))
         XCTAssertNil(adapter.askedCloseConfirmation)
         XCTAssertEqual(adapter.commandFailureEvent?.message,
-                       "Closing from Remux needs Herdr core 0.1.13 or newer. This computer has 0.1.11.")
+                       "Closing from Remux needs Herdr Core 0.1.13 or newer. This computer has 0.1.11.")
         XCTAssertNil(harness.model.sessionCloseQuestion())
         try await Task.sleep(for: .milliseconds(100))
         let written = try await Self.calls(harness.transport, "doc.set") + Self.calls(harness.transport, "terminal.kill")
@@ -1891,10 +1891,10 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertTrue(adapter.canClosePane)
         harness.model.answerAskedClose(agreed: true)
         try await Self.waitUntil("the agreed close didn't say why nothing closed") {
-            adapter.commandFailureEvent?.message == "Nothing was closed: not connected to Herdr core."
+            adapter.commandFailureEvent?.message == "Nothing was closed: not connected to Herdr Core."
         }
         XCTAssertEqual(adapter.closeTopLevel(tab.id), .missingTarget(.topLevel(tab.id)))
-        let message = "Nothing was closed: not connected to Herdr core."
+        let message = "Nothing was closed: not connected to Herdr Core."
         XCTAssertEqual(adapter.commandFailureEvent?.message, message)
         XCTAssertEqual(adapter.terminalScreenPresentationProjection.statusOverlay, .commandFailure(message))
         XCTAssertNil(harness.model.sessionCloseQuestion())

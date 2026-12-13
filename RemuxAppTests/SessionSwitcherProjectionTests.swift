@@ -120,7 +120,7 @@ final class SessionSwitcherProjectionTests: XCTestCase {
     /// where a Herdr session is saved, leaves the server's tmux sessions listed.
     func testOnlyAServerNoneOfWhoseSessionsCouldBeListedIsUnchecked() {
         let herdrMissing = makeServer(name: "Herdr Missing")
-        let unreachable = makeServer(name: "Unreachable")
+        let unreachable = makeServer(name: "Mac mini")
         let saved = SavedWorkspace(serverID: herdrMissing.id, backend: .herdr, sessionName: "default")
         var missing = loadedDiscovery(["main"])
         missing.herdr = SessionDiscoveryState.idle.failingRefresh(problem: .notFound)
@@ -129,11 +129,32 @@ final class SessionSwitcherProjectionTests: XCTestCase {
             activeSessions: [],
             discoveries: [
                 herdrMissing.id: missing,
-                unreachable.id: ServerSessionDiscovery.idle.mappingRefreshed { $0.failingRefresh() },
+                unreachable.id: ServerSessionDiscovery.idle.mappingRefreshed { $0.failingRefresh(checkFailure: .unreachable) },
             ],
             selectedSessionID: nil
         )
-        XCTAssertEqual(projection.uncheckedServerIDs, [unreachable.id])
+        XCTAssertEqual(projection.discoveryFailureMessage, "Can’t reach Mac mini.")
+    }
+
+    func testSwitcherExplainsOneFailureAndSummarizesSeveralUntilRecovery() {
+        let mini = makeServer(name: "Mini")
+        let studio = makeServer(name: "Studio")
+        func message(_ discoveries: [SavedServer.ID: ServerSessionDiscovery]) -> String? {
+            SessionSwitcherProjection(
+                snapshot: snapshot(servers: [mini, studio], workspaces: []),
+                activeSessions: [],
+                discoveries: discoveries,
+                selectedSessionID: nil
+            ).discoveryFailureMessage
+        }
+        let failed = ServerSessionDiscovery.idle.mappingRefreshed { $0.failingRefresh() }
+        let signIn = ServerSessionDiscovery.idle.mappingRefreshed { $0.failingRefresh(checkFailure: .signIn) }
+        let settings = ServerSessionDiscovery.idle.mappingRefreshed { $0.failingRefresh(checkFailure: .settings) }
+        XCTAssertEqual(message([mini.id: failed]), "Couldn’t connect to Mini.")
+        XCTAssertEqual(message([mini.id: signIn]), "Sign in to Mini.")
+        XCTAssertEqual(message([studio.id: settings]), "Check the settings for Studio.")
+        XCTAssertEqual(message([mini.id: failed, studio.id: settings]), "Couldn’t check sessions on 2 servers")
+        XCTAssertNil(message([mini.id: loadedDiscovery([]), studio.id: loadedDiscovery([])]))
     }
 
     /// Every row leads its line with its kind's word, short beside the kind's icon, and VoiceOver hears the kind's full
@@ -141,7 +162,7 @@ final class SessionSwitcherProjectionTests: XCTestCase {
     func testRowsLeadWithTheirKindsWord() {
         let kinds: [SessionBackend] = [.tmux, .herdr, .herdrCore]
         XCTAssertEqual(kinds.map(\.rowWord), ["tmux", "TUI", "Core"])
-        XCTAssertEqual(kinds.map(\.kindName), ["tmux", "Herdr TUI", "Herdr core"])
+        XCTAssertEqual(kinds.map(\.kindName), ["tmux", "Herdr TUI", "Herdr Core"])
         XCTAssertEqual(SessionBackend.herdrCore.rowLine(["Opened 1h ago"]), "Core · Opened 1h ago")
         XCTAssertEqual(SessionBackend.tmux.rowLine(["Mac mini", "Opened 3d ago"]), "tmux · Mac mini · Opened 3d ago")
         XCTAssertEqual(SessionBackend.herdr.rowLine([]), "TUI", "A row with nothing else to say")

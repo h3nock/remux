@@ -22,10 +22,10 @@ enum HerdrCoreConnectionError: Error, Equatable, LocalizedError {
         case .bridge(let error): error.errorDescription
         case .transport(let detail): detail
         case .wire(let error): error.errorDescription
-        case .refused(let error): "Herdr core refused the connection: \(error.message)"
-        case .incompatible(let reason): "This Herdr core can't serve Remux: \(reason)."
-        case .unresponsive: "Herdr core stopped responding."
-        case .closed: "The connection to Herdr core ended."
+        case .refused(let error): "Herdr Core refused the connection: \(error.message)"
+        case .incompatible(let reason): "This Herdr Core can't serve Remux: \(reason)."
+        case .unresponsive: "Herdr Core stopped responding."
+        case .closed: "The connection to Herdr Core ended."
         }
     }
 }
@@ -34,7 +34,7 @@ enum HerdrCoreConnectionError: Error, Equatable, LocalizedError {
 struct HerdrCoreNoReply: Error, Equatable, LocalizedError {
     let method: String
 
-    var errorDescription: String? { "Herdr core didn't answer \(method) in time." }
+    var errorDescription: String? { "Herdr Core didn't answer \(method) in time." }
 }
 
 /// A call core has been asked, to wait on once.
@@ -846,8 +846,8 @@ actor HerdrCoreConnection {
         case let error as HerdrCoreConnectionError: error
         case let error as HerdrCoreWireError: .wire(error)
         case let error as HerdrBridgeError: .bridge(error)
-        case let error as LocalizedError: .transport(error.errorDescription ?? "The connection to Herdr core failed.")
-        default: .transport("The connection to Herdr core failed: \(String(describing: error)).")
+        case let error as LocalizedError: .transport(error.errorDescription ?? "The connection to Herdr Core failed.")
+        default: .transport("The connection to Herdr Core failed: \(String(describing: error)).")
         }
     }
 }

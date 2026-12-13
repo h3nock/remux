@@ -317,7 +317,7 @@ final class HerdrCoreLinkTests: XCTestCase {
         XCTAssertNil(run.params["size"])
         await transport.serve(CoreTest.frame(0, #"{"error":{"code":-32000,"data":{"hint":"","kind":"spawn_failed"},"message":"no shell"},"id":\#(run.id),"jsonrpc":"2.0"}"#))
         let refused = await made.value
-        XCTAssertEqual(refused, .failed("Herdr core didn't start the terminal: no shell"))
+        XCTAssertEqual(refused, .failed("Herdr Core didn't start the terminal: no shell"))
         link.close()
 
         let (unknown, second) = try await Self.listedLink()
@@ -342,7 +342,7 @@ final class HerdrCoreLinkTests: XCTestCase {
         let again = try await CoreTest.request(third, "machine.exec", index: 1)
         await third.serve(Self.ranHome(again.id, "", code: 127))
         let outcome = await failed.value
-        XCTAssertEqual(outcome, .failed("No session was made: Herdr core didn't say where its home folder is."))
+        XCTAssertEqual(outcome, .failed("No session was made: Herdr Core didn't say where its home folder is."))
         let runs = try await CoreTest.requests(third, "terminal.run")
         XCTAssertEqual(runs.count, 0)
         homeless.close()
@@ -413,7 +413,7 @@ final class HerdrCoreLinkTests: XCTestCase {
                 else { return XCTFail("\(outcome)") }
                 XCTAssertEqual(session.place, .space(space))
             } else {
-                XCTAssertEqual(outcome, .failed("Herdr core didn't start the terminal: \(message)"))
+                XCTAssertEqual(outcome, .failed("Herdr Core didn't start the terminal: \(message)"))
             }
             let runs = try await CoreTest.requests(transport, "terminal.run")
             XCTAssertEqual(runs.count, 1, folder)
@@ -427,11 +427,11 @@ final class HerdrCoreLinkTests: XCTestCase {
         let transport = await opener.bridge()
         let link = Self.link(opener)
         let idle = await link.newSpace(named: "", in: "/w").value
-        XCTAssertEqual(idle, .failed("No session was made: not connected to Herdr core."))
+        XCTAssertEqual(idle, .failed("No session was made: not connected to Herdr Core."))
         link.open()
         _ = try await transport.written(0)
         let connecting = await link.newSpace(named: "", in: "/w").value
-        XCTAssertEqual(connecting, .failed("No session was made: not connected to Herdr core."))
+        XCTAssertEqual(connecting, .failed("No session was made: not connected to Herdr Core."))
         let runs = try await CoreTest.requests(transport, "terminal.run")
         XCTAssertEqual(runs.count, 0)
         link.close()

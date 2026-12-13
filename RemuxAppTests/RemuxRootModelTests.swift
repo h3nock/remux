@@ -3440,7 +3440,7 @@ final class RemuxRootModelTests: XCTestCase {
         // Core keeps a terminal its holder didn't answer for pending, so the sheet says what it says with no answer.
         XCTAssertEqual(
             harness.model.connectionSetup?.startFailure,
-            "Herdr core didn't answer. If the session started, it’s listed with the others."
+            "Herdr Core didn't answer. If the session started, it’s listed with the others."
         )
         let homeAsks = try await CoreTest.requests(transport, "machine.exec")
         XCTAssertEqual(homeAsks.count, 1, "the hello's ask is the only one, and a start where the terminal is needs none")
@@ -3478,7 +3478,7 @@ final class RemuxRootModelTests: XCTestCase {
         _ = await saved
 
         let setup = try XCTUnwrap(harness.model.connectionSetup)
-        XCTAssertEqual(setup.startFailure, "Herdr core didn't start the terminal: no shell")
+        XCTAssertEqual(setup.startFailure, "Herdr Core didn't start the terminal: no shell")
         XCTAssertEqual(setup.draft.herdrCoreSessionName, "notes")
         XCTAssertEqual(setup.draft.backend, .herdrCore)
         XCTAssertTrue(harness.model.activeSessions.isEmpty)

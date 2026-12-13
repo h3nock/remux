@@ -49,8 +49,8 @@ struct SessionSwitcherProjection: Equatable {
     let activeSessions: [ActiveSessionSwitcherItem]
     let availableSessions: [AvailableSessionSwitcherItem]
     let recentSessions: [RecentSessionSwitcherItem]
-    /// Servers none of whose sessions could be listed: a host key to review, or a failed check.
-    let uncheckedServerIDs: Set<SavedServer.ID>
+    /// One computer's specific failure, or a count when several could not be checked.
+    let discoveryFailureMessage: String?
 
     var inlineAvailableSessions: [AvailableSessionSwitcherItem] {
         Array(availableSessions.prefix(Self.maximumInlineAvailableSessionCount))
@@ -158,9 +158,12 @@ struct SessionSwitcherProjection: Equatable {
                 !activeIdentities.contains($0.id) && !recentIdentities.contains($0.id)
             }
 
-        self.uncheckedServerIDs = Set(snapshot.servers.compactMap { server in
-            (discoveries[server.id] ?? .idle).notices.isServerUnchecked ? server.id : nil
-        })
+        let failures = snapshot.servers.compactMap { server in
+            discoveries[server.id]?.notices.checkMessage(serverName: server.displayName)
+        }
+        discoveryFailureMessage = failures.count > 1
+            ? "Couldn’t check sessions on \(failures.count) servers"
+            : failures.first
     }
 
     static func orderedServers(
@@ -248,9 +251,7 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
                             AvailableSessionsBrowserView(
                                 sessions: projection.availableSessions,
                                 isRefreshing: isRefreshing,
-                                failureMessage: failedServerNames.isEmpty
-                                    ? nil
-                                    : discoveryFailureMessage,
+                                failureMessage: projection.discoveryFailureMessage,
                                 onRefresh: onRefresh,
                                 onSelect: resumeAvailableSession,
                                 agentDot: herdrCoreListedAgentDot,
@@ -695,12 +696,6 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
         servers.contains { (discoveries[$0.id] ?? .idle).isLoading }
     }
 
-    private var failedServerNames: [String] {
-        servers.compactMap { server in
-            projection.uncheckedServerIDs.contains(server.id) ? server.displayName : nil
-        }
-    }
-
     private var hasUndiscoveredServer: Bool {
         servers.contains { (discoveries[$0.id] ?? .idle).hasIdleBackend }
     }
@@ -712,7 +707,7 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
                 "Looking for sessions…",
                 systemImage: "arrow.clockwise"
             )
-        } else if !failedServerNames.isEmpty {
+        } else if let discoveryFailureMessage = projection.discoveryFailureMessage {
             discoveryStatusRow(
                 discoveryFailureMessage,
                 systemImage: "exclamationmark.triangle"
@@ -738,13 +733,6 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
         Label(title, systemImage: systemImage)
             .foregroundStyle(TerminalSelectionSheetPalette.secondary)
             .listRowBackground(Color.clear)
-    }
-
-    private var discoveryFailureMessage: String {
-        if failedServerNames.count == 1, let serverName = failedServerNames.first {
-            return "Couldn’t check sessions on \(serverName)"
-        }
-        return "Couldn’t check sessions on \(failedServerNames.count) servers"
     }
 }
 

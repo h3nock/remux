@@ -105,6 +105,17 @@ extension ServerCheckFailure {
 }
 
 extension ServerDiscoveryNotices {
+    func checkMessage(serverName: String) -> String? {
+        if hostKey != nil { return "Verify the host key for \(serverName)." }
+        switch failure {
+        case .unreachable: return "Can’t reach \(serverName)."
+        case .failed: return "Couldn’t connect to \(serverName)."
+        case .signIn: return "Sign in to \(serverName)."
+        case .settings: return "Check the settings for \(serverName)."
+        case nil: return nil
+        }
+    }
+
     var homeStatus: String? {
         if hostKey != nil { return "Verify Server" }
         switch failure {
@@ -133,11 +144,8 @@ extension ServerSessionDiscovery {
     func listNotice(serverName: String, saved: [SavedWorkspace], hasRows: Bool) -> SessionListNotice? {
         let notices = self.notices
         // Trust, sign-in and configuration already have specific actions above Sessions.
-        guard notices.hostKey == nil else { return nil }
-        if let failure = notices.failure {
-            guard !failure.requiresEdit else { return nil }
-            let message = failure == .unreachable
-                ? "Can’t reach \(serverName)." : "Couldn’t connect to \(serverName)."
+        guard notices.hostKey == nil, notices.failure?.requiresEdit != true else { return nil }
+        if let message = notices.checkMessage(serverName: serverName) {
             return SessionListNotice(hasRows ? "\(message) Sessions may be out of date." : message)
         }
         // Wait for the other listings before attributing a shared outage to one backend.
@@ -160,7 +168,7 @@ extension ServerSessionDiscovery {
             let partial = Self.backends.contains { self[$0].phase == .loaded }
             return SessionListNotice(partial ? "Some sessions couldn’t be loaded." : "Couldn’t load sessions.")
         }
-        let name = backend == .herdrCore ? "Herdr Core" : backend.kindName
+        let name = backend.kindName
         if let problem = self[backend].problem {
             if problem.isFixedByPath && backend != .herdrCore {
                 return SessionListNotice("Check the path for \(name).", action: .setPaths)

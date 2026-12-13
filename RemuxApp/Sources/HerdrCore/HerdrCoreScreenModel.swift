@@ -856,7 +856,7 @@ final class HerdrCoreScreenModel {
     nonisolated static func message(_ outcome: HerdrCoreLayoutWrite) -> String? {
         switch outcome {
         case .changedElsewhere: "Layout changed elsewhere. The other screen's layout is shown."
-        case .refused(let refusal): "Herdr core didn't save the layout: \(refusal.message)"
+        case .refused(let refusal): "Herdr Core didn't save the layout: \(refusal.message)"
         case .written, .unchanged, .notFound, .unanswered, .ended: nil
         }
     }
@@ -880,7 +880,7 @@ final class HerdrCoreScreenModel {
         guard !stopped, case .space(let space) = session.place, let measurement else { return false }
         guard let link, link.listed?.core == session.core else {
             GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "newTab", fields: ["asked": "false"])
-            terminalScreenAdapter.presentFailure("No tab was made: not connected to Herdr core.")
+            terminalScreenAdapter.presentFailure("No tab was made: not connected to Herdr Core.")
             return false
         }
         let tab = HerdrCoreLayoutDocument.freshID("tb")
@@ -905,7 +905,7 @@ final class HerdrCoreScreenModel {
         guard !stopped, case .space = session.place, measurement != nil else { return false }
         guard let link, link.listed?.core == session.core else {
             GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "split", fields: ["asked": "false"])
-            terminalScreenAdapter.presentFailure("No pane was made: not connected to Herdr core.")
+            terminalScreenAdapter.presentFailure("No pane was made: not connected to Herdr Core.")
             return false
         }
         let shown = view.shown
@@ -1015,7 +1015,7 @@ final class HerdrCoreScreenModel {
             if making == .pane(nil) { making = nil }
         case .refused(let refusal):
             if making == .pane(nil) { making = nil }
-            terminalScreenAdapter.presentFailure("Herdr core didn't start the terminal: \(refusal.message)")
+            terminalScreenAdapter.presentFailure("Herdr Core didn't start the terminal: \(refusal.message)")
         }
     }
 
@@ -1206,7 +1206,7 @@ final class HerdrCoreScreenModel {
         switch outcome {
         case .closed(_, let refused):
             guard let refusal = refused.values.first(where: { $0.kind != "not_found" }) else { return nil }
-            return "Herdr core didn't end every program: \(refusal.message)"
+            return "Herdr Core didn't end every program: \(refusal.message)"
         case .grown:
             return "That changed since you were asked, so nothing was closed. Close it again to see what will end."
         case .refused(let refusal):
@@ -1214,7 +1214,7 @@ final class HerdrCoreScreenModel {
         case .notWritten(let write):
             switch write {
             case .changedElsewhere: return "Layout changed elsewhere, so nothing was closed."
-            case .refused(let refusal): return "Herdr core didn't save the layout, so nothing was closed: \(refusal.message)"
+            case .refused(let refusal): return "Herdr Core didn't save the layout, so nothing was closed: \(refusal.message)"
             case .notFound, .unchanged, .written: return "Remux couldn't change this layout, so nothing was closed."
             // Asked, and no answer came: nothing is claimed, and core's next listing shows what came of it.
             case .unanswered, .ended: return nil
@@ -1899,7 +1899,7 @@ final class HerdrCoreScreenModel {
     }
 
     /// The session has no terminal left in core's listing, with nothing else said of why.
-    static let listsNoTerminal = TerminalDisconnectReason(kind: .sessionEnded, message: "Herdr core lists no terminal of this session")
+    static let listsNoTerminal = TerminalDisconnectReason(kind: .sessionEnded, message: "Herdr Core lists no terminal of this session")
 
     /// Ends a stream gives when its program is gone for good, which the desktop removes the pane for at once
     /// (app `window.rs` `terminal_ended`).
@@ -1930,7 +1930,7 @@ final class HerdrCoreScreenModel {
         guard let error = error as? HerdrCoreConnectionError else {
             return GhosttyTerminalDisconnectReasonClassifier.transportStartFailure(error)
         }
-        let message = error.errorDescription ?? "The connection to Herdr core failed."
+        let message = error.errorDescription ?? "The connection to Herdr Core failed."
         return switch error {
         case .bridge(let bridge): bridge.terminalDisconnectReason(on: server)
         case .closed, .transport, .unresponsive: TerminalDisconnectReason(kind: .transportIO, message: message)

@@ -1701,7 +1701,7 @@ final class RemuxRootModel: ObservableObject {
                 }
                 return
             case .unanswered:
-                failure = "Herdr core didn't answer. If the session started, it’s listed with the others."
+                failure = "Herdr Core didn't answer. If the session started, it’s listed with the others."
             case .failed(let reason):
                 failure = reason
             }
@@ -2753,7 +2753,7 @@ final class RemuxRootModel: ObservableObject {
             guard let refusal = refused.values.first(where: { $0.kind != "not_found" }) else { return }
             deleteFailure = SessionDeleteFailure(
                 title: "Some Programs in “\(question.name)” Didn’t End",
-                message: "The session was deleted, but Herdr core didn’t end every program: \(refusal.message)"
+                message: "The session was deleted, but Herdr Core didn’t end every program: \(refusal.message)"
             )
         case .grown:
             failedToDelete(question, "It changed since you were asked. Delete it again to see what will end.")
@@ -2762,7 +2762,7 @@ final class RemuxRootModel: ObservableObject {
         case .notWritten(let write):
             switch write {
             case .changedElsewhere: failedToDelete(question, "Its layout changed elsewhere.")
-            case .refused(let refusal): failedToDelete(question, "Herdr core didn’t save the layout: \(refusal.message)")
+            case .refused(let refusal): failedToDelete(question, "Herdr Core didn’t save the layout: \(refusal.message)")
             case .notFound, .unchanged, .written: failedToDelete(question, "Remux couldn’t change its layout.")
             case .unanswered, .ended: break
             }
@@ -2843,9 +2843,9 @@ final class RemuxRootModel: ObservableObject {
     /// goes with core's listing.
     private static func deleteRefusalMessage(_ refusal: HerdrCoreCloseRefusal) -> String? {
         switch refusal {
-        case .disconnected: "Remux isn’t connected to Herdr core."
+        case .disconnected: "Remux isn’t connected to Herdr Core."
         case .needsNewerCore(let version):
-            "Deleting from Remux needs Herdr core \(HerdrCoreHello.closingVersion) or newer. This computer has \(version)."
+            "Deleting from Remux needs Herdr Core \(HerdrCoreHello.closingVersion) or newer. This computer has \(version)."
         case .layoutUnavailable: "Remux can’t delete anything while this computer’s Herdr layout can’t be read."
         case .notClosable: "Herdr doesn’t let this session be deleted."
         case .gone: nil
