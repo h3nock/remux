@@ -270,15 +270,13 @@ final class RemuxRootModelTests: XCTestCase {
         let loaded = SessionDiscoveryState.idle.finishingRefresh(with: tmuxListing(["main"]))
 
         let loading = loaded.startingRefresh()
-        let failed = loading.failingRefresh()
+        var failed = loading.failingRefresh()
 
         XCTAssertEqual(loading.sessionNames, ["main"])
         XCTAssertEqual(failed.sessionNames, ["main"])
         XCTAssertEqual(failed.phase, .failed)
-        XCTAssertEqual(
-            failed.confirmingExistingSession(named: "new").sessionNames,
-            ["main", "new"]
-        )
+        failed.confirmExistingSession(named: "new")
+        XCTAssertEqual(failed.sessionNames, ["main", "new"])
     }
 
     func testHerdrSessionsAreDiscoveredAlongsideTmux() async throws {
@@ -3449,27 +3447,7 @@ final class RemuxRootModelTests: XCTestCase {
     /// A start core refuses leaves the sheet up, saying so in core's words, with the name typed kept, and opens
     /// nothing.
     func testAHerdrCoreStartThatFailsStaysOnTheSheet() async throws {
-        let pair = makePasswordBackedServer()
-        let transports = HerdrCoreTransports()
-        let harness = makeHarness(
-            servers: [pair.server],
-            identities: [pair.identity],
-            herdrCoreBridgeOpener: { _, _, _ in
-                let transport = try await Self.herdrCore(layout: #"{"spaces":[]}"#)
-                await transports.append(transport)
-                return transport
-            }
-        )
-        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
-        await harness.model.load()
-        await harness.model.refreshSessionsAndWait(for: pair.server.id)
-        XCTAssertTrue(harness.model.beginNewWorkspace(for: pair.server.id))
-        harness.model.updateDraft {
-            $0.backend = .herdrCore
-            $0.herdrCoreSessionName = "notes"
-        }
-
-        let transport = try await heldHerdrCore(harness, on: pair.server.id, transports: transports)
+        let (harness, transport) = try await prepareCoreStart(named: "notes")
         async let saved = harness.model.saveAndConnect()
         let home = try await CoreTest.request(transport, "machine.exec")
         await transport.serve(HerdrCoreLinkTests.ranHome(home.id, "/home/lab"))
@@ -3598,26 +3576,7 @@ final class RemuxRootModelTests: XCTestCase {
     /// though core lists its space by folder until then. Its terminal then fails to start: its screen says why under
     /// Session Ended, its entry goes from the library, and closing it lands on the library; one start was asked.
     func testAHerdrCoreSessionWhoseTerminalFailsToStartSaysSoOnItsScreen() async throws {
-        let pair = makePasswordBackedServer()
-        let transports = HerdrCoreTransports()
-        let harness = makeHarness(
-            servers: [pair.server],
-            identities: [pair.identity],
-            herdrCoreBridgeOpener: { _, _, _ in
-                let transport = try await Self.herdrCore(layout: #"{"spaces":[]}"#)
-                await transports.append(transport)
-                return transport
-            }
-        )
-        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
-        await harness.model.load()
-        await harness.model.refreshSessionsAndWait(for: pair.server.id)
-        XCTAssertTrue(harness.model.beginNewWorkspace(for: pair.server.id))
-        harness.model.updateDraft {
-            $0.backend = .herdrCore
-            $0.herdrCoreSessionName = "notes"
-        }
-        let transport = try await heldHerdrCore(harness, on: pair.server.id, transports: transports)
+        let (harness, transport) = try await prepareCoreStart(named: "notes")
         try await answerSecondLayoutRead(transport)
 
         async let saved = harness.model.saveAndConnect()
@@ -3668,26 +3627,7 @@ final class RemuxRootModelTests: XCTestCase {
     /// closes Session Ended: here before the shell's last line is read for the reason, as on a slow link, when Session
     /// Ended says already that the start failed, with its exit code.
     func testAFailedStartClosedBeforeItsReasonIsReadIsStillForgotten() async throws {
-        let pair = makePasswordBackedServer()
-        let transports = HerdrCoreTransports()
-        let harness = makeHarness(
-            servers: [pair.server],
-            identities: [pair.identity],
-            herdrCoreBridgeOpener: { _, _, _ in
-                let transport = try await Self.herdrCore(layout: #"{"spaces":[]}"#)
-                await transports.append(transport)
-                return transport
-            }
-        )
-        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
-        await harness.model.load()
-        await harness.model.refreshSessionsAndWait(for: pair.server.id)
-        XCTAssertTrue(harness.model.beginNewWorkspace(for: pair.server.id))
-        harness.model.updateDraft {
-            $0.backend = .herdrCore
-            $0.herdrCoreSessionName = "notes"
-        }
-        let transport = try await heldHerdrCore(harness, on: pair.server.id, transports: transports)
+        let (harness, transport) = try await prepareCoreStart(named: "notes")
         try await answerSecondLayoutRead(transport)
 
         async let saved = harness.model.saveAndConnect()
@@ -3728,23 +3668,7 @@ final class RemuxRootModelTests: XCTestCase {
     /// without waiting for its view. A terminal that then fails to start is said on the new session's screen, which
     /// closing leaves for the session the person came from.
     func testAHerdrCoreSessionMadeFromAnotherStartsAtItsSize() async throws {
-        let pair = makePasswordBackedServer()
-        let transports = HerdrCoreTransports()
-        let harness = makeHarness(
-            servers: [pair.server],
-            identities: [pair.identity],
-            herdrCoreBridgeOpener: { _, _, _ in
-                let transport = try await Self.herdrCore(layout: #"{"spaces":[]}"#)
-                await transports.append(transport)
-                return transport
-            }
-        )
-        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
-        await harness.model.load()
-        await harness.model.refreshSessionsAndWait(for: pair.server.id)
-        XCTAssertTrue(harness.model.beginNewWorkspace(for: pair.server.id))
-        harness.model.updateDraft { $0.backend = .herdrCore }
-        let transport = try await heldHerdrCore(harness, on: pair.server.id, transports: transports)
+        let (harness, transport) = try await prepareCoreStart(named: "")
         try await answerSecondLayoutRead(transport)
         async let saved = harness.model.saveAndConnect()
         let home = try await CoreTest.request(transport, "machine.exec")
@@ -3763,7 +3687,7 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertNil(GhosttyKitRuntime.measureWarmed(size: area, scale: 3, terminalSettings: harness.model.terminalSettings))
         let grid = try XCTUnwrap(firstScreen.measurement?.controlViewport)
 
-        XCTAssertTrue(harness.model.beginNewWorkspace(for: pair.server.id))
+        XCTAssertTrue(harness.model.beginNewWorkspace(for: first.target.server.id))
         harness.model.updateDraft { $0.herdrCoreSessionName = "notes" }
         async let again = harness.model.saveAndConnect()
         let next = try await CoreTest.request(transport, "terminal.run", index: 1)
@@ -3900,6 +3824,30 @@ final class RemuxRootModelTests: XCTestCase {
             XCTAssertNil(run.params["size"])
             XCTAssertNil(run.params["display"])
         }
+    }
+
+    private func prepareCoreStart(named name: String) async throws -> (RemuxRootModelHarness, FakeBridgeTransport) {
+        let pair = makePasswordBackedServer()
+        let transports = HerdrCoreTransports()
+        let harness = makeHarness(
+            servers: [pair.server],
+            identities: [pair.identity],
+            herdrCoreBridgeOpener: { _, _, _ in
+                let transport = try await Self.herdrCore(layout: #"{"spaces":[]}"#)
+                await transports.append(transport)
+                return transport
+            }
+        )
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        await harness.model.load()
+        await harness.model.refreshSessionsAndWait(for: pair.server.id)
+        XCTAssertTrue(harness.model.beginNewWorkspace(for: pair.server.id))
+        harness.model.updateDraft {
+            $0.backend = .herdrCore
+            $0.herdrCoreSessionName = name
+        }
+        let transport = try await heldHerdrCore(harness, on: pair.server.id, transports: transports)
+        return (harness, transport)
     }
 
     /// The server's core link held as New Session holds it while core is offered, once connected and listed; the
@@ -8253,4 +8201,8 @@ private final class LockedFlag: @unchecked Sendable {
         get { lock.withLock { stored } }
         set { lock.withLock { stored = newValue } }
     }
+}
+
+extension SessionDiscoveryState {
+    var sessionNames: [String] { sessions.map(\.name) }
 }

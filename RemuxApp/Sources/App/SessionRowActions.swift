@@ -28,52 +28,31 @@ struct SessionRowActions: Equatable {
         case rename
     }
 
-    /// What the rule reads of a session.
-    struct Session: Equatable {
-        var backend: SessionBackend
-        /// tmux's or Herdr's name for it; empty for a Herdr core session.
-        var name: String
-        var isOpen = false
-        var isSaved = false
-        /// Its computer's newest list has it.
-        var isListed = false
-        /// For a session open here, its connection hasn't failed for a reason; for any other, its kind's last check of
-        /// the computer didn't fail.
-        var canReachComputer = true
-        /// A Herdr core session open here, connected, whose space can be renamed now.
-        var renamesSpace = false
-    }
-
     var disconnects = false
     var edit: Edit?
     var removes = false
     var deletes = false
 
-    init(disconnects: Bool = false, edit: Edit? = nil, removes: Bool = false, deletes: Bool = false) {
-        self.disconnects = disconnects
-        self.edit = edit
-        self.removes = removes
-        self.deletes = deletes
-    }
-
-    init(_ session: Session, in row: SessionRow) {
-        disconnects = session.isOpen
-        if session.backend == .herdrCore {
-            edit = session.renamesSpace ? .rename : nil
-        } else if session.isSaved, row.editsForm {
-            edit = .edit
-        }
-        deletes = !row.isRecent
-            && (session.isOpen || session.isListed)
-            && session.canReachComputer
-            && !(session.backend == .herdr && session.name == SessionBackend.herdr.defaultSessionName)
-        removes = session.isSaved && (row.isRecent || !session.canReachComputer)
-    }
-
     /// A full swipe takes the action at the edge, the first one declared: only Disconnect or Edit, which change nothing
     /// on the computer and nothing the phone can't get back. Never Delete or Remove.
     var allowsFullSwipe: Bool {
         disconnects || edit == .edit
+    }
+}
+
+extension SessionRowActions {
+    init(row: SessionRow, isOpen: Bool, isListed: Bool, canReachComputer: Bool, renamesSpace: Bool) {
+        let locator = row.session.locator
+        let isSaved = row.saved != nil || isOpen
+        disconnects = isOpen
+        if locator.backend == .herdrCore {
+            edit = renamesSpace ? .rename : nil
+        } else if isSaved, row.editsForm {
+            edit = .edit
+        }
+        deletes = !row.isRecent && (isOpen || isListed) && canReachComputer
+            && !(locator.backend == .herdr && locator.name == SessionBackend.herdr.defaultSessionName)
+        removes = isSaved && (row.isRecent || !canReachComputer)
     }
 }
 

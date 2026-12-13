@@ -251,55 +251,25 @@ struct SessionDiscoveryState: Equatable {
         case failed
     }
 
-    static let idle = SessionDiscoveryState(
-        phase: .idle,
-        lastSuccessfulSessions: nil,
-        hostKeyChallenge: nil,
-        problem: nil,
-        executablePath: nil
-    )
+    static let idle = Self(phase: .idle)
 
     let phase: Phase
-    let lastSuccessfulSessions: [DiscoveredSession]?
-    let hostKeyChallenge: SSHHostKeyTrustChallenge?
-    /// Why the last refresh failed, when it was the backend's program on the server.
-    let problem: BackendProblem?
-    /// Where the last refresh found the backend's program, when it listed its sessions.
-    let executablePath: String?
+    private(set) var lastSuccessfulSessions: [DiscoveredSession]?
+    private(set) var hostKeyChallenge: SSHHostKeyTrustChallenge?
+    private(set) var problem: BackendProblem?
+    private(set) var executablePath: String?
     // Retain the last failure while checking again, just as we retain the last list.
-    private(set) var checkFailure: ServerCheckFailure? = nil
+    private(set) var checkFailure: ServerCheckFailure?
 
-    var sessions: [DiscoveredSession] {
-        lastSuccessfulSessions ?? []
-    }
-
-    var sessionNames: [String] {
-        sessions.map(\.name)
-    }
-
-    var isLoading: Bool {
-        phase == .loading
-    }
+    var sessions: [DiscoveredSession] { lastSuccessfulSessions ?? [] }
+    var isLoading: Bool { phase == .loading }
 
     func startingRefresh() -> Self {
-        Self(
-            phase: .loading,
-            lastSuccessfulSessions: lastSuccessfulSessions,
-            hostKeyChallenge: nil,
-            problem: nil,
-            executablePath: nil,
-            checkFailure: checkFailure
-        )
+        Self(phase: .loading, lastSuccessfulSessions: lastSuccessfulSessions, checkFailure: checkFailure)
     }
 
     func finishingRefresh(with listing: SessionListing) -> Self {
-        Self(
-            phase: .loaded,
-            lastSuccessfulSessions: listing.sessions,
-            hostKeyChallenge: nil,
-            problem: nil,
-            executablePath: listing.executablePath
-        )
+        Self(phase: .loaded, lastSuccessfulSessions: listing.sessions, executablePath: listing.executablePath)
     }
 
     func failingRefresh(
@@ -312,7 +282,6 @@ struct SessionDiscoveryState: Equatable {
             lastSuccessfulSessions: lastSuccessfulSessions,
             hostKeyChallenge: hostKeyChallenge,
             problem: problem,
-            executablePath: nil,
             checkFailure: problem == nil && hostKeyChallenge == nil ? checkFailure : nil
         )
     }
@@ -320,46 +289,23 @@ struct SessionDiscoveryState: Equatable {
     func cancellingRefresh() -> Self {
         if let checkFailure { return failingRefresh(checkFailure: checkFailure) }
         guard let lastSuccessfulSessions else { return .idle }
-        return Self(
-            phase: .loaded,
-            lastSuccessfulSessions: lastSuccessfulSessions,
-            hostKeyChallenge: nil,
-            problem: nil,
-            executablePath: nil
-        )
+        return Self(phase: .loaded, lastSuccessfulSessions: lastSuccessfulSessions)
     }
 
-    /// The list without `locator`'s session, which Delete ended: its row leaves on the answer, before the next list.
-    func removingSession(_ locator: SessionLocator, on backend: SessionBackend) -> Self {
-        guard let lastSuccessfulSessions else { return self }
-        return Self(
-            phase: phase,
-            lastSuccessfulSessions: lastSuccessfulSessions.filter { $0.locator(on: backend) != locator },
-            hostKeyChallenge: hostKeyChallenge,
-            problem: problem,
-            executablePath: executablePath,
-            checkFailure: checkFailure
-        )
+    /// Remove the session as soon as its computer confirms deletion.
+    mutating func removeSession(_ locator: SessionLocator) {
+        lastSuccessfulSessions?.removeAll { $0.locator(on: locator.backend) == locator }
     }
 
     /// A session that just opened exists and runs, whatever the last list said.
-    func confirmingExistingSession(named sessionName: String) -> Self {
-        guard var lastSuccessfulSessions else { return self }
+    mutating func confirmExistingSession(named sessionName: String) {
         let running = DiscoveredSession(name: sessionName, isRunning: true)
-        if let index = lastSuccessfulSessions.firstIndex(where: { $0.name == sessionName }) {
-            guard !lastSuccessfulSessions[index].isRunning else { return self }
-            lastSuccessfulSessions[index] = running
+        if let index = lastSuccessfulSessions?.firstIndex(where: { $0.name == sessionName }) {
+            guard lastSuccessfulSessions?[index].isRunning == false else { return }
+            lastSuccessfulSessions?[index] = running
         } else {
-            lastSuccessfulSessions.append(running)
+            lastSuccessfulSessions?.append(running)
         }
-        return Self(
-            phase: phase,
-            lastSuccessfulSessions: lastSuccessfulSessions,
-            hostKeyChallenge: hostKeyChallenge,
-            problem: problem,
-            executablePath: executablePath,
-            checkFailure: checkFailure
-        )
     }
 }
 
@@ -2451,14 +2397,12 @@ final class RemuxRootModel: ObservableObject {
                 let serverID = session.target.server.id
                 let backend = session.target.workspace.backend
                 var discovery = sessionDiscovery(for: serverID)
-                let previousPhase = discovery[backend].phase
                 // Herdr core's list follows its link, and names don't identify its sessions.
                 if backend != .herdrCore {
-                    discovery[backend] = discovery[backend]
-                        .confirmingExistingSession(named: session.target.workspace.sessionName)
+                    discovery[backend].confirmExistingSession(named: session.target.workspace.sessionName)
                 }
                 sessionDiscoveries[serverID] = discovery
-                if previousPhase == .failed || discovery.hasIdleBackend {
+                if discovery[backend].phase == .failed || discovery.hasIdleBackend {
                     refreshSessions(for: serverID)
                 }
             }
@@ -2622,18 +2566,13 @@ final class RemuxRootModel: ObservableObject {
             discovery[locator.backend].phase != .failed && !discovery.notices.isServerUnchecked
         }
         return SessionRowActions(
-            SessionRowActions.Session(
-                backend: locator.backend,
-                name: locator.name,
-                isOpen: open != nil,
-                isSaved: row.saved != nil || open != nil,
-                isListed: discovery.session(locator) != nil,
-                canReachComputer: !isOffline && canReachComputer,
-                renamesSpace: open.map {
-                    $0.runtimeState == .connected && herdrCoreSpaceRenameField(in: $0.id) != nil
-                } ?? false
-            ),
-            in: row
+            row: row,
+            isOpen: open != nil,
+            isListed: discovery.session(locator) != nil,
+            canReachComputer: !isOffline && canReachComputer,
+            renamesSpace: open.map {
+                $0.runtimeState == .connected && herdrCoreSpaceRenameField(in: $0.id) != nil
+            } ?? false
         )
     }
 
@@ -2809,7 +2748,7 @@ final class RemuxRootModel: ObservableObject {
     /// Takes a session its computer has ended off the phone: its records, and its computer's listing of it.
     private func forget(_ locator: SessionLocator, on serverID: SavedServer.ID) async {
         var discovery = sessionDiscovery(for: serverID)
-        discovery[locator.backend] = discovery[locator.backend].removingSession(locator, on: locator.backend)
+        discovery[locator.backend].removeSession(locator)
         sessionDiscoveries[serverID] = discovery
         do {
             for record in library.workspaces(for: serverID) where record.locator == locator {

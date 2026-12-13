@@ -7,7 +7,6 @@ final class BackendProblemTests: XCTestCase {
     func testNothingFoundOnAutomatic() {
         let problem = BackendProblem(.notFound, path: nil)
         XCTAssertEqual(problem, .notFound)
-        XCTAssertEqual(problem.sessionRowLine(for: .tmux), "tmux not found · Set path")
         XCTAssertEqual(problem.pathNote(for: .tmux), "Remux couldn't find tmux on this server.")
         XCTAssertEqual(
             problem.message(for: .herdr),
@@ -20,7 +19,6 @@ final class BackendProblemTests: XCTestCase {
     func testNothingThatCanRunAtThePathSet() {
         let problem = BackendProblem(.notFound, path: "/opt/tools/tmux")
         XCTAssertEqual(problem, .notAtPath("/opt/tools/tmux"))
-        XCTAssertEqual(problem.sessionRowLine(for: .tmux), "Can't run tmux · Check path")
         XCTAssertEqual(problem.pathNote(for: .tmux), "Remux can't run tmux from this path.")
         XCTAssertEqual(
             problem.message(for: .tmux),
@@ -32,7 +30,6 @@ final class BackendProblemTests: XCTestCase {
     func testAProgramTheServerCannotStart() {
         let message = "sh: 1: exec: /opt/tools/tmux: Exec format error"
         let atPath = BackendProblem(.couldNotStart(message), path: "/opt/tools/tmux")
-        XCTAssertEqual(atPath.sessionRowLine(for: .tmux), "Running tmux failed · Check path")
         XCTAssertEqual(atPath.pathNote(for: .tmux), "Running it failed:")
         XCTAssertEqual(atPath.detail, message)
         XCTAssertEqual(atPath.message(for: .tmux), "Running /opt/tools/tmux failed.")
@@ -43,7 +40,6 @@ final class BackendProblemTests: XCTestCase {
     /// The program ran and reported an error: its path isn't the cause, so there is no "Check path".
     func testAProgramThatRanAndFailed() {
         let problem = BackendProblem(.failed("protocol version mismatch (client 8, server 7)"), path: nil)
-        XCTAssertEqual(problem.sessionRowLine(for: .tmux), "Running tmux failed")
         XCTAssertEqual(problem.pathNote(for: .tmux), "Running it failed:")
         XCTAssertEqual(problem.message(for: .tmux), "Running tmux failed.")
         XCTAssertEqual(problem.detail, "protocol version mismatch (client 8, server 7)")
@@ -56,7 +52,6 @@ final class BackendProblemTests: XCTestCase {
 
     func testAnOldHerdr() {
         let problem = BackendProblem.unsupportedVersion("0.9.2")
-        XCTAssertEqual(problem.sessionRowLine(for: .herdr), "Herdr 0.9.2 is too old · Needs 0.9.3")
         XCTAssertEqual(problem.pathNote(for: .herdr), "Herdr 0.9.2 is installed. Remux needs 0.9.3 or later.")
         XCTAssertEqual(
             problem.message(for: .herdr),

@@ -75,20 +75,6 @@ enum BackendProblem: Equatable, Sendable {
         }
     }
 
-    /// On a saved session of the backend, in place of when it was last opened.
-    func sessionRowLine(for backend: SessionBackend) -> String {
-        let name = backend.displayName
-        return switch self {
-        case .notFound where backend == .herdrCore: "\(name) not found"
-        case .notFound: "\(name) not found · Set path"
-        case .notAtPath: "Can't run \(name) · Check path"
-        case .couldNotStart: "Running \(name) failed · Check path"
-        case .failed: "Running \(name) failed"
-        case .unsupportedVersion(let version):
-            "\(name) \(version) is too old · Needs \(backend.minimumSupportedVersion)"
-        }
-    }
-
     /// Under the backend's path in Edit Server, above `detail`.
     func pathNote(for backend: SessionBackend) -> String {
         let name = backend.displayName
