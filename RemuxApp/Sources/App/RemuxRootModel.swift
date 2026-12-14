@@ -713,6 +713,7 @@ final class RemuxRootModel: ObservableObject {
 
     /// Called on navigation or recovery, never on a timer. A fresh launch already checks every server.
     func retryUnavailableServers() {
+        if case .failed = state { return }
         guard !isOffline else { return }
         for server in library.servers where sessionDiscovery(for: server.id).shouldRetryOnReturn {
             refreshSessions(for: server.id)

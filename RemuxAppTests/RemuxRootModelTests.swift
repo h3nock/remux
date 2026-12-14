@@ -4488,6 +4488,8 @@ final class RemuxRootModelTests: XCTestCase {
         }
 
         // The library still has the old host, while the new password is saved.
+        harness.model.retryUnavailableServers()
+        XCTAssertTrue(harness.model.sessionDiscovery(for: server.id).isIdle)
         try await Task.sleep(for: .milliseconds(300))
         let checkedHosts = await discoverer.targets().map(\.server.host)
         XCTAssertEqual(checkedHosts, [server.host], "Only the launch check should reach a server.")
