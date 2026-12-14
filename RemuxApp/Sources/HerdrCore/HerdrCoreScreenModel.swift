@@ -1326,7 +1326,8 @@ final class HerdrCoreScreenModel {
         guard !stopped, runtime != nil else { return false }
         failure = nil
         lastEnd = nil
-        if attempt?.ending != nil { attempt = nil }
+        // A renderer can fail while its pane is still attached on a healthy link.
+        if let attempt { leave(attempt) }
         links.retry(target.server.id)
         linkChanged()
         return true

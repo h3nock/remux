@@ -961,7 +961,23 @@ final class HerdrCoreScreenModelTests: XCTestCase {
         XCTAssertEqual(harness.pasteboard.writes, ["copied", "allowed"])
     }
 
-    // MARK: - Coming back by itself
+    // MARK: - Reconnecting
+
+    func testReconnectAfterRendererFailureReattachesOnTheSameLink() async throws {
+        let harness = try await makeHarness()
+        let shown = try await shownTerminal(harness, "t1", channel: 4)
+        shown.reportRendererFailure()
+        guard case .failed = harness.model.presentation else { return XCTFail("the renderer didn't fail") }
+
+        XCTAssertTrue(harness.model.reconnect())
+        let attach = try await Self.call(harness.transport, "terminal.attach", index: 1)
+        XCTAssertEqual(attach.params["terminal"] as? String, "t1")
+        try await CoreTest.waitForWritten(harness.transport) { $0.contains(.close(4)) }
+        await Self.answer(attach, on: harness.transport, channel: 9, "$ back")
+        try await Self.waitUntil("the replacement didn't draw") { harness.model.presentation == .ready }
+        XCTAssertEqual(harness.model.terminalScreenAdapter.sendInputToFocusedSurface("a"), .accepted)
+        try await CoreTest.waitForWritten(harness.transport) { $0.contains(.data(9, Array("a".utf8))) }
+    }
 
     /// A dropped connection keeps the last picture, without input, and the session says it is reconnecting; on the
     /// link's new connection the terminal on screen attaches the ordinary way, at the phone's grid, so it takes the
