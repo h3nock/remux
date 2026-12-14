@@ -18,8 +18,8 @@ enum RemoteSessionEndError: Error, Equatable, LocalizedError {
 /// connection: tmux kills the session; Herdr stops it and deletes it, as its own client does it with `herdr session
 /// stop` and `herdr session delete` (Herdr `cli.rs` `session_stop`, `session_delete`; there is no other client of them).
 enum RemoteSessionEnd {
-    /// The command for `session`, a tmux or Herdr session by its name, through `executable`. tmux's `=` matches the
-    /// name exactly; without it tmux takes a session whose name starts with it. Herdr's stop comes first, whatever the
+    /// The command for `session`, a tmux or Herdr session by its name, through `executable`. tmux's `=` prevents
+    /// prefix matching. Delete excludes names starting with `$` before asking for confirmation. Herdr's stop comes first, whatever the
     /// phone last knew of the session: it refuses a session that isn't running, which is then deleted all the same,
     /// and one it couldn't stop is still running, which its delete refuses, so the delete's answer is the outcome.
     static func command(for session: SessionLocator, executable: String) -> String {

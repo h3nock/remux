@@ -174,9 +174,9 @@ final class ConnectionProfileRepositoryTests: XCTestCase {
         try await repository.saveWorkspace(deleted)
         kept.lastOpenedAt = Date(timeIntervalSince1970: 2)
         try await repository.saveWorkspace(kept)
-        try await repository.deleteWorkspace(id: deleted.id)
-
+        async let deletion: Void = repository.deleteWorkspace(id: deleted.id)
         try await repository.saveSessionName("home", ofWorkspace: kept.id)
+        try await deletion
         try await repository.saveSessionName("gone", ofWorkspace: deleted.id)
 
         kept.sessionName = "home"

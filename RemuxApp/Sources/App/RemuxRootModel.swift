@@ -2616,9 +2616,15 @@ final class RemuxRootModel: ObservableObject {
         guard deleteQuestion == nil, let server = library.server(id: session.serverID) else { return }
         let name = shownName(of: session)
         guard let core = session.locator.core else {
-            deleteQuestion = SessionDeleteQuestion(
-                session: session, name: name, serverName: server.displayName, ending: .named
-            )
+            // Even with an exact target, tmux interprets a leading $ as a session ID.
+            if session.locator.backend == .tmux, session.locator.name.hasPrefix("$") {
+                deleteFailure = SessionDeleteFailure(
+                    title: Self.deleteFailureTitle(name),
+                    message: "Rename this session in tmux before deleting it. Names starting with $ can target another session."
+                )
+                return
+            }
+            deleteQuestion = SessionDeleteQuestion(session: session, name: name, ending: .named(server))
             return
         }
         let link = await herdrCoreLinks.useListed(server.id)
@@ -2636,7 +2642,7 @@ final class RemuxRootModel: ObservableObject {
             return
         }
         deleteQuestion = SessionDeleteQuestion(
-            session: session, name: name, serverName: server.displayName, ending: .core(HerdrCoreCloseQuestion(plan: plan))
+            session: session, name: name, ending: .core(HerdrCoreCloseQuestion(plan: plan))
         )
     }
 
@@ -2658,8 +2664,8 @@ final class RemuxRootModel: ObservableObject {
         switch question.ending {
         case .core(let close):
             await closeHerdrCoreSession(close, of: question)
-        case .named:
-            await endOnComputer(question)
+        case .named(let server):
+            await endOnComputer(question, on: server)
         }
     }
 
@@ -2716,12 +2722,22 @@ final class RemuxRootModel: ObservableObject {
     /// and Home's prewarm, which letting go of the last session starts, waits until then, so nothing attaches to it
     /// meanwhile. If it didn't end, it stays let go and listed, and the person is told why. Either way the computer's
     /// listing is read again.
-    private func endOnComputer(_ question: SessionDeleteQuestion) async {
+    private func endOnComputer(_ question: SessionDeleteQuestion, on server: SavedServer) async {
         let session = question.session
         let locator = session.locator
-        guard let server = library.server(id: session.serverID) else { return }
+        guard library.server(id: server.id) == server else {
+            return failedToDelete(question, "The computer’s settings changed. Check the session and try again.")
+        }
         let open = openSession(session)
         if let open {
+            // Edit Server updates the row immediately. The terminal keeps its original connection until reconnect.
+            let running = terminalRuntime(for: open).target
+            guard running.locator == locator, running.server.host == server.host, running.server.port == server.port,
+                  running.server.username == server.username,
+                  running.server.executablePath(for: locator.backend) == server.executablePath(for: locator.backend)
+            else {
+                return failedToDelete(question, "This session is still connected with the previous settings. Disconnect it and check the computer’s sessions again.")
+            }
             disconnectActiveSession(open.id)
             cancelLibrarySSHPrewarm()
         }
@@ -2787,6 +2803,7 @@ final class RemuxRootModel: ObservableObject {
             "Deleting from Remux needs Herdr Core \(HerdrCoreHello.closingVersion) or newer. This computer has \(version)."
         case .layoutUnavailable: "Remux can’t delete anything while this computer’s Herdr layout can’t be read."
         case .notClosable: "Herdr doesn’t let this session be deleted."
+        case .anotherMachine: refusal.message
         case .gone: nil
         }
     }

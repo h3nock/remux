@@ -133,24 +133,23 @@ struct SessionRowMenu: View {
 struct SessionDeleteQuestion: Equatable {
     enum Ending: Equatable {
         /// tmux and Herdr TUI identify a session by name.
-        case named
+        case named(SavedServer)
         /// A Herdr core session's close, as core's plan has it, in its own built sentence.
         case core(HerdrCoreCloseQuestion)
     }
 
     let session: RemoteSessionIdentity
     let name: String
-    let serverName: String
     let ending: Ending
 
     var confirmation: GhosttyCloseConfirmation {
         switch ending {
         case .core(let question):
             question.confirmation
-        case .named:
+        case .named(let server):
             GhosttyCloseConfirmation(
                 title: "Delete “\(name)”?",
-                message: "This will permanently delete the session from \(serverName).",
+                message: "This will permanently delete the session from \(server.displayName).",
                 action: "Delete"
             )
         }

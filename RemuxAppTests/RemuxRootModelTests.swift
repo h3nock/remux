@@ -4693,6 +4693,12 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertEqual(attachmentTarget.server.username, server.username)
         XCTAssertEqual(attachmentTarget.sshAuth.username, server.username)
         XCTAssertEqual(attachmentTarget.sshAuth.credential, .password("demo-password"))
+
+        await harness.model.askToDelete(RemoteSessionIdentity(serverID: server.id, locator: workspace.locator))
+        harness.model.answerDeletePrompt(agreed: true)
+        let refused = await waitUntil { harness.model.deletePrompt != nil }
+        XCTAssertTrue(refused)
+        XCTAssertEqual(harness.model.activeSessions.first?.id, workspace.id)
     }
 
     func testEditWorkspaceSavesSessionWithoutOpeningTerminalOrChangingLastOpenedTime() async throws {
@@ -5220,7 +5226,7 @@ final class RemuxRootModelTests: XCTestCase {
         await harness.model.askToDelete(identity)
 
         XCTAssertEqual(harness.model.deletePrompt, .question(SessionDeleteQuestion(
-            session: identity, name: "base", serverName: "Build Host", ending: .named
+            session: identity, name: "base", ending: .named(pair.server)
         )))
         XCTAssertEqual(harness.model.deletePrompt?.alert, GhosttyCloseAlert(
             title: "Delete “base”?",

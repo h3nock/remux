@@ -24,11 +24,11 @@ actor FileBackedTerminalSettingsRepository: TerminalSettingsRepository {
         )
     }
 
-    func loadSettings() async throws -> TerminalSettings {
-        try await store.load(defaultValue: [defaultSettings]).first ?? defaultSettings
+    func loadSettings() throws -> TerminalSettings {
+        try store.load(defaultValue: [defaultSettings]).first ?? defaultSettings
     }
 
-    func saveSettings(_ settings: TerminalSettings) async throws {
-        try await store.save([settings])
+    func saveSettings(_ settings: TerminalSettings) throws {
+        try store.save([settings])
     }
 }

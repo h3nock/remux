@@ -23,6 +23,7 @@ enum HerdrCoreCloseRefusal: Error, Equatable, Sendable {
     /// The desktop doesn't close it: a block the layout makes unclosable (`layout.rs` `closable`), or one floating
     /// over the tab, which isn't one of its panes.
     case notClosable
+    case anotherMachine
     /// It's gone already.
     case gone
     /// The link isn't connected and listed, so nothing was sent.
@@ -35,6 +36,7 @@ enum HerdrCoreCloseRefusal: Error, Equatable, Sendable {
             "Closing from Remux needs Herdr Core \(HerdrCoreHello.closingVersion) or newer. This computer has \(version)."
         case .layoutUnavailable: "Remux can't close anything while this computer's Herdr layout can't be read."
         case .notClosable: "This pane can't be closed."
+        case .anotherMachine: "This would close a terminal on another computer."
         case .disconnected: "Nothing was closed: not connected to Herdr Core."
         case .gone: nil
         }
@@ -94,7 +96,8 @@ struct HerdrCoreClosePlan: Equatable, Sendable {
     /// ends no other program, and takes no more of the layout: no other tab, as one added to a space since, nor a
     /// tab or space for a pane or tab that is now its last.
     func isCovered(by asked: HerdrCoreClosePlan) -> Bool {
-        ends.isSubset(of: asked.ends) && tabs.isSubset(of: asked.tabs) && scope.reach <= asked.scope.reach
+        (place == nil || place == asked.place) && scope.reach <= asked.scope.reach
+            && ends.isSubset(of: asked.ends) && tabs.isSubset(of: asked.tabs)
     }
 
     /// What closing `target` does now, in `state`: its terminals and layout as one connection holds them. `home`, core's
@@ -126,6 +129,8 @@ struct HerdrCoreClosePlan: Equatable, Sendable {
                 part = try model.loose(address)
             }
         }
+        // Refuse the whole edit before writing the layout or asking another machine to end a program.
+        guard !part.kills.contains(where: { $0.contains("/") }) else { throw .anotherMachine }
         self.target = target
         scope = part.scope
         edit = part.edit
