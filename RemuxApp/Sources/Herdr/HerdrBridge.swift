@@ -66,20 +66,6 @@ final class HerdrSSHBridge: HerdrBridgeTransport, @unchecked Sendable {
 
     private init() {}
 
-    static func open(
-        using claimedRoot: RemuxSSHClaimedRoot,
-        herdrExecutable: String,
-        session: String,
-        kind: HerdrBridgeKind,
-        trace: RemuxTransportStartupTrace
-    ) async throws -> HerdrSSHBridge {
-        try await open(
-            using: claimedRoot,
-            command: command(herdrExecutable: herdrExecutable, session: session, kind: kind),
-            trace: trace
-        )
-    }
-
     /// Runs `command`, a `RemoteProgramCommand`, and carries its stdin and stdout from the ready marker on.
     static func open(
         using claimedRoot: RemuxSSHClaimedRoot,

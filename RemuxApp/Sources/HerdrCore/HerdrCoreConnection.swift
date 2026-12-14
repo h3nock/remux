@@ -12,6 +12,7 @@ enum HerdrCoreConnectionError: Error, Equatable, LocalizedError {
     case refused(HerdrCoreCallError)
     /// Core's hello says it can't serve Remux.
     case incompatible(String)
+    case unsupportedVersion(String)
     /// Nothing came from core in time.
     case unresponsive
     /// The stream ended, or its owner closed the connection.
@@ -24,6 +25,7 @@ enum HerdrCoreConnectionError: Error, Equatable, LocalizedError {
         case .wire(let error): error.errorDescription
         case .refused(let error): "Herdr Core refused the connection: \(error.message)"
         case .incompatible(let reason): "This Herdr Core can't serve Remux: \(reason)."
+        case .unsupportedVersion(let version): BackendProblem.unsupportedVersion(version).message(for: .herdrCore)
         case .unresponsive: "Herdr Core stopped responding."
         case .closed: "The connection to Herdr Core ended."
         }
@@ -599,7 +601,7 @@ actor HerdrCoreConnection {
             throw HerdrCoreConnectionError.incompatible("its hello isn't core's")
         case .result(.success(let value)):
             let hello = value as! HerdrCoreHello
-            if let reason = hello.incompatibility { throw HerdrCoreConnectionError.incompatible(reason) }
+            if let error = hello.incompatibility { throw error }
             _ = pending.removeValue(forKey: HerdrCoreWire.helloID)?.complete(.success(hello))
             // Core reads no call before the hello, so the calls waiting count their time from its answer.
             let answered = now()

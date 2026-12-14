@@ -4,7 +4,7 @@ import XCTest
 
 /// Where the phone's screen is in a core space as its layout changes, as the desktop's focus moves (app `model.rs`).
 final class HerdrCoreSpaceViewTests: XCTestCase {
-    private typealias Tab = HerdrCoreSpaceView.Tab
+    private typealias Tab = HerdrCoreListing.Tab
 
     /// The first time, the screen goes to the terminal shown last while it is still there, else the first one; tabs
     /// with no live terminal aren't offered.

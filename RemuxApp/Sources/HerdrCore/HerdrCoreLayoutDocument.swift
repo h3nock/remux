@@ -600,20 +600,12 @@ struct HerdrCoreLayoutDocument: Equatable, Sendable {
 }
 
 /// Why the layout document couldn't be read. The terminals go on without it.
-enum HerdrCoreDocumentFailure: Error, Equatable, LocalizedError {
+enum HerdrCoreDocumentFailure: Error, Equatable {
     /// The reply, or the document in it, doesn't read.
     case unreadable(String)
     case refused(HerdrCoreCallError)
     /// Core didn't answer in time.
     case noReply
-
-    var errorDescription: String? {
-        switch self {
-        case .unreadable(let detail): "Remux couldn't read this machine's Herdr layout: \(detail)"
-        case .refused(let error): "Herdr Core wouldn't give this machine's layout: \(error.message)"
-        case .noReply: "Herdr Core didn't send this machine's layout in time."
-        }
-    }
 }
 
 /// A node of a tab's tree as the document holds it, which a close edits in place (app `layout.rs` `Node`). Only a

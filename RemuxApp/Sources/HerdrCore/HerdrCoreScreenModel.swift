@@ -343,17 +343,7 @@ final class HerdrCoreScreenModel {
         let listing = HerdrCoreListing(core: listed.core, live: listed.live, home: link?.home)
         ended.formIntersection(listed.live.terminals.live.map(\.address))
         let tabs = listed.core == session.core ? sessionTabs(in: listing) : []
-        view.follow(
-            tabs.map { tab in
-                HerdrCoreSpaceView.Tab(
-                    id: tab.id,
-                    name: tab.name,
-                    terminals: tab.terminals.filter { !ended.contains($0) },
-                    panes: tab.panes.filter { !ended.contains($0) }
-                )
-            },
-            lastShown: remembered
-        )
+        view.follow(tabs, lastShown: remembered)
         showMade()
         noticeFailedStarts()
     }
@@ -375,18 +365,22 @@ final class HerdrCoreScreenModel {
     }
 
     /// A space's tabs, called as the desktop calls them; a terminal in no space is one tab of its own.
-    private func sessionTabs(in listing: HerdrCoreListing) -> [HerdrCoreSpaceView.Tab] {
+    private func sessionTabs(in listing: HerdrCoreListing) -> [HerdrCoreListing.Tab] {
         switch session.place {
         case .space(let id):
             guard let space = listing.spaces.first(where: { $0.id == id }) else { return [] }
             return space.tabs.enumerated().map { index, tab in
-                HerdrCoreSpaceView.Tab(
-                    id: tab.id, name: tab.name.isEmpty ? String(index + 1) : tab.name, terminals: tab.terminals, panes: tab.panes
-                )
+                var tab = tab
+                if tab.name.isEmpty { tab.name = String(index + 1) }
+                if !ended.isEmpty {
+                    tab.terminals.removeAll { ended.contains($0) }
+                    tab.panes.removeAll { ended.contains($0) }
+                }
+                return tab
             }
         case .terminal(let address):
-            guard listing.terminal(at: session.place, lastShown: nil) != nil else { return [] }
-            return [HerdrCoreSpaceView.Tab(id: nil, name: record(address).map(Self.name) ?? address, terminals: [address])]
+            guard !ended.contains(address), listing.terminal(at: session.place, lastShown: nil) != nil else { return [] }
+            return [HerdrCoreListing.Tab(id: nil, name: record(address).map(Self.name) ?? address, terminals: [address])]
         }
     }
 
@@ -1920,7 +1914,7 @@ final class HerdrCoreScreenModel {
         return switch error {
         case .bridge(let bridge): bridge.terminalDisconnectReason(on: server)
         case .closed, .transport, .unresponsive: TerminalDisconnectReason(kind: .transportIO, message: message)
-        case .refused, .incompatible: TerminalDisconnectReason(kind: .backendUnavailable(.herdrCore), message: message)
+        case .refused, .incompatible, .unsupportedVersion: TerminalDisconnectReason(kind: .backendUnavailable(.herdrCore), message: message)
         case .wire: TerminalDisconnectReason(kind: .runtime, message: message)
         }
     }

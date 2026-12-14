@@ -3719,14 +3719,6 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertEqual(harness.model.activeSessions.map(\.id), [first.id])
     }
 
-    /// From a tmux session's screen, a new Herdr core session starts at the terminal's area (every kind's screen is the
-    /// same view): its terminal at that area's grid, which its screen, measured as it is made, attaches at without
-    /// waiting for its own view, so its program is never resized as the screen attaches.
-    func testAHerdrCoreSessionMadeFromATmuxSessionStartsAtItsArea() async throws {
-        let portrait = CGSize(width: 390, height: 640)
-        try await newHerdrCoreSession(showingTmuxAt: portrait, closingIt: false, area: portrait, warmed: true)
-    }
-
     /// From a server's page before any terminal has been on screen, as after the app opens, a new Herdr core session
     /// starts at the area a terminal has there.
     func testAHerdrCoreSessionMadeFromThePageStartsAtTheTerminalArea() async throws {

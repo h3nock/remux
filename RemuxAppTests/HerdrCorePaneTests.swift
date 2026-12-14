@@ -637,30 +637,8 @@ final class HerdrCorePaneTests: XCTestCase {
         XCTAssertEqual(sent, [.automaticInput(4, Array("\u{1b}[48;41;50;2173;1200t".utf8))])
     }
 
-    /// A program's copy goes to the pane's owner, the last of each chunk, and core hears nothing back: not for a copy,
-    /// and not for a program's question what the clipboard holds.
-    func testAProgramsCopyGoesToTheOwnerTheLastOfEachChunk() async throws {
-        let (transport, connection) = try await opened()
-        let pane = HerdrCorePane(
-            connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display, copies: true
-        )
-        let running = Task { await pane.run() }
-        defer { running.cancel() }
-        let attach = try await Self.waitForTheAttach(transport)
-        await transport.serve(CoreTest.reply(attach, Self.attached(channel: 4, columns: 50, rows: 41)) + CoreTest.paint(4, "paint"))
-        _ = await Self.next(pane.updates)
-
-        await transport.serve(CoreTest.frame(4, "\u{1b}]52;c;YQ==\u{07}\u{1b}]52;c;?\u{07}\u{1b}]52;c;Yg==\u{07}"))
-        let copied = await Self.next(pane.updates)
-        guard case .copied("b") = copied else { return XCTFail("got \(String(describing: copied))") }
-
-        try await Task.sleep(for: .milliseconds(100))
-        let sent = try await CoreTest.writtenFrames(transport).filter { $0.channel == 4 && $0.kind != .credit }
-        XCTAssertEqual(sent, [], "the phone answered the program")
-    }
-
-    /// While the person doesn't allow programs to copy, a copy goes nowhere; allowed again, the next chunk's does.
-    func testACopyGoesNowhereWhileCopiesArentAllowed() async throws {
+    /// Only the last allowed copy in a chunk reaches the owner. Core hears nothing back, even for a clipboard query.
+    func testOnlyTheLastAllowedCopyGoesToTheOwner() async throws {
         let (transport, connection) = try await opened()
         let pane = HerdrCorePane(
             connection: connection, offersAutomaticInput: true, address: "t1", geometry: Self.phone, display: Self.display, copies: false
@@ -677,10 +655,15 @@ final class HerdrCorePaneTests: XCTestCase {
         // A copy would be told before the chunk's change.
         let refused = await Self.next(pane.updates, changes: true)
         guard case .changed = refused else { return XCTFail("got \(String(describing: refused))") }
+
         pane.allowCopies(true)
-        await transport.serve(CoreTest.frame(4, "\u{1b}]52;c;Yg==\u{07}"))
+        await transport.serve(CoreTest.frame(4, "\u{1b}]52;c;YQ==\u{07}\u{1b}]52;c;?\u{07}\u{1b}]52;c;Yg==\u{07}"))
         let copied = await Self.next(pane.updates)
         guard case .copied("b") = copied else { return XCTFail("got \(String(describing: copied))") }
+
+        try await Task.sleep(for: .milliseconds(100))
+        let sent = try await CoreTest.writtenFrames(transport).filter { $0.channel == 4 && $0.kind != .credit }
+        XCTAssertEqual(sent, [], "the phone answered the program")
     }
 
     func testARefusedAttachEndsWithCoresError() async throws {

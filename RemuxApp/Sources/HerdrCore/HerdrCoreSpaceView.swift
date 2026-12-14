@@ -10,27 +10,8 @@ import Foundation
 /// the tab's first (`remove_pane`); and when its tab went with it, to the tab that took its place, else the last
 /// (`remove_tab`).
 struct HerdrCoreSpaceView {
-    struct Tab: Equatable {
-        /// The layout's id; nil for one made for a terminal by its labels.
-        let id: String?
-        /// As the desktop calls it: its name, else its place in the space, from 1 (`model.rs` `tab_name`).
-        let name: String
-        /// Its live terminals, in the layout's order.
-        let terminals: [String]
-        /// Those in a pane, the agents among which are the tab's (`HerdrCoreListing.Tab.panes`).
-        let panes: [String]
-
-        /// `panes` nil: all of `terminals`.
-        init(id: String?, name: String, terminals: [String], panes: [String]? = nil) {
-            self.id = id
-            self.name = name
-            self.terminals = terminals
-            self.panes = panes ?? terminals
-        }
-    }
-
     /// The session's tabs that hold a terminal, as last followed.
-    private(set) var tabs: [Tab] = []
+    private(set) var tabs: [HerdrCoreListing.Tab] = []
     /// The terminal the screen shows, or goes to; nil when the session has none.
     private(set) var shown: String?
     /// Terminals the screen went to, the most recent first, each still in a tab.
@@ -40,7 +21,7 @@ struct HerdrCoreSpaceView {
 
     /// Takes the session's tabs as they are now. A shown terminal still in them stays; one that went gives way to
     /// its neighbour. The first time, the screen goes to `lastShown` while it is there, else the first terminal.
-    mutating func follow(_ tabs: [Tab], lastShown: String?) {
+    mutating func follow(_ tabs: [HerdrCoreListing.Tab], lastShown: String?) {
         let kept = tabs.filter { !$0.terminals.isEmpty }
         self.tabs = kept
         recent.removeAll { address in !kept.contains { $0.terminals.contains(address) } }
@@ -73,7 +54,7 @@ struct HerdrCoreSpaceView {
     }
 
     /// The terminal of `tab` shown most recently, else its first.
-    func focused(in tab: Tab) -> String? {
+    func focused(in tab: HerdrCoreListing.Tab) -> String? {
         recent.first { tab.terminals.contains($0) } ?? tab.terminals.first
     }
 

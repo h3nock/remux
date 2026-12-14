@@ -1622,6 +1622,7 @@ private struct ConnectionLibraryView: View {
             },
             onEditServer: onEditServer,
             onConnect: onConnect,
+            onShowActiveSession: onShowActiveSession,
             onConnectAvailableSession: onConnectAvailableSession,
             onRefreshSessions: onRefreshServerSessions,
             onHoldHerdrCore: onHoldHerdrCore,
@@ -1693,6 +1694,7 @@ private struct ServerDetailView: View {
     let onAddWorkspace: (SavedServer.ID) -> Void
     let onEditServer: (SavedServer.ID) -> Void
     let onConnect: (SavedWorkspace.ID) -> Void
+    let onShowActiveSession: (SavedWorkspace.ID) -> Void
     let onConnectAvailableSession: (SavedServer.ID, SessionLocator) -> Void
     let onRefreshSessions: (SavedServer.ID) async -> Void
     let onHoldHerdrCore: (SavedServer.ID) async -> Void
@@ -1816,8 +1818,11 @@ private struct ServerDetailView: View {
     private func savedSessionRow(_ workspace: SavedWorkspace) -> some View {
         let problem = isOffline ? nil : notices.backendProblems[workspace.backend]
         let unavailableReason = discovery.unavailableReason(of: workspace.locator)
+        let active = activeSessions.first { $0.id == workspace.id }
         return Button {
-            if problem?.isFixedByPath == true, workspace.backend != .herdrCore, activeSession(for: workspace.id) == nil {
+            if active?.runtimeState == .connected {
+                onShowActiveSession(workspace.id)
+            } else if active == nil, problem?.isFixedByPath == true, workspace.backend != .herdrCore {
                 onEditServer(server.id)
             } else {
                 onConnect(workspace.id)
@@ -1826,7 +1831,7 @@ private struct ServerDetailView: View {
             SessionLibraryRow(
                 server: server,
                 workspace: workspace,
-                runtimeState: activeSession(for: workspace.id)?.libraryState(isOffline: isOffline),
+                runtimeState: active?.libraryState(isOffline: isOffline),
                 subtitleMode: .lastOpenedOnly,
                 retry: sessionRetry?.matching(savedRow(workspace).session),
                 unavailableReason: unavailableReason,
@@ -1987,10 +1992,6 @@ private struct ServerDetailView: View {
     /// The kind by its full name, as in the filter's menu: unlike a row, neither has the kind's icon beside it.
     private func searchPrompt(_ kind: SessionBackend?) -> String {
         kind.map { "Search \($0.kindName) sessions" } ?? "Search sessions"
-    }
-
-    private func activeSession(for workspaceID: SavedWorkspace.ID) -> ActiveTerminalSession? {
-        activeSessions.first { $0.id == workspaceID }
     }
 
     private func savedRow(_ workspace: SavedWorkspace) -> SessionRow {

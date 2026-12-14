@@ -31,8 +31,7 @@ enum HerdrCoreHistoryFetch {
         marksPictures: Bool,
         on connection: HerdrCoreConnection,
         pictureLimit: Duration = HerdrCoreEarlierOutput.pictureLimit,
-        firstByteLimit: Duration = HerdrCoreEarlierOutput.firstByteLimit,
-        makeProducer: HerdrCorePane.ProducerFactory = HerdrCorePane.defaultProducer
+        firstByteLimit: Duration = HerdrCoreEarlierOutput.firstByteLimit
     ) async throws(Failure) -> HerdrRetainedTerminal {
         let attachment: HerdrCoreAttachment<HerdrCoreAttached>
         do {
@@ -53,7 +52,7 @@ enum HerdrCoreHistoryFetch {
         }
         let result = await picture(
             of: attachment, marksPictures: marksPictures, limit: marksPictures ? firstByteLimit : pictureLimit,
-            on: connection, makeProducer: makeProducer
+            on: connection
         )
         await connection.closeChannel(attachment.reply.channel)
         return try result.get()
@@ -65,8 +64,7 @@ enum HerdrCoreHistoryFetch {
         of attachment: HerdrCoreAttachment<HerdrCoreAttached>,
         marksPictures: Bool,
         limit: Duration,
-        on connection: HerdrCoreConnection,
-        makeProducer: HerdrCorePane.ProducerFactory
+        on connection: HerdrCoreConnection
     ) async -> Result<HerdrRetainedTerminal, Failure> {
         let reply = attachment.reply
         let channel = reply.channel
@@ -78,7 +76,7 @@ enum HerdrCoreHistoryFetch {
         let producer: any HerdrPaneProducing
         let terminal: HerdrRetainedTerminal
         do {
-            producer = try makeProducer(reply.terminal.columns, reply.terminal.rows)
+            producer = try HerdrCorePane.defaultProducer(reply.terminal.columns, reply.terminal.rows)
             terminal = try producer.retainTerminal()
         } catch {
             return .failure(.undrawable)
