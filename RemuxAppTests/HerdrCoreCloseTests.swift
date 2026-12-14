@@ -197,12 +197,16 @@ final class HerdrCoreCloseTests: XCTestCase {
         }
     }
 
-    /// A helper on a machine core added isn't ended with a terminal in no space: its pane, if any, is in that machine's
-    /// layout, which Remux doesn't read, so it is left running.
+    /// A remote helper may outlive its parent. If Core would end both, refuse the close.
     func testALooseTerminalLeavesAnotherMachinesTerminalsRunning() throws {
         let plan = try Self.plan(.pane("t9"), records: Self.records + [Self.record("rohan/t1", parent: "t9")])
         XCTAssertEqual(plan.kills, ["t9", "t10"])
         XCTAssertEqual(plan.ends, ["t9", "t10"])
+
+        let child = Self.record("rohan/t1", parent: "t9", dies: true)
+        XCTAssertThrowsError(try Self.plan(.pane("t9"), records: Self.records + [child])) {
+            XCTAssertEqual($0 as? HerdrCoreCloseRefusal, .anotherMachine)
+        }
     }
 
     /// Nothing closes without the layout read, whose panes decide what closes.

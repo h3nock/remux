@@ -2615,14 +2615,11 @@ final class RemuxRootModel: ObservableObject {
     func askToDelete(_ session: RemoteSessionIdentity) async {
         guard deleteQuestion == nil, let server = library.server(id: session.serverID) else { return }
         let name = shownName(of: session)
-        guard let core = session.locator.core else {
-            // Even with an exact target, tmux interprets a leading $ as a session ID.
-            if session.locator.backend == .tmux, session.locator.name.hasPrefix("$") {
-                deleteFailure = SessionDeleteFailure(
-                    title: Self.deleteFailureTitle(name),
-                    message: "Rename this session in tmux before deleting it. Names starting with $ can target another session."
-                )
-                return
+        let locator = session.locator
+        guard let core = locator.core else {
+            // Even with an exact target, tmux parses session IDs and command separators.
+            if locator.backend == .tmux, locator.name.hasPrefix("$") || locator.name.hasSuffix(";") {
+                return failedToDelete(name, "Rename this session in tmux first. Names starting with $ or ending in a semicolon can target another session.")
             }
             deleteQuestion = SessionDeleteQuestion(session: session, name: name, ending: .named(server))
             return
@@ -2637,7 +2634,7 @@ final class RemuxRootModel: ObservableObject {
         guard case .success(let plan) = planned, deleteQuestion == nil else {
             herdrCoreLinks.release(server.id)
             if case .failure(let refusal) = planned, let message = Self.deleteRefusalMessage(refusal) {
-                deleteFailure = SessionDeleteFailure(title: Self.deleteFailureTitle(name), message: message)
+                failedToDelete(name, message)
             }
             return
         }
@@ -2701,14 +2698,14 @@ final class RemuxRootModel: ObservableObject {
                 message: "The session was deleted, but Herdr Core didn’t end every program: \(refusal.message)"
             )
         case .grown:
-            failedToDelete(question, "It changed since you were asked. Delete it again to see what will end.")
+            failedToDelete(question.name, "It changed since you were asked. Delete it again to see what will end.")
         case .refused(let refusal):
-            if let message = Self.deleteRefusalMessage(refusal) { failedToDelete(question, message) }
+            if let message = Self.deleteRefusalMessage(refusal) { failedToDelete(question.name, message) }
         case .notWritten(let write):
             switch write {
-            case .changedElsewhere: failedToDelete(question, "Its layout changed elsewhere.")
-            case .refused(let refusal): failedToDelete(question, "Herdr Core didn’t save the layout: \(refusal.message)")
-            case .notFound, .unchanged, .written: failedToDelete(question, "Remux couldn’t change its layout.")
+            case .changedElsewhere: failedToDelete(question.name, "Its layout changed elsewhere.")
+            case .refused(let refusal): failedToDelete(question.name, "Herdr Core didn’t save the layout: \(refusal.message)")
+            case .notFound, .unchanged, .written: failedToDelete(question.name, "Remux couldn’t change its layout.")
             case .unanswered, .ended: break
             }
         case .ended:
@@ -2726,7 +2723,7 @@ final class RemuxRootModel: ObservableObject {
         let session = question.session
         let locator = session.locator
         guard library.server(id: server.id) == server else {
-            return failedToDelete(question, "The computer’s settings changed. Check the session and try again.")
+            return failedToDelete(question.name, "The computer’s settings changed. Check the session and try again.")
         }
         let open = openSession(session)
         if let open {
@@ -2736,7 +2733,7 @@ final class RemuxRootModel: ObservableObject {
                   running.server.username == server.username,
                   running.server.executablePath(for: locator.backend) == server.executablePath(for: locator.backend)
             else {
-                return failedToDelete(question, "This session is still connected with the previous settings. Disconnect it and check the computer’s sessions again.")
+                return failedToDelete(question.name, "This session is still connected with the previous settings. Disconnect it and check the computer’s sessions again.")
             }
             disconnectActiveSession(open.id)
             cancelLibrarySSHPrewarm()
@@ -2755,7 +2752,7 @@ final class RemuxRootModel: ObservableObject {
             GhosttyRuntimeTrace.flowEvent(HerdrCoreLinks.flow(server.id), event: "sessionDeleteFailed", fields: [
                 "backend": locator.backend.rawValue, "error": String(describing: error),
             ])
-            failedToDelete(question, Self.deleteFailureReason(error, serverName: server.displayName))
+            failedToDelete(question.name, Self.deleteFailureReason(error, serverName: server.displayName))
         }
         refreshSessions(for: server.id)
         if open != nil, state == .library { scheduleLibrarySSHPrewarm(snapshot: library) }
@@ -2778,12 +2775,8 @@ final class RemuxRootModel: ObservableObject {
         }
     }
 
-    private func failedToDelete(_ question: SessionDeleteQuestion, _ reason: String) {
-        deleteFailure = SessionDeleteFailure(title: Self.deleteFailureTitle(question.name), message: reason)
-    }
-
-    private static func deleteFailureTitle(_ name: String) -> String {
-        "Couldn’t Delete “\(name)”"
+    private func failedToDelete(_ name: String, _ reason: String) {
+        deleteFailure = SessionDeleteFailure(title: "Couldn’t Delete “\(name)”", message: reason)
     }
 
     /// A session as its rows name it: as its computer lists it now, else as it was opened or saved.

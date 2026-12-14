@@ -129,15 +129,14 @@ struct HerdrCoreClosePlan: Equatable, Sendable {
                 part = try model.loose(address)
             }
         }
-        // Refuse the whole edit before writing the layout or asking another machine to end a program.
-        guard !part.kills.contains(where: { $0.contains("/") }) else { throw .anotherMachine }
         self.target = target
         scope = part.scope
         edit = part.edit
         kills = part.kills
-        ends = model.ending(part.kills)
+        ends = model.ending(kills)
         tabs = part.tabs
         place = part.place
+        guard !ends.contains(where: { $0.contains("/") }) else { throw .anotherMachine }
     }
 
     /// The layout as the desktop would hold it, for working a plan out.

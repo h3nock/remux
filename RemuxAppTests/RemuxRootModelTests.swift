@@ -5213,12 +5213,18 @@ final class RemuxRootModelTests: XCTestCase {
             servers: [pair.server],
             workspaces: [workspace],
             identities: [pair.identity],
-            tmuxSessionDiscoverer: { _, _, _ in ["base", "logs"] },
+            tmuxSessionDiscoverer: { _, _, _ in ["base", "logs", "$0", "base;"] },
             sessionEnder: { session, _ in ended.record(session) }
         )
         try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
         await harness.model.load()
         await harness.model.refreshSessionsAndWait(for: pair.server.id)
+        for name in ["$0", "base;"] {
+            let locator = SessionLocator(backend: .tmux, name: name)
+            await harness.model.askToDelete(RemoteSessionIdentity(serverID: pair.server.id, locator: locator))
+            guard case .failure = harness.model.deletePrompt else { return XCTFail("Offered to delete \(name)") }
+            harness.model.answerDeletePrompt(agreed: false)
+        }
         let identity = RemoteSessionIdentity(serverID: pair.server.id, locator: workspace.locator)
         let row = SessionRow(session: identity, saved: workspace.id)
         XCTAssertEqual(harness.model.sessionRowActions(row), SessionRowActions(edit: .edit, deletes: true))
