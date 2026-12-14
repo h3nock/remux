@@ -92,6 +92,12 @@ struct HerdrCoreClosePlan: Equatable, Sendable {
     /// The session it takes off: the space it closes, or the terminal in no space it ends; nil for a tab or a pane.
     let place: HerdrCoreSessionID.Place?
 
+    var unconfirmedMessage: String {
+        ends.count == 1
+            ? "Herdr Core didn’t confirm that the program ended."
+            : "Herdr Core didn’t confirm that every program ended."
+    }
+
     /// Whether this plan, worked out again once the person agreed to `asked`, does no more than they agreed to: it
     /// ends no other program, and takes no more of the layout: no other tab, as one added to a space since, nor a
     /// tab or space for a pane or tab that is now its last.
@@ -257,7 +263,9 @@ struct HerdrCoreClosePlan: Equatable, Sendable {
                 throw .notClosable
             }
             guard tab.panes > 1 else { return self.tab(index, in: space) }
-            return (.pane, tab.tree.contains(address) ? .removePane(terminal: address) : nil, [address], [], nil)
+            let edit: HerdrCoreLayoutDocument.Edit? = tab.tree.contains(address)
+                ? .removePane(terminal: address, keepingTab: !tab.labelled.isEmpty) : nil
+            return (.pane, edit, [address], [], nil)
         }
 
         /// A terminal in no space, listed as a session of its own.
@@ -315,8 +323,8 @@ struct HerdrCoreClosePlan: Equatable, Sendable {
 /// What came of a close the person agreed to.
 enum HerdrCoreCloseOutcome: Equatable, Sendable {
     /// The layout holds the plan carried out, the one worked out again, and each of its terminals was asked to end once;
-    /// those core refused to end, with why.
-    case closed(HerdrCoreClosePlan, refused: [String: HerdrCoreCallError])
+    /// those core refused to end, with why, and whether any program's end is still unconfirmed.
+    case closed(HerdrCoreClosePlan, refused: [String: HerdrCoreCallError], unconfirmed: Bool = false)
     /// Worked out again, it now ends more, or takes more of the layout, than the person agreed to: nothing changed.
     case grown(HerdrCoreClosePlan)
     case refused(HerdrCoreCloseRefusal)

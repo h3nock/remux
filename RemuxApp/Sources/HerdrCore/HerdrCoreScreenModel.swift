@@ -1142,7 +1142,8 @@ final class HerdrCoreScreenModel {
             links.release(server)
             var fields = Self.traceFields(question.plan)
             fields["outcome"] = switch outcome {
-            case .closed(let carried, let refused): "closed(scope: \(carried.scope), refused: \(refused))"
+            case .closed(let carried, let refused, let unconfirmed):
+                "closed(scope: \(carried.scope), refused: \(refused), unconfirmed: \(unconfirmed))"
             default: "\(outcome)"
             }
             GhosttyRuntimeTrace.flowEvent(HerdrCorePane.flow, event: "closed", fields: fields)
@@ -1154,7 +1155,7 @@ final class HerdrCoreScreenModel {
             self.isClosingSession = false
             // Its state came first: a session still showing something now kept it, as a terminal its labels place in
             // it again.
-            if case .closed(let carried, _) = outcome, carried.place == self.session.place, self.view.shown == nil {
+            if case .closed(let carried, _, _) = outcome, carried.place == self.session.place, self.view.shown == nil {
                 return self.leaveClosed()
             }
             self.linkChanged()
@@ -1184,7 +1185,8 @@ final class HerdrCoreScreenModel {
     /// itself, nor for a terminal that was gone already.
     nonisolated static func message(_ outcome: HerdrCoreCloseOutcome) -> String? {
         switch outcome {
-        case .closed(_, let refused):
+        case .closed(let plan, let refused, let unconfirmed):
+            if unconfirmed { return plan.unconfirmedMessage }
             guard let refusal = refused.values.first(where: { $0.kind != "not_found" }) else { return nil }
             return "Herdr Core didn't end every program: \(refusal.message)"
         case .grown:
