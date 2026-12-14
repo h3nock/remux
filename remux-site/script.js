@@ -194,18 +194,30 @@ const recording = (() => {
 // page, which only says to open it on an iPhone. Touch screens follow the link.
 (() => {
   const panel = document.querySelector('.scan-panel');
+  const scan = document.querySelector('.scan-inline');
   const buttons = [...document.querySelectorAll('a.btn[href^="https://testflight.apple.com/"]')];
-  if (!panel || !buttons.length) return;
+  if (!panel || !scan || !buttons.length) return;
+  // One source for the QR code, instructions and fallback link in both places.
+  panel.append(...Array.from(scan.children, (child) => child.cloneNode(true)));
+  const link = panel.querySelector('a');
   const computer = matchMedia('(hover: hover) and (pointer: fine)');
   let owner = null;
 
-  // Under the button, at its left edge; above it when there isn't room below.
+  // The hero opens from the left edge and the navigation opens from the right.
   const place = (button) => {
     const r = button.getBoundingClientRect();
-    const gap = 8;
-    const below = innerHeight - r.bottom >= panel.offsetHeight + gap || r.top < panel.offsetHeight + gap;
-    panel.style.top = `${(below ? r.bottom + gap : r.top - gap - panel.offsetHeight) + scrollY}px`;
-    panel.style.left = `${Math.min(r.left, document.documentElement.clientWidth - panel.offsetWidth - 16) + scrollX}px`;
+    const gap = 12;
+    const edge = 16;
+    const right = document.documentElement.clientWidth - panel.offsetWidth - edge;
+    const bottom = innerHeight - panel.offsetHeight - edge;
+    const left = button.classList.contains('nav-cta') ? r.right - panel.offsetWidth : r.left;
+    const above = r.top - panel.offsetHeight - gap;
+    const opensAbove = r.bottom + gap > bottom && above >= edge;
+    const x = Math.max(edge, Math.min(left, right));
+    panel.style.top = `${opensAbove ? above : Math.min(r.bottom + gap, bottom)}px`;
+    panel.style.left = `${x}px`;
+    panel.style.transformOrigin = `${r.left + r.width / 2 - x}px ${opensAbove ? 'bottom' : 'top'}`;
+    panel.classList.toggle('above', opensAbove);
   };
   const hide = () => {
     panel.hidden = true;
@@ -218,7 +230,7 @@ const recording = (() => {
     panel.hidden = false;
     place(button);
     button.setAttribute('aria-expanded', 'true');
-    panel.focus({ preventScroll: true });
+    link.focus({ preventScroll: true });
   };
   const hideAndReturn = () => { const button = owner; hide(); button.focus(); };
 
@@ -232,12 +244,15 @@ const recording = (() => {
     });
   }
   addEventListener('keydown', (event) => { if (event.key === 'Escape' && owner) hideAndReturn(); });
-  addEventListener('pointerdown', (event) => {
+  const dismissOutside = (event) => {
     if (owner && !panel.contains(event.target) && !owner.contains(event.target)) hide();
-  });
+  };
+  addEventListener('pointerdown', dismissOutside);
+  addEventListener('focusin', dismissOutside);
+  addEventListener('scroll', () => { if (owner) hide(); }, { passive: true });
   addEventListener('resize', () => { if (owner) place(owner); });
   // Using the panel's link is the panel's job done, and a page brought back from history starts with it closed, as
   // it was before it was opened.
-  panel.querySelector('a').addEventListener('click', hide);
+  link.addEventListener('click', hide);
   addEventListener('pageshow', (event) => { if (event.persisted) hide(); });
 })();

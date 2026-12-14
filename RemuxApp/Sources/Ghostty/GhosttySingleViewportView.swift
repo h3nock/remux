@@ -898,9 +898,10 @@ private final class GhosttyCompositeViewportContainerView: UIView,
             self?.refreshLocalSelectionGeometry()
         }
         arrowSurface = surface
+        // The window turns with the screen, unlike nil, and stays put while this canvas slides with the keyboard.
         driver.begin(
             owner: self,
-            at: recognizer.location(in: nil),
+            at: recognizer.location(in: window),
             edges: window.map(GhosttyKeyboardCursorTrackpadDriver.edges(of:)),
             source: .terminal,
             sendKeyEvent: { [weak self, weak surface] event in
@@ -916,7 +917,7 @@ private final class GhosttyCompositeViewportContainerView: UIView,
             cancelLocalSelectionInteraction()
             return
         }
-        driver.update(owner: self, at: recognizer.location(in: nil))
+        driver.update(owner: self, at: recognizer.location(in: window))
     }
 
     private func endTerminalLongPress() {
@@ -1175,7 +1176,7 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     @objc
     private func handleArrowRegrip(_ recognizer: UILongPressGestureRecognizer) {
         guard let driver = trackpadDriver else { return }
-        let point = recognizer.location(in: nil)
+        let point = recognizer.location(in: window)
         switch recognizer.state {
         case .began:
             driver.regrip(owner: self, at: point)
