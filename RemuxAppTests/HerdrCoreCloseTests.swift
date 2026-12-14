@@ -144,7 +144,7 @@ final class HerdrCoreCloseTests: XCTestCase {
     func testAPaneThatIsItsTabsLastClosesTheTab() throws {
         let pane = try Self.plan(.pane("t7"))
         XCTAssertEqual(pane.scope, .pane)
-        XCTAssertEqual(pane.edit, .removePane(terminal: "t7", keepingTab: true))
+        XCTAssertEqual(pane.edit, .removePane(terminal: "t7"))
         XCTAssertEqual(pane.kills, ["t7"])
         let labelled = try Self.plan(.pane("t8"))
         XCTAssertEqual(labelled.edit, nil, "the layout doesn't hold it")
@@ -154,20 +154,6 @@ final class HerdrCoreCloseTests: XCTestCase {
         let last = try Self.plan(.pane("t5"))
         XCTAssertEqual(last.scope, .tab(name: "", number: 1))
         XCTAssertEqual(last.edit, .removeTab(id: "c"))
-    }
-
-    func testClosingTheOnlyStoredPaneKeepsTheTabOfALabelledPane() throws {
-        var state = try Self.state(Self.records, layout: Self.layout)
-        let plan = try Plan(.pane("t7"), in: state)
-        let edit = try XCTUnwrap(plan.edit)
-        let value = try XCTUnwrap(state.document?.applying(edit))
-        state.document = try HerdrCoreLayoutDocument(value: value, version: 2)
-        state.closing = ["t7"]
-        let listing = HerdrCoreListing(core: "core", live: state, home: nil)
-        let tab = try XCTUnwrap(listing.spaces.first?.tabs.first { $0.id == "b" })
-        XCTAssertEqual(tab.name, "build")
-        XCTAssertEqual(tab.panes, ["t8"])
-        XCTAssertFalse(try Self.text(value).contains(#""terminal":"t7""#))
     }
 
     /// A pane whose program exited or was killed is one the desktop has taken out, and a terminal core doesn't know

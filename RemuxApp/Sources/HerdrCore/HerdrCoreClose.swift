@@ -263,9 +263,7 @@ struct HerdrCoreClosePlan: Equatable, Sendable {
                 throw .notClosable
             }
             guard tab.panes > 1 else { return self.tab(index, in: space) }
-            let edit: HerdrCoreLayoutDocument.Edit? = tab.tree.contains(address)
-                ? .removePane(terminal: address, keepingTab: !tab.labelled.isEmpty) : nil
-            return (.pane, edit, [address], [], nil)
+            return (.pane, tab.tree.contains(address) ? .removePane(terminal: address) : nil, [address], [], nil)
         }
 
         /// A terminal in no space, listed as a session of its own.

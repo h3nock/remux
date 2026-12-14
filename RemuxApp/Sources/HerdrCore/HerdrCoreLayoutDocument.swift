@@ -285,9 +285,9 @@ struct HerdrCoreLayoutDocument: Equatable, Sendable {
         case removeTab(id: String)
         /// The first block showing `terminal`, as the desktop's `pane.close` takes a pane out (`model.rs`
         /// `remove_pane`, `layout.rs` `Node::remove`): its share goes to the neighbour it was split from, a row or
-        /// column left with one child gives way to it. A tab left with no stored pane goes too, unless a terminal
-        /// placed by its labels still needs the tab.
-        case removePane(terminal: String, keepingTab: Bool = false)
+        /// column left with one child gives way to it, and a tab left with no pane goes too. Its space stays, as
+        /// for a tab.
+        case removePane(terminal: String)
         /// As `removePane`, and a space left with no tab goes too, as the desktop takes out the pane of a terminal that
         /// ended (app `window.rs` `check_closed`, `model.rs` `remove_pane`, `remove_tab`): what a failed start made
         /// goes whole, a space no one asked to close included.
@@ -361,7 +361,7 @@ struct HerdrCoreLayoutDocument: Equatable, Sendable {
         case .removeTab(let id):
             guard let found = tab(where: named(id)) else { return nil }
             changeTabs(of: found.space) { $0.remove(at: found.tab) }
-        case .removePane(let terminal, _), .removeEndedPane(let terminal):
+        case .removePane(let terminal), .removeEndedPane(let terminal):
             // The pane's id, then the first tab holding a node of that id, as `pane_of` and `tab_of` find them.
             let roots = spaces.lazy.compactMap { space -> [HerdrCoreJSON]? in
                 guard case .array(let tabs)? = space["tabs"] else { return nil }
@@ -375,7 +375,7 @@ struct HerdrCoreLayoutDocument: Equatable, Sendable {
             else { return nil }
             root.collapse()
             changeTabs(of: found.space) { tabs in
-                if edit == .removePane(terminal: terminal, keepingTab: true) || root.walk().contains(where: \.isPane) {
+                if root.walk().contains(where: \.isPane) {
                     tabs[found.tab].set("root", to: root)
                 } else {
                     tabs.remove(at: found.tab)
