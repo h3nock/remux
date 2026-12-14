@@ -319,12 +319,12 @@ struct HerdrCoreHello: Decodable, Equatable, Sendable {
     }
 
     /// Why this core can't serve Remux, or nil when it can.
-    var incompatibility: String? {
+    var incompatibility: HerdrCoreConnectionError? {
         if Self.numbers(version).lexicographicallyPrecedes(Self.numbers(Self.oldestVersion)) {
-            return "it's version \(version), older than \(Self.oldestVersion)"
+            return .unsupportedVersion(version)
         }
         let missing = Self.requiredMethods.subtracting(methods)
-        return missing.isEmpty ? nil : "it lacks \(missing.sorted().joined(separator: ", "))"
+        return missing.isEmpty ? nil : .incompatible("it lacks \(missing.sorted().joined(separator: ", "))")
     }
 
     /// `0.1.11` as `[0, 1, 11]`, compared as numbers, as the desktop compares versions (app `hc.rs` `semver`).

@@ -48,7 +48,7 @@ final class HerdrCoreTerminalScreenAdapter: ObservableObject {
         return id
     }
 
-    private func topLevelID(for tab: HerdrCoreSpaceView.Tab) -> UUID {
+    private func topLevelID(for tab: HerdrCoreListing.Tab) -> UUID {
         let key = tab.id ?? "terminal " + (tab.terminals.first ?? "")
         if let id = topLevelIDs[key] { return id }
         let id = UUID()
@@ -57,7 +57,7 @@ final class HerdrCoreTerminalScreenAdapter: ObservableObject {
     }
 
     /// The session's tab shown as the top-level `id`.
-    private func tab(_ id: UUID) -> HerdrCoreSpaceView.Tab? {
+    private func tab(_ id: UUID) -> HerdrCoreListing.Tab? {
         model?.view.tabs.first { topLevelID(for: $0) == id }
     }
 
@@ -578,7 +578,7 @@ extension HerdrCoreTerminalScreenAdapter: GhosttyTerminalScreenModeling {
     /// A tab's row, as a Herdr TUI session's: its name; the mark of what its focused terminal runs in front of what up
     /// to two others run, an agent's own mark or a terminal's; and what its focused terminal is doing: an agent's title,
     /// else the name a person gave its pane, else its folder. A tab's focused terminal is the one it goes to.
-    private func contents(of tab: HerdrCoreSpaceView.Tab) -> GhosttyWindowSelectionSheetRenderProjection.Contents {
+    private func contents(of tab: HerdrCoreListing.Tab) -> GhosttyWindowSelectionSheetRenderProjection.Contents {
         let focused = (tab.terminals.first { $0 == model?.surface?.address } ?? model?.view.focused(in: tab))
         let shown = [focused].compactMap { $0 } + tab.terminals.filter { $0 != focused }.prefix(2)
         let record = focused.flatMap { model?.record($0) }

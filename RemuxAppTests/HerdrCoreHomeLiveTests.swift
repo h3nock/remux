@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 import Synchronization
 import XCTest
@@ -11,10 +10,6 @@ struct HerdrCoreHomeLiveConfiguration: Decodable {
     let host: String
     /// The host's SSH server, reached directly.
     let port: Int
-    /// The same server behind a shaped link, whose traffic the link counts.
-    let shapedPort: Int?
-    /// The shaped link's control port: `reset` and `stats`.
-    let linkControlPort: Int?
     let username: String
     let privateKeyPEM: String
     /// The host's key as an OpenSSH public key line, trusted for these tests only.
@@ -27,11 +22,6 @@ struct HerdrCoreHomeLiveConfiguration: Decodable {
     let runLog: String
     /// What `pgrep -f` matches the program's `connect` processes by, and nothing else.
     let connectProcess: String
-    /// Names the evidence of this run.
-    let label: String?
-    let firstListRuns: Int?
-    let idleSeconds: Int?
-
     static func load() throws -> Self {
         guard let path = ProcessInfo.processInfo.environment["REMUX_LIVE_HERDR_CORE_HOME_CONFIG"], !path.isEmpty else {
             throw XCTSkip("Set REMUX_LIVE_HERDR_CORE_HOME_CONFIG to run the live Herdr core Home tests.")
@@ -41,8 +31,7 @@ struct HerdrCoreHomeLiveConfiguration: Decodable {
 }
 
 /// The app's own model, dependencies and opener, with servers saved in a temporary folder, against a live core: a
-/// refresh of several computers, users sharing one link, the link at rest, and the first list. Each test prints its
-/// evidence as one `N2-EVIDENCE` JSON line.
+/// refresh of several computers and users sharing one link.
 @MainActor
 final class HerdrCoreHomeLiveTests: XCTestCase {
     private var configuration: HerdrCoreHomeLiveConfiguration!
@@ -72,7 +61,7 @@ final class HerdrCoreHomeLiveTests: XCTestCase {
     /// Home's launch refresh of three saved computers runs the program once for each, lists each, and leaves no link
     /// open: every bridge closed and no `connect` left on the host.
     func testARefreshOfThreeComputersLeavesNoLinkOpen() async throws {
-        let home = try await makeHome(computers: 3, port: configuration.port, discoversTmuxAndHerdr: true)
+        let home = try await makeHome(computers: 3)
         let runsBefore = try await runCount()
         let started = ContinuousClock.now
         // The launch's own refresh of every saved server, waited on without asking for another.
@@ -116,7 +105,7 @@ final class HerdrCoreHomeLiveTests: XCTestCase {
     /// Two holders of the computer's link (the server page and New Session) while Home's refresh lists through it: one
     /// run of the program and one subscription for all of them, and none left once all have let go.
     func testUsersOfOneComputerShareOneRunAndOneSubscription() async throws {
-        let home = try await makeHome(computers: 1, port: configuration.port, discoversTmuxAndHerdr: true)
+        let home = try await makeHome(computers: 1)
         let server = try XCTUnwrap(home.servers.first)
         let runsBefore = try await runCount()
         await home.model.load()
@@ -157,88 +146,15 @@ final class HerdrCoreHomeLiveTests: XCTestCase {
         ])
     }
 
-    /// A computer's list on screen with nothing changing: what crosses the shaped link in `idleSeconds`.
-    func testTheLinkAtRest() async throws {
-        let port = try XCTUnwrap(configuration.shapedPort)
-        let seconds = configuration.idleSeconds ?? 60
-        let home = try await makeHome(computers: 1, port: port, discoversTmuxAndHerdr: false)
-        let server = try XCTUnwrap(home.servers.first)
-        await home.model.load()
-        let page = Task { await home.model.holdHerdrCore(on: server.id) }
-        await home.model.refreshSessionsAndWait(for: server.id)
-        XCTAssertEqual(home.model.sessionDiscovery(for: server.id).herdrCore.phase, .loaded)
-        try await Task.sleep(for: .seconds(3))
-        _ = try linkControl("reset")
-        let before = home.bridges.counts
-        try await Task.sleep(for: .seconds(seconds))
-        let link = try linkControl("stats")
-        let after = home.bridges.counts
-        XCTAssertEqual(after.opened, 1)
-        page.cancel()
-        await page.value
-        evidence([
-            "case": "link at rest",
-            "label": configuration.label ?? "",
-            "seconds": seconds,
-            "link": try JSONSerialization.jsonObject(with: Data(link.utf8)),
-            "bridge_bytes_read": after.bytesRead - before.bytesRead,
-            "bridge_bytes_written": after.bytesWritten - before.bytesWritten,
-            "bridges_opened": after.opened,
-            "listed": home.model.sessionDiscovery(for: server.id).herdrCore.sessions.map(\.name),
-        ])
-    }
-
-    /// Home's first list of a computer over a new SSH connection, through the shaped link: from load to listed, and
-    /// what crossed the link, `firstListRuns` times. tmux and the Herdr TUI aren't asked, so only core's traffic and
-    /// the SSH connection cross it.
-    func testTheFirstList() async throws {
-        let port = try XCTUnwrap(configuration.shapedPort)
-        var samples: [[String: Any]] = []
-        for _ in 0..<(configuration.firstListRuns ?? 3) {
-            let home = try await makeHome(computers: 1, port: port, discoversTmuxAndHerdr: false)
-            let server = try XCTUnwrap(home.servers.first)
-            _ = try linkControl("reset")
-            let started = ContinuousClock.now
-            await home.model.load()
-            await home.model.refreshSessionsAndWait(for: server.id)
-            let listedAfter = ContinuousClock.now - started
-            let link = try linkControl("stats")
-            let discovery = home.model.sessionDiscovery(for: server.id).herdrCore
-            XCTAssertEqual(discovery.phase, .loaded)
-            let counts = home.bridges.counts
-            samples.append([
-                "load_to_listed_ms": listedAfter.milliseconds,
-                "link": try JSONSerialization.jsonObject(with: Data(link.utf8)),
-                "bridge_bytes_read": counts.bytesRead,
-                "bridge_bytes_written": counts.bytesWritten,
-                "listed": discovery.sessions.count,
-                "load": Self.loadAverage(),
-            ])
-            try await until("the bridge closed") { home.bridges.counts.closed == 1 }
-            await home.roots.closeAllConnectionsForTesting()
-            try await Task.sleep(for: .milliseconds(500))
-        }
-        let times = samples.compactMap { $0["load_to_listed_ms"] as? Double }.sorted()
-        evidence([
-            "case": "first list",
-            "label": configuration.label ?? "",
-            "runs": samples,
-            "median_load_to_listed_ms": times[times.count / 2],
-        ])
-    }
-
     // MARK: - Home
 
     private struct Home {
         let model: RemuxRootModel
         let servers: [SavedServer]
         let bridges: BridgeCounter
-        let roots: RemuxSSHRootService
     }
 
-    /// The app's model with live dependencies and `computers` servers saved, each its own sign-in to the host at
-    /// `port`. Without `discoversTmuxAndHerdr`, tmux and the Herdr TUI answer "not found" without the network.
-    private func makeHome(computers: Int, port: Int, discoversTmuxAndHerdr: Bool) async throws -> Home {
+    private func makeHome(computers: Int) async throws -> Home {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("HerdrCoreHomeLive-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         temporaryRoots.append(root)
@@ -256,7 +172,7 @@ final class HerdrCoreHomeLiveTests: XCTestCase {
             let server = SavedServer(
                 displayName: "Lab \(index)",
                 host: configuration.host,
-                port: port,
+                port: configuration.port,
                 username: configuration.username,
                 identityID: identity.id,
                 tmuxExecutablePath: configuration.missingPath,
@@ -288,34 +204,18 @@ final class HerdrCoreHomeLiveTests: XCTestCase {
         let shortcuts = FileBackedShortcutRepository(rootURL: root)
         let installer = try SSHPublicKeyInstaller(trustedHostStore: trustedHostStore)
         // Nothing signs in ahead of the refresh, so a first list opens its own connection.
-        let dependencies = if discoversTmuxAndHerdr {
-            RemuxAppDependencies(
-                profileRepository: profiles,
-                settingsRepository: settings,
-                shortcutRepository: shortcuts,
-                credentialStore: credentials,
-                trustedHostStore: trustedHostStore,
-                publicKeyInstaller: installer,
-                sshRootService: roots,
-                sshConnectionPrewarmer: { _, _, _ in },
-                herdrCoreBridgeOpener: opener
-            )
-        } else {
-            RemuxAppDependencies(
-                profileRepository: profiles,
-                settingsRepository: settings,
-                shortcutRepository: shortcuts,
-                credentialStore: credentials,
-                trustedHostStore: trustedHostStore,
-                publicKeyInstaller: installer,
-                sshRootService: roots,
-                sshConnectionPrewarmer: { _, _, _ in },
-                tmuxSessionDiscoverer: { _, _, _ in throw RemoteProgramFailure.notFound },
-                herdrSessionDiscoverer: { _, _, _ in throw RemoteProgramFailure.notFound },
-                herdrCoreBridgeOpener: opener
-            )
-        }
-        return Home(model: RemuxRootModel(dependencies: dependencies), servers: servers, bridges: bridges, roots: roots)
+        let dependencies = RemuxAppDependencies(
+            profileRepository: profiles,
+            settingsRepository: settings,
+            shortcutRepository: shortcuts,
+            credentialStore: credentials,
+            trustedHostStore: trustedHostStore,
+            publicKeyInstaller: installer,
+            sshRootService: roots,
+            sshConnectionPrewarmer: { _, _, _ in },
+            herdrCoreBridgeOpener: opener
+        )
+        return Home(model: RemuxRootModel(dependencies: dependencies), servers: servers, bridges: bridges)
     }
 
     // MARK: - The host and the link
@@ -356,39 +256,6 @@ final class HerdrCoreHomeLiveTests: XCTestCase {
     private func connectCount() async throws -> Int {
         let output = try await control("pgrep -f '\(configuration.connectProcess)' || true")
         return output.split(separator: "\n").count
-    }
-
-    /// One command to the shaped link's control port, and its one-line reply.
-    private func linkControl(_ command: String) throws -> String {
-        let port = try XCTUnwrap(configuration.linkControlPort)
-        let socket = Darwin.socket(AF_INET, SOCK_STREAM, 0)
-        guard socket >= 0 else { throw Failed(description: "socket") }
-        defer { Darwin.close(socket) }
-        var address = sockaddr_in()
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_port = in_port_t(UInt16(port).bigEndian)
-        address.sin_addr.s_addr = inet_addr("127.0.0.1")
-        let connected = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.connect(socket, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
-        }
-        guard connected == 0 else { throw Failed(description: "the link's control port refused") }
-        let line = Array("\(command)\n".utf8)
-        _ = line.withUnsafeBytes { Darwin.send(socket, $0.baseAddress, $0.count, 0) }
-        var reply: [UInt8] = []
-        var buffer = [UInt8](repeating: 0, count: 4096)
-        while !reply.contains(UInt8(ascii: "\n")) {
-            let count = buffer.withUnsafeMutableBytes { Darwin.recv(socket, $0.baseAddress, $0.count, 0) }
-            guard count > 0 else { break }
-            reply += buffer[0..<count]
-        }
-        return String(decoding: reply, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private static func loadAverage() -> Double {
-        var loads = [Double](repeating: 0, count: 3)
-        return getloadavg(&loads, 3) > 0 ? (loads[0] * 100).rounded() / 100 : -1
     }
 
     // MARK: - Evidence
@@ -432,7 +299,7 @@ private actor LiveCredentials: SSHCredentialStore {
     }
 }
 
-/// What crossed the core bridges a Home opened: how many opened and closed, the subscriptions written, and the bytes.
+/// What crossed the core bridges a Home opened: how many opened and closed, and the subscriptions written.
 private final class BridgeCounter: Sendable {
     struct Counts {
         var opened = 0
@@ -440,8 +307,6 @@ private final class BridgeCounter: Sendable {
         var closing = 0
         var closed = 0
         var subscriptions = 0
-        var bytesRead = 0
-        var bytesWritten = 0
     }
 
     private struct State {
@@ -469,13 +334,8 @@ private final class BridgeCounter: Sendable {
         state.withLock { $0.counts.closed += 1 }
     }
 
-    func read(_ count: Int) {
-        state.withLock { $0.counts.bytesRead += count }
-    }
-
     func wrote(_ bytes: [UInt8], on bridge: ObjectIdentifier) {
         state.withLock { state in
-            state.counts.bytesWritten += bytes.count
             guard var written = state.written[bridge] else { return }
             written.splitter.append(bytes)
             if !written.helloRead, (try? written.splitter.nextLine()) != nil { written.helloRead = true }
@@ -502,9 +362,7 @@ private final class CountedBridge: HerdrBridgeTransport {
     }
 
     func read() async throws -> [UInt8]? {
-        let bytes = try await inner.read()
-        if let bytes { counter.read(bytes.count) }
-        return bytes
+        try await inner.read()
     }
 
     func write(_ bytes: [UInt8]) async throws {

@@ -25,7 +25,6 @@ final class HerdrCoreTerminalsTests: XCTestCase {
         XCTAssertEqual([terminal.columns, terminal.rows], [60, 12])
         XCTAssertNil(terminal.reason)
         XCTAssertNil(terminal.exitCode)
-        XCTAssertNil(terminal.signal)
         XCTAssertNil(terminal.status)
         XCTAssertNil(terminal.statusChanged, "core 0.1.22 writes null for a program that never said")
         XCTAssertEqual(terminal.turn, 0)
@@ -101,7 +100,6 @@ final class HerdrCoreTerminalsTests: XCTestCase {
         XCTAssertEqual(restarted.title, "fresh")
         XCTAssertEqual(restarted.pid, 77)
         XCTAssertNil(restarted.reason)
-        XCTAssertNil(restarted.signal)
     }
 
     func testRemovedDropsTheTerminal() throws {
@@ -117,7 +115,6 @@ final class HerdrCoreTerminalsTests: XCTestCase {
         XCTAssertEqual(finished.state, "finished")
         XCTAssertEqual(finished.reason, "exited")
         XCTAssertEqual(finished.exitCode, 2)
-        XCTAssertNil(finished.signal)
         XCTAssertNil(finished.foreground)
         XCTAssertEqual(finished.title, "t1 title", "the rest of the record stays")
         XCTAssertEqual(terminals.live.map(\.address), ["t2"])
@@ -153,7 +150,7 @@ final class HerdrCoreTerminalsTests: XCTestCase {
         var terminals = try Self.terminals()
         let blocked = #"{"records":{},"reported":true,"status":{"app":"claude","kind":"permission","msg":"run rm?","state":"blocked"}}"#
         XCTAssertTrue(terminals.apply(try Self.event("status", "t1", blocked)))
-        XCTAssertEqual(terminals["t1"]?.status, .init(state: "blocked", kind: "permission", app: "claude", msg: "run rm?"))
+        XCTAssertEqual(terminals["t1"]?.status, .init(state: "blocked", app: "claude"))
         let progressed = #"{"records":{},"reported":true,"status":{"app":"claude","kind":"permission","msg":"run rm?","progress":40,"state":"blocked"}}"#
         XCTAssertFalse(terminals.apply(try Self.event("status", "t1", progressed)), "only a progress Remux doesn't hold changed")
         XCTAssertTrue(terminals.apply(try Self.event("status", "t1", #"{"records":{},"reported":true,"status":null}"#)))
@@ -172,7 +169,7 @@ final class HerdrCoreTerminalsTests: XCTestCase {
         XCTAssertTrue(terminals.apply(try Self.event("status", "t1", idle)))
         XCTAssertEqual(terminals["t1"]?.statusChanged, Date(timeIntervalSince1970: 1_796_386_830))
         let sameWord = #"{"records":{},"reported":true,"status":{"app":"claude","msg":"ok","state":"idle"},"status_ms":1796386830000}"#
-        XCTAssertTrue(terminals.apply(try Self.event("status", "t1", sameWord)), "the message changed")
+        XCTAssertFalse(terminals.apply(try Self.event("status", "t1", sameWord)), "only the unused message changed")
         XCTAssertEqual(terminals["t1"]?.statusChanged, Date(timeIntervalSince1970: 1_796_386_830), "the word didn't")
 
         let unsaid: [(word: String, statusChanged: String?)] = [("blocked", nil), ("working", "null"), ("done", #""later""#)]

@@ -31,10 +31,11 @@ enum BackendProblem: Equatable, Sendable {
     /// stopped the link is core's problem: herdr-core missing or failing on the server, or the connection to it,
     /// the server's own included. The page shows it only while the server itself could be checked.
     init(herdrCoreError error: Error) {
-        switch error as? HerdrCoreProgramFailure {
-        case .notFound?: self = .notFound
-        case .couldNotStart(let message)?: self = .couldNotStart(path: nil, message: message)
-        case .connect?, .failed?, nil: self = .failed(error.localizedDescription)
+        switch error {
+        case HerdrCoreProgramFailure.notFound: self = .notFound
+        case HerdrCoreProgramFailure.couldNotStart(let message): self = .couldNotStart(path: nil, message: message)
+        case HerdrCoreConnectionError.unsupportedVersion(let version): self = .unsupportedVersion(version)
+        default: self = .failed(error.localizedDescription)
         }
     }
 

@@ -330,7 +330,7 @@ final class HerdrCoreLinks {
             }
         case let error as HerdrCoreConnectionError:
             switch error {
-            case .refused, .incompatible: false
+            case .refused, .incompatible, .unsupportedVersion: false
             case .bridge, .transport, .wire, .unresponsive, .closed: true
             }
         default:

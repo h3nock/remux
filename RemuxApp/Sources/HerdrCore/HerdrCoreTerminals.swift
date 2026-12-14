@@ -9,29 +9,22 @@ struct HerdrCoreTerminal: Decodable, Equatable, Sendable {
     struct Status: Decodable, Equatable, Sendable {
         /// `idle`, `working`, `done`, `blocked`, `error`, or any other word a program sends.
         let state: String
-        /// Why it is blocked, when the program said: `permission`, `question` or `auth`.
-        let kind: String?
         /// Empty when the program didn't say: core leaves empty text out.
         let app: String
-        let msg: String
 
-        init(state: String, kind: String? = nil, app: String = "", msg: String = "") {
+        init(state: String, app: String = "") {
             self.state = state
-            self.kind = kind
             self.app = app
-            self.msg = msg
         }
 
         private enum CodingKeys: String, CodingKey {
-            case state, kind, app, msg
+            case state, app
         }
 
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             state = container.loose(.state) ?? ""
-            kind = container.loose(.kind)
             app = container.loose(.app) ?? ""
-            msg = container.loose(.msg) ?? ""
         }
     }
 
@@ -74,7 +67,6 @@ struct HerdrCoreTerminal: Decodable, Equatable, Sendable {
     /// Why its program ended, or why a live one has none: `exited`, `killed`, `signaled`, `spawn_pending` and so on.
     var reason: String?
     var exitCode: Int32?
-    var signal: Int32?
     /// When core made it, and when its program last ended, by the clock of the computer core runs on (`created_ms`,
     /// `finished_ms`); nil when the record doesn't say.
     let created: Date?
@@ -97,7 +89,7 @@ struct HerdrCoreTerminal: Decodable, Equatable, Sendable {
     var isLive: Bool { state == "live" }
 
     private enum CodingKeys: String, CodingKey {
-        case address, name, labels, cwd, state, pid, rows, reason, signal, status, turn, title, foreground, parent
+        case address, name, labels, cwd, state, pid, rows, reason, status, turn, title, foreground, parent
         case columns = "cols"
         case exitCode = "exit_code"
         case statusChanged = "status_ms"
@@ -120,7 +112,6 @@ struct HerdrCoreTerminal: Decodable, Equatable, Sendable {
         rows = container.loose(.rows) ?? 0
         reason = container.loose(.reason)
         exitCode = container.loose(.exitCode)
-        signal = container.loose(.signal)
         created = container.time(.created)
         finished = container.time(.finished)
         status = container.loose(.status)
@@ -195,18 +186,16 @@ struct HerdrCoreEvent: HerdrCoreSequenced, Equatable {
     struct End: Decodable, Equatable, Sendable {
         let reason: String?
         let exitCode: Int32?
-        let signal: Int32?
         let finished: Date?
 
-        init(reason: String?, exitCode: Int32? = nil, signal: Int32? = nil, finished: Date? = nil) {
+        init(reason: String?, exitCode: Int32? = nil, finished: Date? = nil) {
             self.reason = reason
             self.exitCode = exitCode
-            self.signal = signal
             self.finished = finished
         }
 
         private enum CodingKeys: String, CodingKey {
-            case reason, signal
+            case reason
             case exitCode = "exit_code"
             case finished = "finished_ms"
         }
@@ -215,7 +204,6 @@ struct HerdrCoreEvent: HerdrCoreSequenced, Equatable {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             reason = container.loose(.reason)
             exitCode = container.loose(.exitCode)
-            signal = container.loose(.signal)
             finished = container.time(.finished)
         }
     }
@@ -357,7 +345,6 @@ private extension HerdrCoreTerminal {
     mutating func end(_ end: HerdrCoreEvent.End, state: String) {
         reason = end.reason
         exitCode = end.exitCode
-        signal = end.signal
         finished = end.finished
         self.state = state
         foreground = nil

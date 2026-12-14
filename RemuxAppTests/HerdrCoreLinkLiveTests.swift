@@ -27,8 +27,6 @@ struct HerdrCoreLinkLiveConfiguration: Decodable {
     let coreProcess: String
     /// A command that gives the core's layout document a new version.
     let bumpDocument: String
-    /// How many times `testTheFirstLayout` opens the link.
-    let layoutRuns: Int?
     /// A folder on the host for `testANewSpaceIsMadeAndPlaced`'s second space; it skips without one.
     let spaceFolder: String?
 
@@ -279,7 +277,7 @@ final class HerdrCoreLinkLiveTests: XCTestCase {
             XCTAssertFalse(hint.isEmpty)
             XCTAssertEqual(reason.localizedDescription, "\(message)\n\n\(hint)")
             shown.insert(reason.localizedDescription)
-            if attempt == 0 { first = ["first_write": timeline.firstWrite, "writes": timeline.writes.count] }
+            if attempt == 0 { first = ["first_write": timeline.firstWrite, "writes": timeline.events.count(where: \.write)] }
             await close(link)
         }
         let runs = try await runCount() - before
@@ -287,56 +285,6 @@ final class HerdrCoreLinkLiveTests: XCTestCase {
         XCTAssertEqual(shown.count, 1)
         let fields: [String: Any] = ["case": "connect error", "attempts": 5, "runs": runs, "shown": Array(shown)]
         evidence(fields.merging(first) { $1 })
-    }
-
-    /// How long the first layout takes from the first write, and what crosses before it.
-    func testTheFirstLayout() async throws {
-        let runs = configuration.layoutRuns ?? 5
-        _ = try await startedCorePID()
-        var samples: [[String: Any]] = []
-        for run in 0..<runs {
-            let (link, timeline) = makeLink(program: configuration.program)
-            link.open()
-            var layoutAt: Duration?
-            for _ in 0..<20_000 {
-                if link.live?.document != nil {
-                    layoutAt = timeline.elapsed
-                    break
-                }
-                if case .failed(let reason) = link.state { throw reason }
-                try await Task.sleep(for: .milliseconds(1))
-            }
-            let shown = try XCTUnwrap(layoutAt, "no layout")
-            // Cut at the read that brought the document: what the layout waited for, and nothing sent after it.
-            let brought = try XCTUnwrap(timeline.events.last { !$0.write && $0.at <= shown })
-            let before = timeline.events.filter { $0.at <= brought.at }
-            let firstWrite = try XCTUnwrap(before.first { $0.write })
-            let writes = before.filter(\.write)
-            let reads = before.filter { !$0.write }
-            samples.append([
-                "run": run,
-                "first_write_to_layout_read_ms": (brought.at - firstWrite.at).milliseconds,
-                "first_write_to_layout_shown_ms": (shown - firstWrite.at).milliseconds,
-                "first_write_to_first_read_ms": (reads[0].at - firstWrite.at).milliseconds,
-                "open_to_first_write_ms": firstWrite.at.milliseconds,
-                "writes": writes.count,
-                "write_bytes": writes.reduce(0) { $0 + $1.bytes },
-                "reads": reads.count,
-                "read_bytes": reads.reduce(0) { $0 + $1.bytes },
-                "calls": writes.reduce(0) { $0 + $1.calls },
-                "call_writes": writes.filter { $0.calls > 0 }.count,
-                "first_write_bytes": firstWrite.bytes,
-                "first_write_calls": firstWrite.calls,
-                "layout_version": link.live?.document?.version ?? 0,
-            ])
-            await close(link)
-        }
-        let times = samples.compactMap { $0["first_write_to_layout_read_ms"] as? Double }.sorted()
-        evidence([
-            "case": "first layout",
-            "runs": samples,
-            "median_first_write_to_layout_read_ms": times[times.count / 2],
-        ])
     }
 
     // MARK: - The link
@@ -501,32 +449,23 @@ private extension Duration {
     }
 }
 
-/// What crossed one link's bridges, with when, from its first opening.
+/// What crossed one link's bridges from its first opening.
 private final class Timeline: Sendable {
     struct Event: Sendable {
-        let at: Duration
         let write: Bool
         let bytes: Int
-        /// The calls a write carries, the hello included.
-        let calls: Int
     }
 
     private struct Recorded {
-        var start: ContinuousClock.Instant?
         var opened = 0
         var events: [Event] = []
         var firstWrite: [UInt8]?
-        /// What the newest bridge was written, as core reads it.
-        var written = HerdrCoreFrameSplitter()
-        var helloWritten = false
     }
 
     private let recorded = Mutex(Recorded())
 
     var opened: Int { recorded.withLock { $0.opened } }
     var events: [Event] { recorded.withLock { $0.events } }
-    var writes: [Event] { events.filter(\.write) }
-    var elapsed: Duration { recorded.withLock { $0.start.map { .now - $0 } ?? .zero } }
 
     /// The first write as text, with the frames' bytes escaped.
     var firstWrite: String {
@@ -535,30 +474,13 @@ private final class Timeline: Sendable {
     }
 
     func opening() {
-        recorded.withLock {
-            if $0.start == nil { $0.start = .now }
-            $0.opened += 1
-            $0.written = HerdrCoreFrameSplitter()
-            $0.helloWritten = false
-        }
+        recorded.withLock { $0.opened += 1 }
     }
 
     func record(write: Bool, _ bytes: [UInt8]) {
         recorded.withLock {
-            let at = $0.start.map { .now - $0 } ?? .zero
-            var calls = 0
-            if write {
-                if $0.firstWrite == nil { $0.firstWrite = bytes }
-                $0.written.append(bytes)
-                if !$0.helloWritten, (try? $0.written.nextLine()) != nil {
-                    $0.helloWritten = true
-                    calls += 1
-                }
-                while $0.helloWritten, let frame = try? $0.written.nextFrame() {
-                    if frame.channel == 0, frame.kind == .data { calls += 1 }
-                }
-            }
-            $0.events.append(Event(at: at, write: write, bytes: bytes.count, calls: calls))
+            if write, $0.firstWrite == nil { $0.firstWrite = bytes }
+            $0.events.append(Event(write: write, bytes: bytes.count))
         }
     }
 }

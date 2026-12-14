@@ -200,9 +200,7 @@ final class HerdrBridgeTests: XCTestCase {
             let root = try await prepared.sshRoot()
             let bridge = try await HerdrSSHBridge.open(
                 using: try await prepared.claim(root, trace: trace),
-                herdrExecutable: "herdr",
-                session: "pool",
-                kind: .session,
+                command: HerdrSSHBridge.command(herdrExecutable: "herdr", session: "pool", kind: .session),
                 trace: trace
             )
             await bridge.close(cause)
@@ -240,9 +238,7 @@ final class HerdrBridgeTests: XCTestCase {
         addTeardownBlock { await root.sshRoot.close() }
         let bridge = try await HerdrSSHBridge.open(
             using: root,
-            herdrExecutable: "herdr",
-            session: "default",
-            kind: .session,
+            command: HerdrSSHBridge.command(herdrExecutable: "herdr", session: "default", kind: .session),
             trace: trace
         )
         return (bridge, root)

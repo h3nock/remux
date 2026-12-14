@@ -140,10 +140,10 @@ final class HerdrCoreWireTests: XCTestCase {
 
         XCTAssertNil(try hello { _ in }.incompatibility)
         XCTAssertNil(try hello { $0["version"] = "0.1.11" }.incompatibility)
-        XCTAssertEqual(try hello { $0["version"] = "0.1.10" }.incompatibility, "it's version 0.1.10, older than 0.1.11")
+        XCTAssertEqual(try hello { $0["version"] = "0.1.10" }.incompatibility, .unsupportedVersion("0.1.10"))
         XCTAssertEqual(try hello {
             $0["methods"] = (recorded["methods"] as? [String] ?? []).filter { $0 != "doc.get" }
-        }.incompatibility, "it lacks doc.get")
+        }.incompatibility, .incompatible("it lacks doc.get"))
 
         XCTAssertTrue(try hello { _ in }.offersAutomaticInput)
         XCTAssertFalse(try hello { $0["features"] = ["attach", "events", "framed", "shell", "status"] }.offersAutomaticInput)
