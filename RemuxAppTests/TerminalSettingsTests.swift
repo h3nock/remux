@@ -60,6 +60,18 @@ final class TerminalSettingsTests: XCTestCase {
         }
     }
 
+    /// On by default, as Herdr's desktop has `clipboard_write`, also for settings saved before it; off is saved.
+    func testProgramsMayCopyByDefaultAndOffIsSaved() throws {
+        XCTAssertTrue(TerminalSettings.default.allowProgramsToCopy)
+        let older = try JSONDecoder().decode(TerminalSettings.self, from: Data(#"{"fontSize":16,"theme":"remuxLight"}"#.utf8))
+        XCTAssertTrue(older.allowProgramsToCopy)
+
+        var settings = TerminalSettings.default
+        settings.allowProgramsToCopy = false
+        let decoded = try JSONDecoder().decode(TerminalSettings.self, from: JSONEncoder().encode(settings))
+        XCTAssertFalse(decoded.allowProgramsToCopy)
+    }
+
     func testKeyLayoutsSavedByEarlierBuildsGiveWayToTheDefault() throws {
         let twoPages = Data(#"{"fontSize":16,"theme":"remuxLight","toolbarKeys":{"pages":[{"first":"control","second":"escape","third":"tab"},{"first":"shiftTab","second":"shift","third":"alt"}]}}"#.utf8)
         let onePage = Data(#"{"fontSize":16,"theme":"remuxLight","toolbarKeys":{"first":"escape","second":"control","third":"home"}}"#.utf8)

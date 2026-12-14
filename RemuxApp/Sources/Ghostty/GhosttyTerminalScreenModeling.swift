@@ -105,6 +105,14 @@ protocol GhosttyTerminalRenderingModeling: ObservableObject {
     /// The area above the software keyboard while the terminal holds it, or nil when the keyboard is
     /// down. A backend that can resize a full-screen program to it does (slide-then-swap).
     func updateKeyboardViewport(_ request: GhosttyKeyboardViewportRequest?)
+
+    /// Whether something presented over the terminal keeps it from being read: a sheet, a preview or a picker. A
+    /// backend that shares what a person has read (Herdr core's `herdr.seen`) doesn't count it read under one.
+    func setTerminalCovered(_ covered: Bool)
+
+    /// Whether a grid taller than the terminal's area shows where its cursor is, as the terminal shows above the
+    /// keyboard (`GhosttyKeyboardSlide`), rather than from its top row down.
+    var slidesTallerGrid: Bool { get }
 }
 
 /// The area above the software keyboard.
@@ -121,6 +129,10 @@ extension GhosttyTerminalRenderingModeling {
             claimActiveViewport: false
         )
     }
+
+    func setTerminalCovered(_ covered: Bool) {}
+
+    var slidesTallerGrid: Bool { false }
 }
 
 @MainActor
@@ -134,6 +146,17 @@ protocol GhosttyTerminalInputModeling: ObservableObject {
 
     /// Brings the focused pane back from its history to its live rows, as typing into it would.
     func returnFocusedPaneToLiveRows()
+
+    /// Whether the screen offers "Latest Output", the way back to the focused pane's live rows, as the person reads its
+    /// history on the phone toward them.
+    var offersLatestOutput: Bool { get }
+
+    /// Takes the focused pane to its live rows, as "Latest Output" does: with a scroll's animation, or at once.
+    func scrollFocusedPaneToLiveRows(animated: Bool)
+
+    /// Loads older output into the focused pane's history, while its session offers a load there and none is on its
+    /// way: the terminal's accessibility action, for a person who doesn't scroll the history to its top. Nil otherwise.
+    var loadFocusedPaneEarlierOutput: (() -> Void)? { get }
 
     @discardableResult
     func sendPasteToFocusedSurface(_ text: String) -> FocusedTerminalInputSubmissionResult
@@ -196,6 +219,14 @@ protocol GhosttyTerminalInputModeling: ObservableObject {
 extension GhosttyTerminalInputModeling {
     func selectedText(in surfaceID: UUID) async -> String? {
         await selectedText(in: surfaceID, reportResult: true)
+    }
+
+    var offersLatestOutput: Bool { false }
+
+    var loadFocusedPaneEarlierOutput: (() -> Void)? { nil }
+
+    func scrollFocusedPaneToLiveRows(animated: Bool) {
+        returnFocusedPaneToLiveRows()
     }
 }
 
@@ -272,6 +303,24 @@ protocol GhosttyTerminalActionModeling: ObservableObject {
         _ id: UUID,
         inTopLevel topLevelID: UUID
     ) -> GhosttyTopologyActionInteractionEffect
+
+    // MARK: Topology action capabilities
+
+    /// Whether the backend makes, splits, zooms and closes; the selection sheets leave out what it doesn't, as they
+    /// leave out Find (`TerminalFindModeling.canFindInPane`).
+    var canCreateTopLevel: Bool { get }
+    var canSplitPane: Bool { get }
+    var canZoomPane: Bool { get }
+    var canCloseTopLevel: Bool { get }
+    var canClosePane: Bool { get }
+}
+
+extension GhosttyTerminalActionModeling {
+    var canCreateTopLevel: Bool { true }
+    var canSplitPane: Bool { true }
+    var canZoomPane: Bool { true }
+    var canCloseTopLevel: Bool { true }
+    var canClosePane: Bool { true }
 }
 
 /// What a backend calls its top-level groups of panes, as the screen shows it:

@@ -585,7 +585,7 @@ final class HerdrPopupController {
         TerminalPaneRenderer.create(
             app: runtime.appHandle,
             terminal: terminal,
-            fence: HerdrTerminalAttachmentFence(attachment: attached.attachment, terminal: terminal),
+            fence: HerdrRendererFence(attachment: attached.attachment, terminal: terminal),
             writeInput: nil,
             baseConfig: runtime.makeTmuxBaseSurfaceConfig(),
             metrics: grid.displayMetrics(cell: cell),

@@ -168,6 +168,16 @@ private struct GhosttyTerminalRendererWarmupKey: Hashable {
         self.screenScale = Int((screenScale * 1000).rounded())
         self.contentSizeCategory = contentSizeCategory.rawValue
     }
+
+    /// For `terminalSettings` on this screen at the current text size, which a runtime made now takes its font size from.
+    @MainActor
+    init(currentFor terminalSettings: TerminalSettings) {
+        self.init(
+            terminalSettings: terminalSettings,
+            screenScale: UIScreen.main.scale,
+            contentSizeCategory: UIApplication.shared.preferredContentSizeCategory
+        )
+    }
 }
 
 final class GhosttyKitSurfaceView: UIView {
@@ -238,7 +248,10 @@ extension TerminalTheme {
 @MainActor
 final class GhosttyKitRuntime {
     private static var initialized = false
-    private static var terminalRendererWarmupKeys = Set<GhosttyTerminalRendererWarmupKey>()
+    /// The runtime the renderer was last warmed with, for the settings, screen scale and text size of `key`, kept with
+    /// its colours, which are read from a configuration file of their own: what a terminal is measured with before its
+    /// screen exists (`measureWarmed`), without a runtime made or a file read then.
+    private static var warmed: (key: GhosttyTerminalRendererWarmupKey, runtime: GhosttyKitRuntime, colors: GhosttyTerminalColors?)?
 
     private let state: GhosttyKitRuntimeState
 
@@ -254,12 +267,9 @@ final class GhosttyKitRuntime {
     }
 
     static func prewarmTerminalRenderer(terminalSettings: TerminalSettings) {
-        let key = GhosttyTerminalRendererWarmupKey(
-            terminalSettings: terminalSettings,
-            screenScale: UIScreen.main.scale,
-            contentSizeCategory: UIApplication.shared.preferredContentSizeCategory
-        )
-        guard terminalRendererWarmupKeys.insert(key).inserted else { return }
+        let key = GhosttyTerminalRendererWarmupKey(currentFor: terminalSettings)
+        guard warmed?.key != key else { return }
+        warmed = nil
 
         do {
             let runtime = try GhosttyKitRuntime(terminalSettings: terminalSettings)
@@ -267,12 +277,26 @@ final class GhosttyKitRuntime {
                 size: CGSize(width: 96, height: 96),
                 scale: UIScreen.main.scale
             )
+            warmed = (key, runtime, try? runtime.terminalColors())
         } catch {
-            terminalRendererWarmupKeys.remove(key)
             GhosttyRuntimeTrace.diagnostics(
                 "runtime.prewarmTerminalRenderer failed error=\(String(describing: error))"
             )
         }
+    }
+
+    /// A terminal area `size` measured, and the colours, for `terminalSettings`, before the terminal's screen exists: by
+    /// the runtime the renderer was warmed with for them at the current screen scale and text size, as a screen made now
+    /// measures; nil if it wasn't (`prewarmTerminalRenderer`), as none is made here.
+    static func measureWarmed(
+        size: CGSize,
+        scale: CGFloat,
+        terminalSettings: TerminalSettings
+    ) -> (measurement: GhosttyTerminalViewportMeasurement, colors: GhosttyTerminalColors?)? {
+        guard let warmed, warmed.key == GhosttyTerminalRendererWarmupKey(currentFor: terminalSettings),
+              let measured = try? warmed.runtime.measureTmuxViewportLayout(size: size, scale: scale)
+        else { return nil }
+        return (measured, warmed.colors)
     }
 
     func measureTmuxViewport(size: CGSize, scale: CGFloat) throws -> TmuxControlViewport? {

@@ -861,6 +861,18 @@ final class SwitchableProducer: HerdrPaneProducing {
         try base.retainTerminal()
     }
 
+    func takeReplies() -> [UInt8] {
+        base.takeReplies()
+    }
+
+    func allowCopies(_ allowed: Bool) {
+        base.allowCopies(allowed)
+    }
+
+    func takeCopy() -> String? {
+        base.takeCopy()
+    }
+
     func feed(_ bytes: [UInt8]) -> ghostty_terminal_producer_result_e {
         failing ? GHOSTTY_TERMINAL_PRODUCER_RESULT_SEMANTIC_FAILURE : base.feed(bytes)
     }

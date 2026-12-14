@@ -240,6 +240,11 @@ private actor InMemoryConnectionProfileRepository: ConnectionProfileRepository {
         upsert(workspace, into: &workspaces)
     }
 
+    func saveSessionName(_ name: String, ofWorkspace id: SavedWorkspace.ID) async throws {
+        guard let index = workspaces.firstIndex(where: { $0.id == id }) else { return }
+        workspaces[index].sessionName = name
+    }
+
     func saveIdentity(_ identity: SSHIdentity) async throws {
         upsert(identity, into: &identities)
     }

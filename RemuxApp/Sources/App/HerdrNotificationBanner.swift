@@ -2,7 +2,8 @@ import SwiftUI
 import UIKit
 
 /// What a Herdr notification's banner says, worded as Herdr's own mobile layout words it
-/// (`client/shell/notifications.rs`): the agent and its state, then where it is, by name.
+/// (`client/shell/notifications.rs`): the agent and its state, then where it is, by name. A core agent's alert is
+/// worded as Herdr's desktop words it (app `window.rs` `alert`): "Claude Code needs you", "Claude Code finished".
 struct HerdrNotificationBannerContent: Equatable {
     enum Dot: Equatable {
         case status(TerminalAgentStatus)
@@ -11,7 +12,8 @@ struct HerdrNotificationBannerContent: Equatable {
 
     let title: String
     /// The workspace and tab, prefixed with the server, and the session unless it is Herdr's default
-    /// one, when the notification comes from a session other than the one on screen.
+    /// one, when the notification comes from a session other than the one on screen; for a core agent, the space
+    /// and tab, prefixed with the computer when the session on screen is on another.
     let place: String?
     let dot: Dot
 
@@ -22,13 +24,14 @@ struct HerdrNotificationBannerContent: Equatable {
         // An agent's own context line numbers its workspace, so an agent's place is named from the
         // snapshot; any other notification's body is its message.
         let message: String?
+        let isCore = if case .computer = banner.origin.source { true } else { false }
         switch notification.kind {
         case .needsAttention:
-            title = Self.title(notification.title, replacing: " needs attention", with: " waiting")
+            title = isCore ? notification.title : Self.title(notification.title, replacing: " needs attention", with: " waiting")
             dot = .status(.blocked)
             message = nil
         case .finished:
-            title = Self.title(notification.title, replacing: " finished", with: " done")
+            title = isCore ? notification.title : Self.title(notification.title, replacing: " finished", with: " done")
             dot = .status(.done)
             message = nil
         case .updateInstalled:
@@ -45,7 +48,7 @@ struct HerdrNotificationBannerContent: Equatable {
         var parts: [String] = []
         if !fromShownSession {
             parts.append(banner.origin.serverName)
-            if banner.origin.sessionName != Self.defaultSessionName { parts.append(banner.origin.sessionName) }
+            if let session = banner.origin.sessionName, session != Self.defaultSessionName { parts.append(session) }
         }
         if let location, !location.isEmpty { parts.append(location) }
         place = parts.isEmpty ? nil : parts.joined(separator: " · ")
@@ -125,7 +128,7 @@ struct HerdrNotificationBanner: View {
 /// alone.
 struct HerdrNotificationBannerLayer: View {
     @ObservedObject var center: HerdrNotificationCenter
-    let shownWorkspaceID: SavedWorkspace.ID?
+    let shownSources: Set<HerdrAgentSource>
     let onOpen: (HerdrNotificationPolicy.Banner) -> Void
     let onFrameChange: (CGRect) -> Void
 
@@ -134,7 +137,7 @@ struct HerdrNotificationBannerLayer: View {
             if let banner = center.banner {
                 HerdrNotificationBanner(content: HerdrNotificationBannerContent(
                     banner,
-                    fromShownSession: banner.origin.workspaceID == shownWorkspaceID
+                    fromShownSession: shownSources.contains(banner.origin.source)
                 ))
                 .onTapGesture { onOpen(banner) }
                 .gesture(
@@ -158,7 +161,7 @@ struct HerdrNotificationBannerLayer: View {
             guard let banner = center.banner else { return }
             let content = HerdrNotificationBannerContent(
                 banner,
-                fromShownSession: banner.origin.workspaceID == shownWorkspaceID
+                fromShownSession: shownSources.contains(banner.origin.source)
             )
             AccessibilityNotification.Announcement(
                 [content.title, content.place].compactMap { $0 }.joined(separator: ", ")
@@ -173,7 +176,7 @@ struct HerdrNotificationBannerLayer: View {
 /// open: the typing is kept, and the tap only puts the banner away.
 struct HerdrNotificationBannerWindow: UIViewRepresentable {
     let center: HerdrNotificationCenter
-    let shownWorkspaceID: SavedWorkspace.ID?
+    let shownSources: Set<HerdrAgentSource>
     let holdsUnsavedInput: Bool
     let onOpen: (HerdrNotificationPolicy.Banner) -> Void
 
@@ -184,7 +187,7 @@ struct HerdrNotificationBannerWindow: UIViewRepresentable {
     func updateUIView(_ anchor: HerdrNotificationBannerAnchor, context: Context) {
         anchor.show(
             center: center,
-            shownWorkspaceID: shownWorkspaceID,
+            shownSources: shownSources,
             holdsUnsavedInput: holdsUnsavedInput,
             onOpen: onOpen
         )
@@ -200,7 +203,7 @@ struct HerdrNotificationBannerWindow: UIViewRepresentable {
 final class HerdrNotificationBannerAnchor: UIView {
     private struct Content {
         let center: HerdrNotificationCenter
-        let shownWorkspaceID: SavedWorkspace.ID?
+        let shownSources: Set<HerdrAgentSource>
         let holdsUnsavedInput: Bool
         let onOpen: (HerdrNotificationPolicy.Banner) -> Void
     }
@@ -238,13 +241,13 @@ final class HerdrNotificationBannerAnchor: UIView {
 
     func show(
         center: HerdrNotificationCenter,
-        shownWorkspaceID: SavedWorkspace.ID?,
+        shownSources: Set<HerdrAgentSource>,
         holdsUnsavedInput: Bool,
         onOpen: @escaping (HerdrNotificationPolicy.Banner) -> Void
     ) {
         content = Content(
             center: center,
-            shownWorkspaceID: shownWorkspaceID,
+            shownSources: shownSources,
             holdsUnsavedInput: holdsUnsavedInput,
             onOpen: onOpen
         )
@@ -266,7 +269,7 @@ final class HerdrNotificationBannerAnchor: UIView {
         guard let content, let scene = window?.windowScene else { return }
         let layer = HerdrNotificationBannerLayer(
             center: content.center,
-            shownWorkspaceID: content.shownWorkspaceID,
+            shownSources: content.shownSources,
             onOpen: { [weak self] banner in self?.open(banner) },
             onFrameChange: { [weak self] frame in self?.overlay?.bannerFrame = frame }
         )

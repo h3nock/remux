@@ -40,6 +40,18 @@ final class TerminalClipboardTests: XCTestCase {
         XCTAssertTrue(clipboard.write("one"), "another app changed the clipboard since")
         XCTAssertEqual(pasteboard.writes, ["one", "two", "one", "one"])
     }
+
+    /// Text that only reads the same isn't a duplicate: a precomposed "é" and then "e" with a combining accent both
+    /// go in, so the clipboard holds the bytes the program sent.
+    func testAWriteOfOtherBytesThatReadTheSameGoesIn() {
+        let pasteboard = FakePasteboard()
+        let clipboard = TerminalClipboard(pasteboard: pasteboard)
+
+        XCTAssertTrue(clipboard.write("caf\u{e9}"))
+        XCTAssertTrue(clipboard.write("cafe\u{301}"))
+        XCTAssertEqual(pasteboard.writes.map { Array($0.utf8) }, [Array("caf\u{e9}".utf8), Array("cafe\u{301}".utf8)])
+        XCTAssertFalse(clipboard.write("cafe\u{301}"), "the clipboard already held these bytes")
+    }
 }
 
 @MainActor

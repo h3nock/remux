@@ -348,14 +348,24 @@ actor HerdrTerminalAttachment {
     }
 }
 
-/// The lifetime fence for a renderer over an attachment's terminal: registration and unregistration go
-/// through the attachment, so an unregistration completes only once no wake of that surface can run.
+extension HerdrTerminalAttachment: HerdrRendererHost {}
+
+/// An actor that feeds one terminal from a stream of its own and wakes the one renderer registered over it, on the
+/// actor, so whatever unregisters through it knows no wake of that renderer is still running.
+protocol HerdrRendererHost: Actor {
+    func register(_ surface: HerdrRendererSurface, terminal: HerdrRetainedTerminal) -> Result<Void, HerdrRendererRegistrationError>
+    /// After this returns, the host never wakes `surface` again, so its owner may free it.
+    func unregister(_ surface: HerdrRendererSurface)
+}
+
+/// The lifetime fence for a renderer over a terminal a `HerdrRendererHost` feeds: registration and unregistration go
+/// through the host, so an unregistration completes only once no wake of that surface can run.
 @MainActor
-final class HerdrTerminalAttachmentFence: TerminalPaneRendererFence {
-    private let attachment: HerdrTerminalAttachment
+final class HerdrRendererFence: TerminalPaneRendererFence {
+    private let attachment: any HerdrRendererHost
     private let terminal: HerdrRetainedTerminal
 
-    init(attachment: HerdrTerminalAttachment, terminal: HerdrRetainedTerminal) {
+    init(attachment: any HerdrRendererHost, terminal: HerdrRetainedTerminal) {
         self.attachment = attachment
         self.terminal = terminal
     }

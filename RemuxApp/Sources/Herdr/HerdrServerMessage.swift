@@ -144,6 +144,20 @@ struct HerdrSemanticNotification: Equatable, Sendable {
             }
         }
     }
+
+    /// An agent's alert that Remux works out itself, as Herdr's desktop does for core's agents (app `window.rs`
+    /// `alert`): about the agent in `terminal`, which stands in for a pane.
+    init(agentAlert kind: Kind, title: String, terminal: String) {
+        self.kind = kind
+        self.title = title
+        body = nil
+        sound = kind == .needsAttention ? .request : .done
+        agent = nil
+        workspaceID = nil
+        tabID = nil
+        paneID = terminal
+        position = nil
+    }
 }
 
 /// One chunk of a command response; the JSON is the concatenation of every chunk's data up to the

@@ -673,6 +673,61 @@ final class GhosttyTerminalPresentationProjectorTests: XCTestCase {
         XCTAssertEqual(overlay(ready, switchingTo: nil), .ready)
     }
 
+    /// A session that isn't ready says so over the picture its focused pane has drawn, as a Herdr session keeps it
+    /// while it reconnects, whether its connection is opening or open; an empty screen says it as before. A failure,
+    /// a command's failure, a switch and a notice go first, as they do over a ready session.
+    func testStatusOverlayProjectionSaysAWaitOverThePictureOnScreen() {
+        func readiness(
+            _ phase: GhosttyTerminalRuntimePhase,
+            transportWritable: Bool = false,
+            _ presentation: TerminalPanePresentation
+        ) -> TerminalReadinessSnapshot {
+            TerminalReadinessProjector.snapshot(
+                phase: phase,
+                transportWritable: transportWritable,
+                topLevelCount: 1,
+                selectedActiveLeafID: UUID(),
+                selectedPanePresentation: presentation
+            )
+        }
+        func overlay(
+            _ readiness: TerminalReadinessSnapshot,
+            failure: String? = nil,
+            notice: String? = nil,
+            switchingTo tab: String? = nil
+        ) -> GhosttyTerminalStatusOverlayProjection {
+            GhosttyTerminalPresentationProjector.terminalStatusOverlayProjection(
+                readiness: readiness,
+                commandFailureMessage: failure,
+                noticeMessage: notice,
+                switchingTo: tab,
+                debugStatus: "waiting",
+                registryDebugSummary: "top=1"
+            )
+        }
+        let waiting = GhosttyTerminalStatusOverlayProjection.waitingForPanes(
+            debugStatus: "waiting",
+            registryDebugSummary: "top=1"
+        )
+
+        XCTAssertEqual(overlay(readiness(.starting, .ready)), .waitingOverPicture)
+        XCTAssertEqual(overlay(readiness(.running, .ready)), .waitingOverPicture)
+        XCTAssertEqual(overlay(readiness(.starting, .pending)), .starting)
+        XCTAssertEqual(overlay(readiness(.starting, .awaitingFrame)), .starting)
+        XCTAssertEqual(overlay(readiness(.running, .pending)), waiting)
+        XCTAssertEqual(overlay(readiness(.running, .awaitingFrame)), waiting)
+
+        let reason = TerminalDisconnectReason(kind: .sessionEnded, message: "ended")
+        XCTAssertEqual(
+            overlay(readiness(.failed(message: "ended", reason: reason), .ready)),
+            .failed(message: "ended", reason: reason)
+        )
+        XCTAssertEqual(overlay(readiness(.running, .ready), failure: "No space"), .commandFailure("No space"))
+        XCTAssertEqual(overlay(readiness(.running, .ready), switchingTo: "build"), .switching("build"))
+        XCTAssertEqual(overlay(readiness(.running, .ready), notice: "Copied"), .notice("Copied"))
+        XCTAssertEqual(overlay(readiness(.running, transportWritable: true, .ready)), .ready)
+    }
+
     func testViewportProjectionKeepsSurfaceInstanceSeparateFromPaneIdentity() {
         let paneID = UUID()
         let surfaceInstanceID = UUID()
@@ -727,13 +782,13 @@ final class GhosttyTerminalPresentationProjectorTests: XCTestCase {
             GhosttyTerminalPresentationProjector.paneSelectionSheetTopologyProjection(
                 topLevelID: firstWindowID,
                 snapshot: snapshot
-            ).shouldDismissPaneSheet
+            ).shouldDismissSheet
         )
         XCTAssertFalse(
             GhosttyTerminalPresentationProjector.paneSelectionSheetTopologyProjection(
                 topLevelID: secondWindowID,
                 snapshot: snapshot
-            ).shouldDismissPaneSheet
+            ).shouldDismissSheet
         )
     }
 
@@ -829,9 +884,9 @@ final class GhosttyTerminalPresentationProjectorTests: XCTestCase {
         }
         let id = UUID()
         let lastTab = GhosttyCloseConfirmation(
-            title: "Close Workspace?",
-            message: "“web” and its 1 tab and 1 pane will close.",
-            action: "Close Workspace"
+            title: "Close “web”?",
+            message: "Its tab and pane will close.",
+            action: "Close"
         )
         var removal = GhosttyTileRemoval<GhosttyWindowSelectionSheetRenderProjection.Window>()
 
@@ -849,7 +904,7 @@ final class GhosttyTerminalPresentationProjectorTests: XCTestCase {
     /// A tile that goes while its question is up, as when another client closes it, takes the question with it,
     /// so nothing is left to agree to; a question about a tile still listed stays.
     func testATileThatGoesTakesItsRemovalQuestionWithIt() {
-        let lastTab = GhosttyCloseConfirmation(title: "Close Workspace?", message: "“web” will close.", action: "Close Workspace")
+        let lastTab = GhosttyCloseConfirmation(title: "Close “web”?", message: "Its tab and pane will close.", action: "Close")
         let id = UUID()
         let other = UUID()
         let tab = GhosttyWindowSelectionSheetRenderProjection.Window(

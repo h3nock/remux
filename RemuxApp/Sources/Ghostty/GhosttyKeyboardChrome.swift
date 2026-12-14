@@ -143,6 +143,8 @@ enum GhosttyKeyboardChromeAnimation {
 struct GhosttyKeyboardChrome<ComposerContent: View>: View {
     let keyboardMode: GhosttyKeyboardChromeMode
     let isEnabled: Bool
+    /// Whether the Tabs and Panes work, which they can while the terminal keys don't.
+    let isNavigationEnabled: Bool
     let isInteractionLocked: Bool
     let isCompact: Bool
     let armedModifiers: ShortcutModifiers
@@ -529,7 +531,7 @@ struct GhosttyKeyboardChrome<ComposerContent: View>: View {
 
     private var navigation: GhosttyKeyboardChromeNavigation {
         GhosttyKeyboardChromeNavigation(
-            isEnabled: isEnabled && !isInteractionLocked,
+            isEnabled: isNavigationEnabled && !isInteractionLocked,
             isHeldByPopup: isNavigationHeldByPopup,
             windowCount: windowCount,
             paneCount: paneCount
@@ -571,8 +573,8 @@ struct GhosttyKeyboardChromeNavigation: Equatable {
 
     static let heldByPopupHint = "Unavailable while a popup is open."
 
-    /// `isEnabled`: the terminal takes input and nothing holds the chrome. A popup over the tab holds both
-    /// buttons, which stay visible, dimmed and say why.
+    /// `isEnabled`: the session's tabs and panes can be gone to and nothing holds the chrome. A popup over the tab
+    /// holds both buttons, which stay visible, dimmed and say why.
     init(isEnabled: Bool, isHeldByPopup: Bool, windowCount: Int, paneCount: Int) {
         isTabsEnabled = isEnabled && !isHeldByPopup && windowCount > 0
         isPanesEnabled = isEnabled && !isHeldByPopup && paneCount > 0
@@ -915,6 +917,46 @@ private struct GhosttyChromeDockButtonStyle: ButtonStyle {
                 .frame(width: width, height: height)
                 .ghosttyToolbarButtonSurface(isPressed: configuration.isPressed, isEnabled: isEnabled)
                 .contentShape(Rectangle())
+        }
+    }
+}
+
+/// "Latest Output": over a terminal whose history a person reads toward its live rows, the way back to them, centred
+/// above the toolbar. The system's own round button, glass from iOS 26 and bordered on a material before it, showing
+/// only its arrow; its name is what VoiceOver reads.
+struct GhosttyLatestOutputButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button("Latest Output", systemImage: "arrow.down", action: action)
+            .labelStyle(.iconOnly)
+            .buttonBorderShape(.circle)
+            // Regular is smaller than a 44 pt touch target.
+            .controlSize(.large)
+            .modifier(GhosttyFloatingButtonStyle(shape: Circle()))
+            .accessibilityIdentifier("terminal.latestOutput")
+    }
+}
+
+/// The system's own button over a terminal's text: glass; before Liquid Glass, as floating controls were then, on the
+/// regular material in `shape`, its label in the label colour. It keeps its size at the default text size whatever the
+/// text size setting: an icon, with no text to read, that would only cover more of the terminal by growing.
+struct GhosttyFloatingButtonStyle<S: Shape>: ViewModifier {
+    let shape: S
+
+    func body(content: Content) -> some View {
+        styled(content).dynamicTypeSize(.large)
+    }
+
+    @ViewBuilder
+    private func styled(_ content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.buttonStyle(.glass)
+        } else {
+            content
+                .buttonStyle(.bordered)
+                .tint(.primary)
+                .background(.regularMaterial, in: shape)
         }
     }
 }

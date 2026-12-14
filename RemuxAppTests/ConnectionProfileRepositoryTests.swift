@@ -163,6 +163,27 @@ final class ConnectionProfileRepositoryTests: XCTestCase {
         XCTAssertEqual(snapshot.workspaces, [workspaceB])
     }
 
+    /// A session's name saved alone keeps what else was saved since, and brings back no workspace deleted meanwhile.
+    func testSavingASessionsNameChangesItAlone() async throws {
+        let root = temporaryRoot()
+        let repository = FileBackedConnectionProfileRepository(rootURL: root)
+        let server = SavedServer(displayName: "Alpha", host: "alpha.example.test", username: "alice")
+        var kept = SavedWorkspace(serverID: server.id, backend: .herdrCore, sessionName: "work", lastOpenedAt: Date(timeIntervalSince1970: 1))
+        let deleted = SavedWorkspace(serverID: server.id, backend: .herdrCore, sessionName: "old")
+        try await repository.saveProfile(server: server, workspace: kept)
+        try await repository.saveWorkspace(deleted)
+        kept.lastOpenedAt = Date(timeIntervalSince1970: 2)
+        try await repository.saveWorkspace(kept)
+        async let deletion: Void = repository.deleteWorkspace(id: deleted.id)
+        try await repository.saveSessionName("home", ofWorkspace: kept.id)
+        try await deletion
+        try await repository.saveSessionName("gone", ofWorkspace: deleted.id)
+
+        kept.sessionName = "home"
+        let snapshot = try await FileBackedConnectionProfileRepository(rootURL: root).loadSnapshot()
+        XCTAssertEqual(snapshot.workspaces, [kept])
+    }
+
     func testSaveServerDoesNotCreateOrModifyWorkspaces() async throws {
         let root = temporaryRoot()
         let repository = FileBackedConnectionProfileRepository(rootURL: root)
@@ -339,6 +360,20 @@ final class ConnectionProfileRepositoryTests: XCTestCase {
 
         XCTAssertEqual(decoded, workspace)
         XCTAssertEqual(decoded.locator, SessionLocator(backend: .herdr, name: "ops"))
+    }
+
+    /// A Herdr core session is saved by its ids, which name it whatever its name was when saved.
+    func testSavedHerdrCoreSessionKeepsItsIds() throws {
+        for place in [HerdrCoreSessionID.Place.space("s1"), .terminal("t7")] {
+            let id = HerdrCoreSessionID(core: "c0re", place: place)
+            let workspace = SavedWorkspace(serverID: UUID(), backend: .herdrCore, sessionName: "work", core: id)
+            let decoded = try JSONDecoder().decode(SavedWorkspace.self, from: try JSONEncoder().encode(workspace))
+            XCTAssertEqual(decoded, workspace)
+            XCTAssertEqual(decoded.locator, SessionLocator(core: id))
+            var renamed = decoded
+            renamed.sessionName = "play"
+            XCTAssertEqual(renamed.locator, decoded.locator)
+        }
     }
 
     func testSSHIdentityCodablePreservesFields() throws {

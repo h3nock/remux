@@ -109,6 +109,7 @@ private final class SetupDiscardQuestion {
 
 private struct RemuxWorkspaceShell: View {
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.displayScale) private var displayScale
     @ObservedObject var model: RemuxRootModel
     let composer: GhosttyComposerModel
     let shortcutStore: ShortcutStore
@@ -121,6 +122,9 @@ private struct RemuxWorkspaceShell: View {
     @State private var isConfirmingSetupDiscard = false
     @State private var setupDiscardQuestion = SetupDiscardQuestion()
     @State private var lastConnectionSetup = LastConnectionSetup()
+    /// Renaming a Herdr core session from Home or a computer's page; the Sessions sheet asks its own.
+    @State private var sessionRenamePrompt: TerminalRenamePrompt?
+    @State private var sessionRenameName = ""
 
     var body: some View {
         ZStack {
@@ -130,7 +134,7 @@ private struct RemuxWorkspaceShell: View {
         .background {
             HerdrNotificationBannerWindow(
                 center: model.herdrNotifications,
-                shownWorkspaceID: selectedTerminalID,
+                shownSources: model.herdrAgentSources(shownSession: selectedTerminalID),
                 holdsUnsavedInput: model.connectionSetup != nil,
                 onOpen: openHerdrNotification
             )
@@ -183,6 +187,11 @@ private struct RemuxWorkspaceShell: View {
             request: $tailscaleSSHCheckRequest,
             isActive: !isSessionSwitcherPresented && model.connectionSetup == nil
         )
+        .sessionDeleteAlert(
+            model.deletePrompt,
+            isActive: !isSessionSwitcherPresented && model.connectionSetup == nil,
+            answer: model.answerDeletePrompt(agreed:)
+        )
         .sheet(
             isPresented: $isSessionSwitcherPresented,
             onDismiss: cancelSessionSetupIfNeeded
@@ -206,7 +215,10 @@ private struct RemuxWorkspaceShell: View {
                         await model.connectToDiscoveredSession(locator, on: serverID)
                     }
                 },
-                onDisconnectSession: model.disconnectActiveSession,
+                rowActions: model.sessionRowActions,
+                onRowAction: performSessionRowAction,
+                deletePrompt: model.deletePrompt,
+                onAnswerDeletePrompt: model.answerDeletePrompt(agreed:),
                 isCreatingSession: terminalNewSessionSetup != nil && model.isSetupActionInProgress,
                 onCreateSession: model.beginNewWorkspace,
                 onCancelCreateSession: model.cancelSetup,
@@ -232,7 +244,12 @@ private struct RemuxWorkspaceShell: View {
                 herdrWorkspaceCloseConfirmation: model.herdrWorkspaceCloseConfirmation(_:in:),
                 onCloseHerdrWorkspace: model.closeHerdrWorkspace(confirmed:in:),
                 herdrScreen: model.herdrScreen(of:),
-                herdrAgents: model.herdrAgents(of:)
+                herdrCoreSpaceRenameField: model.herdrCoreSpaceRenameField(in:),
+                onRenameHerdrCoreSpace: model.renameHerdrCoreSpace(to:in:),
+                herdrCoreScreen: model.herdrCoreScreen(of:),
+                herdrAgents: model.herdrAgents(of:),
+                herdrCoreAgentDot: model.herdrCoreAgentDot(ofSession:),
+                herdrCoreListedAgentDot: model.herdrCoreAgentDot(of:)
             )
             .remuxSheetPresentationBackground()
             .ghosttyTerminalChromePresentation(model.terminalSettings.theme.terminalChromeColorScheme)
@@ -535,6 +552,14 @@ private struct RemuxWorkspaceShell: View {
             Set([SessionBackend.tmux, .herdr].filter { setup.draft.checksSameExecutable(as: server, for: $0) })
         } ?? []
         let discovery = model.sessionDiscovery(for: serverID)
+        // New Session on a computer that runs Herdr core uses its link while it shows, as the computer's page does, so
+        // it is connected for Start from wherever the sheet opened.
+        var coreServerID: SavedServer.ID?
+        var kinds = SessionBackend.namedInRemux
+        if case .newWorkspace(let id) = setup.mode {
+            kinds = model.newSessionKinds(on: id)
+            if kinds.contains(.herdrCore) { coreServerID = id }
+        }
         return ConnectionSetupView(
             draft: setup.draft,
             validation: setup.validation,
@@ -583,21 +608,30 @@ private struct RemuxWorkspaceShell: View {
                     challenge,
                     setupSessionID: setupSessionID
                 )
-            }
+            },
+            newSessionKinds: kinds,
+            herdrCoreStart: coreServerID.map(model.herdrCoreNewSessionStart(on:)),
+            herdrCoreStartFailure: setup.startFailure
         )
+        .task(id: coreServerID) {
+            guard let coreServerID else { return }
+            await model.holdHerdrCore(on: coreServerID)
+        }
     }
 
     private func saveConnectionSetupSheet() {
+        let saving = model.submitSetup()
         Task {
-            if let serverID = await model.saveAndConnect() {
+            if let serverID = await saving.value {
                 presentedServerID = serverID
             }
         }
     }
 
     private func saveSessionFromTerminal() {
+        let saving = model.submitSetup()
         Task {
-            _ = await model.saveAndConnect()
+            _ = await saving.value
             if model.connectionSetup == nil {
                 isSessionSwitcherPresented = false
             }
@@ -651,6 +685,7 @@ private struct RemuxWorkspaceShell: View {
                 ActiveTerminalSessionView(
                     entry: entry,
                     isSelected: isSelected,
+                    reveal: model.terminalReveal.flatMap { $0.session == entry.id ? $0.count : nil },
                     isAppSheetPresented: (isSessionSwitcherPresented || model.connectionSetup != nil)
                         && isSelected,
                     composer: composer,
@@ -661,9 +696,9 @@ private struct RemuxWorkspaceShell: View {
                     onCloseSession: {
                         model.disconnectActiveSession(entry.id)
                     },
-                    onRestartSession: {
+                    onRestartSession: entry.runtime.canRestart ? {
                         model.reconnectActiveSession(entry.id, source: .restart)
-                    },
+                    } : nil,
                     onUpdateCredentials: {
                         Task {
                             await model.beginCredentialRepair(for: entry.id)
@@ -695,6 +730,20 @@ private struct RemuxWorkspaceShell: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // A terminal's area, read from the container a terminal's screen reads its own from, whatever is on screen.
+        .background {
+            GeometryReader { container in
+                let area = GhosttyPhoneChromeLayout(screenSize: container.size).terminalSize
+                Color.clear
+                    .onChange(of: area, initial: true) { _, area in
+                        model.updateTerminalArea(size: area, scale: displayScale)
+                    }
+                    .onChange(of: displayScale) { _, scale in
+                        model.updateTerminalArea(size: area, scale: scale)
+                    }
+            }
+            .ignoresSafeArea(.keyboard, edges: .bottom)
+        }
     }
 
     @ViewBuilder
@@ -717,6 +766,11 @@ private struct RemuxWorkspaceShell: View {
         NavigationStack {
             ConnectionLibraryView(
                 snapshot: model.library,
+                isOffline: model.isOffline,
+                onShowHome: model.retryUnavailableServers,
+                onRefreshHome: model.refreshHome,
+                onLeavePage: model.cancelPendingSessionRetry,
+                sessionRetry: model.pendingSessionRetry,
                 activeSessions: model.activeSessions,
                 discoveries: model.sessionDiscoveries,
                 terminalSettings: terminalSettingsBinding,
@@ -730,9 +784,6 @@ private struct RemuxWorkspaceShell: View {
                 onEditServer: { serverID in
                     Task { await model.beginEditServer(serverID: serverID) }
                 },
-                onEditWorkspace: { serverID, workspaceID in
-                    Task { await model.beginEditWorkspace(serverID: serverID, workspaceID: workspaceID) }
-                },
                 onConnect: { workspaceID in
                     traceSessionOpenTap(workspaceID)
                     Task { await model.connect(to: workspaceID) }
@@ -745,6 +796,9 @@ private struct RemuxWorkspaceShell: View {
                 onRefreshServerSessions: { serverID in
                     await model.refreshSessionsAndWait(for: serverID)
                 },
+                onHoldHerdrCore: { serverID in
+                    await model.holdHerdrCore(on: serverID)
+                },
                 onTrustDiscoveryHostKey: model.trustSessionDiscoveryHostKey,
                 onShowActiveSession: { workspaceID in
                     GhosttyRuntimeTrace.flowBegin(
@@ -754,20 +808,25 @@ private struct RemuxWorkspaceShell: View {
                     )
                     model.showActiveSession(workspaceID)
                 },
-                onDisconnectActiveSession: model.disconnectActiveSession,
+                rowActions: model.sessionRowActions,
+                onRowAction: performSessionRowAction,
                 herdrAgents: model.herdrAgents(of:),
-                onOpenHerdrAgent: { workspaceID, paneID, bootID in
-                    model.openHerdrSession(workspaceID, atPane: paneID, bootID: bootID)
+                herdrCoreAgents: model.herdrCoreAgents,
+                onOpenHerdrAgent: model.openHerdrAgent,
+                onPinHerdrCoreAgent: { entry, pinned in
+                    guard case .computer(let serverID) = entry.session.id else { return }
+                    model.pinHerdrCoreAgent(entry.agent.paneID, on: serverID, pinned)
                 },
                 onMoveServers: model.moveServers,
                 onDeleteServer: { serverID in
                     Task { await model.deleteServer(serverID) }
-                },
-                onDeleteWorkspace: { workspaceID in
-                    Task { await model.deleteWorkspace(workspaceID) }
                 }
             )
         }
+        .onChange(of: model.pendingSessionRetry?.message) { _, message in
+            if let message { AccessibilityNotification.Announcement(message).post() }
+        }
+        .terminalRenameAlert($sessionRenamePrompt, name: $sessionRenameName)
         .zIndex(2)
         .alert("Server Order Couldn’t Be Saved", isPresented: Binding(
             get: { model.serverOrderSaveFailed },
@@ -777,6 +836,37 @@ private struct RemuxWorkspaceShell: View {
             Button("Cancel", role: .cancel, action: model.dismissServerOrderSaveFailure)
         } message: {
             Text("Your order is still shown, but may be lost when you close Remux. Try saving it again.")
+        }
+    }
+
+    /// A session row's action, in any list (`SessionRowActions`). Disconnect takes the row out with no animation, as
+    /// the list's own would play over the change of screen. Rename here is Home's and a computer's page's; the
+    /// Sessions sheet asks for the name itself.
+    private func performSessionRowAction(_ action: SessionRowAction, on row: SessionRow) {
+        switch action {
+        case .disconnect:
+            guard let id = model.openSession(row.session)?.id else { return }
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                model.disconnectActiveSession(id)
+            }
+        case .edit:
+            guard let id = row.saved else { return }
+            Task { await model.beginEditWorkspace(serverID: row.session.serverID, workspaceID: id) }
+        case .rename:
+            guard let id = model.openSession(row.session)?.id,
+                  let field = model.herdrCoreSpaceRenameField(in: id)
+            else { return }
+            sessionRenameName = field.name
+            sessionRenamePrompt = TerminalRenamePrompt(
+                title: "Rename Session", placeholder: field.placeholder, allowsEmpty: field.allowsEmpty
+            ) { name in model.renameHerdrCoreSpace(to: name, in: id) }
+        case .remove:
+            guard let id = row.saved ?? model.openSession(row.session)?.id else { return }
+            Task { await model.removeSession(id) }
+        case .delete:
+            Task { await model.askToDelete(row.session) }
         }
     }
 
@@ -916,12 +1006,16 @@ struct RemuxAppLifecycleProjection: Equatable {
 private struct ActiveTerminalSessionView: View {
     let entry: ActiveTerminalScreenEntry
     let isSelected: Bool
+    /// Changes each time a person is taken to an agent in this session (`RemuxRootModel.terminalReveal`); nil while
+    /// the last one was elsewhere.
+    let reveal: UInt64?
     let isAppSheetPresented: Bool
     let composer: GhosttyComposerModel
     let shortcutStore: ShortcutStore
     let onReconnect: () -> Void
     let onCloseSession: () -> Void
-    let onRestartSession: () -> Void
+    /// Nil for a session Remux can't start again.
+    let onRestartSession: (() -> Void)?
     let onUpdateCredentials: () -> Void
     let onEditServer: () -> Void
     let onTrustHostKey: () -> Void
@@ -934,12 +1028,13 @@ private struct ActiveTerminalSessionView: View {
     init(
         entry: ActiveTerminalScreenEntry,
         isSelected: Bool,
+        reveal: UInt64?,
         isAppSheetPresented: Bool,
         composer: GhosttyComposerModel,
         shortcutStore: ShortcutStore,
         onReconnect: @escaping () -> Void,
         onCloseSession: @escaping () -> Void,
-        onRestartSession: @escaping () -> Void,
+        onRestartSession: (() -> Void)?,
         onUpdateCredentials: @escaping () -> Void,
         onEditServer: @escaping () -> Void,
         onTrustHostKey: @escaping () -> Void,
@@ -949,6 +1044,7 @@ private struct ActiveTerminalSessionView: View {
     ) {
         self.entry = entry
         self.isSelected = isSelected
+        self.reveal = reveal
         self.isAppSheetPresented = isAppSheetPresented
         self.composer = composer
         self.shortcutStore = shortcutStore
@@ -976,6 +1072,8 @@ private struct ActiveTerminalSessionView: View {
                 screen(model.terminalScreenAdapter)
             case .herdr(let model):
                 screen(model.terminalScreenAdapter)
+            case .herdrCore(let model):
+                screen(model.terminalScreenAdapter)
             }
 
             if previewSession.isPresented {
@@ -985,6 +1083,9 @@ private struct ActiveTerminalSessionView: View {
                 )
                 .zIndex(1)
             }
+        }
+        .onChange(of: reveal) { _, reveal in
+            if reveal != nil { previewSession.close() }
         }
     }
 
@@ -1073,6 +1174,11 @@ private struct ConnectionLibraryView: View {
     private static let collapsedRecentSessionCount = 5
 
     let snapshot: ConnectionLibrarySnapshot
+    let isOffline: Bool
+    let onShowHome: () -> Void
+    let onRefreshHome: @MainActor () -> Void
+    let onLeavePage: () -> Void
+    let sessionRetry: RemuxRootModel.SessionRetry?
     let activeSessions: [ActiveTerminalSession]
     let discoveries: [SavedServer.ID: ServerSessionDiscovery]
     @Binding var terminalSettings: TerminalSettings
@@ -1081,20 +1187,28 @@ private struct ConnectionLibraryView: View {
     let onAddServer: () -> Void
     let onAddWorkspace: (SavedServer.ID, Bool) -> Void
     let onEditServer: (SavedServer.ID) -> Void
-    let onEditWorkspace: (SavedServer.ID, SavedWorkspace.ID) -> Void
     let onConnect: (SavedWorkspace.ID) -> Void
     let onConnectAvailableSession: (SavedServer.ID, SessionLocator) -> Void
     let onRefreshServerSessions: (SavedServer.ID) async -> Void
+    /// Keeps the server's Herdr core sessions listed as they change, until the calling task is cancelled.
+    let onHoldHerdrCore: (SavedServer.ID) async -> Void
     let onTrustDiscoveryHostKey: (SSHHostKeyTrustChallenge) -> Void
     let onShowActiveSession: (SavedWorkspace.ID) -> Void
-    let onDisconnectActiveSession: (SavedWorkspace.ID) -> Void
+    /// What a session's row offers (`SessionRowActions`), and what doing one does.
+    let rowActions: (SessionRow) -> SessionRowActions
+    let onRowAction: (SessionRowAction, SessionRow) -> Void
     /// An open Herdr session's agents, which Home follows as they change.
     let herdrAgents: (SavedWorkspace.ID) -> HerdrAgentPresentation?
-    /// Opens a Herdr session at an agent's pane: the session, the pane and the server boot its id is from.
-    let onOpenHerdrAgent: (SavedWorkspace.ID, String, String?) -> Void
+    /// The agents of each computer whose Herdr core link something holds, which Home follows as they change: Home shows
+    /// those of a computer with a core session open (`HerdrCoreAgentStore.computers(openIn:)`), a computer's page its
+    /// own, for which it holds the link (`HerdrCoreAgentStore.dot(of:on:)`).
+    let herdrCoreAgents: HerdrCoreAgentStore
+    /// Opens an agent from a list: a Herdr session at its pane, a core agent at its terminal.
+    let onOpenHerdrAgent: (SessionAgentsProjection.Session, HerdrAgentPresentation.Agent) -> Void
+    /// Pins a core agent, or unpins it.
+    let onPinHerdrCoreAgent: (SessionAgentsProjection.Entry, Bool) -> Void
     let onMoveServers: (IndexSet, Int) -> Void
     let onDeleteServer: (SavedServer.ID) -> Void
-    let onDeleteWorkspace: (SavedWorkspace.ID) -> Void
 
     @State private var showsAgents = false
     @State private var showsAllConnectedSessions = false
@@ -1110,7 +1224,12 @@ private struct ConnectionLibraryView: View {
             selectedSessionID: nil
         )
 
-        let agents = SessionAgentsProjection(activeSessions: sessionProjection.activeSessions, agents: herdrAgents)
+        let coreComputers = herdrCoreAgents.computers(openIn: activeSessions)
+        let agents = SessionAgentsProjection(
+            activeSessions: sessionProjection.activeSessions,
+            agents: herdrAgents,
+            computers: coreComputers
+        )
 
         Group {
             if snapshot.servers.isEmpty {
@@ -1118,13 +1237,14 @@ private struct ConnectionLibraryView: View {
             } else {
                 List {
                     agentsSection(agents)
-                    activeSessionsSection
-                    recentSessionsSection
+                    activeSessionsSection(coreComputers)
+                    recentSessionsSection(coreComputers)
                     serversSection(sessionProjection: sessionProjection)
                 }
                 .listStyle(.insetGrouped)
                 .environment(\.editMode, $serverEditMode)
                 .animation(.default, value: agents.homeEntries.map(\.id))
+                .refreshable { onRefreshHome() }
                 .accessibilityIdentifier("library.list")
             }
         }
@@ -1149,7 +1269,12 @@ private struct ConnectionLibraryView: View {
             guard !Task.isCancelled else { return }
             GhosttyKitRuntime.prewarmTerminalRenderer(terminalSettings: terminalSettings)
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if isOffline { OfflineNotice() }
+        }
         .navigationTitle("Home")
+        .onAppear(perform: onShowHome)
+        .onDisappear(perform: onLeavePage)
         .onChange(of: snapshot.servers.count) { _, count in
             if count < 2 { serverEditMode = .inactive }
         }
@@ -1176,7 +1301,7 @@ private struct ConnectionLibraryView: View {
             }
         }
         .navigationDestination(isPresented: $showsAgents) {
-            SessionAgentsList(projection: agents, onOpen: openAgent)
+            SessionAgentsList(projection: agents, onOpen: openAgent, onPin: onPinHerdrCoreAgent)
         }
         .navigationDestination(isPresented: presentedServerIsActive) {
             if let presentedServerID,
@@ -1213,7 +1338,7 @@ private struct ConnectionLibraryView: View {
     private func agentsSection(_ agents: SessionAgentsProjection) -> some View {
         if !agents.entries.isEmpty {
             Section {
-                SessionAgentsHomeRows(projection: agents, onOpen: openAgent) {
+                SessionAgentsHomeRows(projection: agents, onOpen: openAgent, onPin: onPinHerdrCoreAgent) {
                     showsAgents = true
                 }
             } header: {
@@ -1223,27 +1348,32 @@ private struct ConnectionLibraryView: View {
     }
 
     private func openAgent(_ session: SessionAgentsProjection.Session, _ agent: HerdrAgentPresentation.Agent) {
-        onOpenHerdrAgent(session.id, agent.paneID, session.bootID)
+        onOpenHerdrAgent(session, agent)
     }
 
+    /// The rows' dots come from `coreComputers`, as the Agents section's agents do.
     @ViewBuilder
-    private var activeSessionsSection: some View {
+    private func activeSessionsSection(_ coreComputers: [SavedServer.ID: HerdrCoreAgentStore.Computer]) -> some View {
         if !sortedActiveSessions.isEmpty {
             Section {
                 ForEach(visibleConnectedSessions) { session in
+                    let row = SessionRow(
+                        session: RemoteSessionIdentity(serverID: session.target.server.id, locator: session.target.locator),
+                        saved: session.id,
+                        editsForm: false
+                    )
                     Button {
                         onShowActiveSession(session.id)
                     } label: {
-                        ActiveSessionLibraryRow(session: session)
-                            .accessibilityIdentifier("library.active-session.show")
+                        ActiveSessionLibraryRow(
+                            session: session,
+                            isOffline: isOffline,
+                            agentDot: coreComputers[session.target.server.id]?.dot(of: session.target.workspace.core)
+                        )
+                        .accessibilityIdentifier("library.active-session.show")
                     }
                     .buttonStyle(.plain)
-                    .swipeActions(edge: .trailing) {
-                        Button("Disconnect") {
-                            disconnectActiveSession(session.id)
-                        }
-                        .tint(.red)
-                    }
+                    .sessionRowActions(rowActions(row)) { onRowAction($0, row) }
                     .libraryHomeListRowSurface()
                 }
 
@@ -1253,10 +1383,7 @@ private struct ConnectionLibraryView: View {
                             showsAllConnectedSessions.toggle()
                         }
                     } label: {
-                        DisclosureRowLabel(
-                            title: showsAllConnectedSessions ? "Show fewer" : "View all \(sortedActiveSessions.count)",
-                            systemImage: showsAllConnectedSessions ? "chevron.up" : "chevron.down"
-                        )
+                        SessionListExpandLabel(isExpanded: showsAllConnectedSessions, nameInset: librarySessionNameInset)
                     }
                     .accessibilityIdentifier("library.connected-sessions.toggle")
                     .libraryHomeListRowSurface()
@@ -1268,7 +1395,7 @@ private struct ConnectionLibraryView: View {
     }
 
     @ViewBuilder
-    private var recentSessionsSection: some View {
+    private func recentSessionsSection(_ coreComputers: [SavedServer.ID: HerdrCoreAgentStore.Computer]) -> some View {
         if !recentWorkspaces.isEmpty {
             Section {
                 ForEach(visibleRecentWorkspaces) { workspace in
@@ -1282,23 +1409,15 @@ private struct ConnectionLibraryView: View {
                                 workspace: workspace,
                                 runtimeState: nil,
                                 subtitleMode: .serverAndLastOpened,
-                                unavailableReason: unavailableReason
+                                retry: sessionRetry?.matching(recentRow(workspace).session),
+                                unavailableReason: unavailableReason,
+                                agentDot: coreComputers[server.id]?.dot(of: workspace.core)
                             )
                             .accessibilityIdentifier("library.session.resume")
                         }
                         .buttonStyle(.plain)
                         .disabled(unavailableReason != nil)
-                        .swipeActions(edge: .trailing) {
-                            Button("Edit") {
-                                onEditWorkspace(server.id, workspace.id)
-                            }
-                            .tint(.accentColor)
-
-                            Button("Delete", role: .destructive) {
-                                onDeleteWorkspace(workspace.id)
-                            }
-                            .tint(.red)
-                        }
+                        .sessionRowActions(rowActions(recentRow(workspace))) { onRowAction($0, recentRow(workspace)) }
                         .libraryHomeListRowSurface()
                     }
                 }
@@ -1309,10 +1428,7 @@ private struct ConnectionLibraryView: View {
                             showsAllRecentSessions.toggle()
                         }
                     } label: {
-                        DisclosureRowLabel(
-                            title: showsAllRecentSessions ? "Show fewer" : "View all \(recentWorkspaces.count)",
-                            systemImage: showsAllRecentSessions ? "chevron.up" : "chevron.down"
-                        )
+                        SessionListExpandLabel(isExpanded: showsAllRecentSessions, nameInset: librarySessionNameInset)
                     }
                     .accessibilityIdentifier("library.recent-sessions.toggle")
                     .libraryHomeListRowSurface()
@@ -1329,22 +1445,27 @@ private struct ConnectionLibraryView: View {
         Section {
             ForEach(snapshot.servers) { server in
                 let workspaces = visibleWorkspaces(for: server.id)
+                let available = sessionProjection.availableSessions(on: server.id)
+                let discovery = discoveries[server.id] ?? .idle
                 let latest = workspaces.first
                 let latestUnavailableReason = latest.flatMap {
                     discoveries[server.id]?.unavailableReason(of: $0.locator)
                 }
 
                 NavigationLink {
-                    serverDetail(
-                        for: server,
-                        availableSessions: sessionProjection.availableSessions(on: server.id)
-                    )
+                    serverDetail(for: server, availableSessions: available)
                 } label: {
                     ServerLibraryRow(
                         server: server,
-                        sessionCount: workspaces.count,
-                        connectedSessionCount: connectedSessionCount(for: server.id),
-                        latestWorkspace: latest
+                        summary: ServerSessionList.homeSummary(
+                            saved: workspaces,
+                            found: available,
+                            connected: connectedSessionCount(for: server.id),
+                            discovery: discovery,
+                            isOffline: isOffline
+                        ),
+                        status: isOffline ? nil : discovery.notices.homeStatus,
+                        checking: !isOffline && discovery.isLoading && workspaces.isEmpty && available.isEmpty
                     )
                     .padding(.vertical, 4)
                 }
@@ -1432,6 +1553,14 @@ private struct ConnectionLibraryView: View {
         RemuxActiveSessionCollection.sortedForDisplay(activeSessions)
     }
 
+    private func recentRow(_ workspace: SavedWorkspace) -> SessionRow {
+        SessionRow(
+            session: RemoteSessionIdentity(serverID: workspace.serverID, locator: workspace.locator),
+            saved: workspace.id,
+            isRecent: true
+        )
+    }
+
     private var visibleConnectedSessions: [ActiveTerminalSession] {
         guard !showsAllConnectedSessions else { return sortedActiveSessions }
         return Array(sortedActiveSessions.prefix(Self.collapsedConnectedSessionCount))
@@ -1478,6 +1607,8 @@ private struct ConnectionLibraryView: View {
     ) -> some View {
         ServerDetailView(
             server: server,
+            isOffline: isOffline,
+            sessionRetry: sessionRetry,
             workspaces: visibleWorkspaces(for: server.id),
             activeSessions: activeSessions.filter { $0.target.server.id == server.id },
             discovery: discoveries[server.id] ?? .idle,
@@ -1490,13 +1621,17 @@ private struct ConnectionLibraryView: View {
                 )
             },
             onEditServer: onEditServer,
-            onEditWorkspace: onEditWorkspace,
             onConnect: onConnect,
+            onShowActiveSession: onShowActiveSession,
             onConnectAvailableSession: onConnectAvailableSession,
             onRefreshSessions: onRefreshServerSessions,
+            onHoldHerdrCore: onHoldHerdrCore,
             onTrustHostKey: onTrustDiscoveryHostKey,
-            onDeleteWorkspace: onDeleteWorkspace
+            rowActions: rowActions,
+            onRowAction: onRowAction,
+            agentDot: { herdrCoreAgents.dot(of: $0.locator.core, on: $0.serverID) }
         )
+        .onDisappear(perform: onLeavePage)
     }
 
     private func beginNewWorkspace(
@@ -1504,15 +1639,6 @@ private struct ConnectionLibraryView: View {
         showsServerSummary: Bool
     ) {
         onAddWorkspace(serverID, showsServerSummary)
-    }
-
-    private func disconnectActiveSession(_ sessionID: SavedWorkspace.ID) {
-        var transaction = Transaction(animation: nil)
-        transaction.disablesAnimations = true
-
-        withTransaction(transaction) {
-            onDisconnectActiveSession(sessionID)
-        }
     }
 }
 
@@ -1552,47 +1678,73 @@ private struct LibraryHomeSectionHeader: View {
     }
 }
 
+/// A computer's page: one list of every session on the computer (`ServerSessionList`), with a search field at the
+/// bottom and, while the sessions are of more than one kind, a filter beside it that narrows the list to one kind.
 private struct ServerDetailView: View {
-    private static let collapsedWorkspaceCount = 3
-    private static let maximumInlineAvailableSessionCount = 3
-
     let server: SavedServer
+    let isOffline: Bool
+    let sessionRetry: RemuxRootModel.SessionRetry?
+    /// The sessions this phone opened, newest first.
     let workspaces: [SavedWorkspace]
     let activeSessions: [ActiveTerminalSession]
     let discovery: ServerSessionDiscovery
     let notices: ServerDiscoveryNotices
+    /// The rest of the computer's sessions, by name.
     let availableSessions: [AvailableSessionSwitcherItem]
     let onAddWorkspace: (SavedServer.ID) -> Void
     let onEditServer: (SavedServer.ID) -> Void
-    let onEditWorkspace: (SavedServer.ID, SavedWorkspace.ID) -> Void
     let onConnect: (SavedWorkspace.ID) -> Void
+    let onShowActiveSession: (SavedWorkspace.ID) -> Void
     let onConnectAvailableSession: (SavedServer.ID, SessionLocator) -> Void
     let onRefreshSessions: (SavedServer.ID) async -> Void
+    let onHoldHerdrCore: (SavedServer.ID) async -> Void
     let onTrustHostKey: (SSHHostKeyTrustChallenge) -> Void
-    let onDeleteWorkspace: (SavedWorkspace.ID) -> Void
+    let rowActions: (SessionRow) -> SessionRowActions
+    let onRowAction: (SessionRowAction, SessionRow) -> Void
+    /// A Herdr core space's dot: the server's screen holds its core, which knows every space's agents.
+    let agentDot: (RemoteSessionIdentity) -> HerdrCoreAgentStore.Dot?
 
     @State private var isReviewingHostKey = false
-    @State private var showsAllWorkspaces = false
+    /// The kind the list is narrowed to, nil for All: the page's own, so leaving the page clears it.
+    @State private var chosenKind: SessionBackend?
+    @State private var query = ""
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
+        let list = ServerSessionList(saved: workspaces, found: availableSessions, kind: chosenKind, query: query)
+        let notice = isOffline ? nil : discovery.listNotice(
+            serverName: server.displayName, saved: workspaces, hasRows: !workspaces.isEmpty || !availableSessions.isEmpty
+        )
         List {
-            if let challenge = notices.hostKey {
+            if !isOffline, let challenge = notices.hostKey {
                 Section {
                     hostKeyRow(challenge)
                 }
                 .libraryHomeListRowSurface()
             }
 
-            Section("Sessions") {
-                if notices.isNeitherBackendInstalled {
-                    Text("Remux couldn't find tmux or Herdr on this server.")
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("library.server.no-backend")
-                    Button("Set Paths") {
+            if !isOffline, let failure = notices.failure, failure.requiresEdit {
+                Section {
+                    Button {
                         onEditServer(server.id)
+                    } label: {
+                        HStack {
+                            Text(failure == .signIn ? "Sign-In Required" : "Check Server Settings")
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Text("Edit Server").foregroundStyle(RemuxAccent.fill)
+                        }
                     }
-                    .accessibilityIdentifier("library.server.set-paths")
-                } else if workspaces.isEmpty && availableSessions.isEmpty {
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("library.server.fix-connection")
+                }
+                .libraryHomeListRowSurface()
+            }
+
+            Section {
+                if !isOffline && notice == nil && !notices.isServerUnchecked && !discovery.isLoading && !discovery.isIdle
+                    && workspaces.isEmpty && availableSessions.isEmpty && list.query.isEmpty {
                     Button {
                         onAddWorkspace(server.id)
                     } label: {
@@ -1602,130 +1754,50 @@ private struct ServerDetailView: View {
                     .accessibilityIdentifier("library.server.new-session.empty")
                 }
 
-                ForEach(visibleWorkspaces) { workspace in
-                    let problem = notices.backendProblems[workspace.backend]
-                    let unavailableReason = discovery.unavailableReason(of: workspace.locator)
-                    Button {
-                        if problem?.isFixedByPath == true {
-                            onEditServer(server.id)
-                        } else {
-                            onConnect(workspace.id)
-                        }
-                    } label: {
-                        SessionLibraryRow(
-                            server: server,
-                            workspace: workspace,
-                            runtimeState: activeSession(for: workspace.id)?.runtimeState,
-                            subtitleMode: .lastOpenedOnly,
-                            problem: problem,
-                            unavailableReason: unavailableReason
-                        )
-                        .accessibilityIdentifier("library.session.resume")
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(unavailableReason != nil)
-                    .swipeActions(edge: .trailing) {
-                        Button("Edit") {
-                            onEditWorkspace(server.id, workspace.id)
-                        }
-                        .tint(.accentColor)
-
-                        Button("Delete", role: .destructive) {
-                            onDeleteWorkspace(workspace.id)
-                        }
-                        .tint(.red)
+                ForEach(list.rows) { row in
+                    switch row {
+                    case .saved(let workspace): savedSessionRow(workspace)
+                    case .found(let session): foundSessionRow(session)
                     }
                 }
 
-                if workspaces.count > Self.collapsedWorkspaceCount {
-                    Button {
-                        withAnimation(.snappy) {
-                            showsAllWorkspaces.toggle()
-                        }
-                    } label: {
-                        DisclosureRowLabel(
-                            title: showsAllWorkspaces ? "Show fewer" : "Show more",
-                            systemImage: showsAllWorkspaces ? "chevron.up" : "chevron.down"
-                        )
-                    }
-                    .accessibilityIdentifier("library.server.sessions.toggle")
-                }
-
-                ForEach(inlineAvailableSessions) { session in
-                    Button {
-                        onConnectAvailableSession(server.id, session.id.locator)
-                    } label: {
-                        AvailableServerSessionRow(session: session)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(session.unavailableReason != nil)
-                    .accessibilityIdentifier("library.server.available.session")
-                }
-
-                if discovery.isLoading || discovery.isIdle {
-                    HStack(spacing: 12) {
-                        ProgressView()
-                        Text("Checking the server…")
-                            .foregroundStyle(.secondary)
-                    }
-                    .accessibilityIdentifier("library.server.available.loading")
-                } else if notices.checkFailed {
-                    Text("Couldn't check \(server.displayName), so its other sessions aren't listed. Pull down to try again.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("library.server.check-failed")
-                }
-
-                if availableSessions.count > Self.maximumInlineAvailableSessionCount {
-                    NavigationLink {
-                        ServerAvailableSessionsView(
-                            sessions: availableSessions,
-                            onSelect: { locator in
-                                onConnectAvailableSession(server.id, locator)
-                            }
-                        )
-                    } label: {
-                        Text("Show All")
-                    }
-                    .accessibilityIdentifier("library.server.available.view-all")
-                }
+                listEnd(list)
+            } header: {
+                sessionsHeader(notice)
             }
             .libraryHomeListRowSurface()
         }
         .listStyle(.insetGrouped)
         .libraryHomeGroupedScrollBackground()
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if isOffline { OfflineNotice() }
+        }
         .refreshable {
             await onRefreshSessions(server.id)
         }
         .task(id: server.id) {
-            guard discovery.hasIdleBackend else { return }
+            guard discovery.shouldRetryOnReturn else { return }
             await onRefreshSessions(server.id)
         }
+        .task(id: canHoldCore) {
+            guard canHoldCore else { return }
+            await onHoldHerdrCore(server.id)
+        }
+        // A kind that leaves the computer, or a computer left with one kind, takes the filter with it.
+        .onChange(of: list.kinds) { _, kinds in
+            if let chosenKind, !kinds.contains(chosenKind) {
+                self.chosenKind = nil
+            }
+        }
+        .searchable(text: $query, prompt: Text(searchPrompt(list.kind)))
+        // Session names are names, not words: typed as they are.
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
         .navigationTitle(server.displayName, withSubtitle: server.displayAddress)
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("library.server.detail")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    onEditServer(server.id)
-                } label: {
-                    Text("Edit")
-                }
-                .accessibilityLabel("Edit Server")
-                .accessibilityIdentifier("library.server.edit")
-            }
-            if #available(iOS 26.0, *) {
-                ToolbarSpacer(.fixed, placement: .topBarTrailing)
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    onAddWorkspace(server.id)
-                } label: {
-                    Image(systemName: "plus")
-                }
-                .accessibilityLabel("New Session")
-                .accessibilityIdentifier("library.server.new-session.toolbar")
-            }
+            serverToolbar(list)
         }
         .alert(
             "Trust This Server?",
@@ -1743,21 +1815,187 @@ private struct ServerDetailView: View {
         }
     }
 
-    private var activeWorkspaceIDs: Set<SavedWorkspace.ID> {
-        Set(activeSessions.map(\.id))
+    private func savedSessionRow(_ workspace: SavedWorkspace) -> some View {
+        let problem = isOffline ? nil : notices.backendProblems[workspace.backend]
+        let unavailableReason = discovery.unavailableReason(of: workspace.locator)
+        let active = activeSessions.first { $0.id == workspace.id }
+        return Button {
+            if active?.runtimeState == .connected {
+                onShowActiveSession(workspace.id)
+            } else if active == nil, problem?.isFixedByPath == true, workspace.backend != .herdrCore {
+                onEditServer(server.id)
+            } else {
+                onConnect(workspace.id)
+            }
+        } label: {
+            SessionLibraryRow(
+                server: server,
+                workspace: workspace,
+                runtimeState: active?.libraryState(isOffline: isOffline),
+                subtitleMode: .lastOpenedOnly,
+                retry: sessionRetry?.matching(savedRow(workspace).session),
+                unavailableReason: unavailableReason,
+                agentDot: agentDot(RemoteSessionIdentity(serverID: server.id, locator: workspace.locator))
+            )
+            .accessibilityIdentifier("library.session.resume")
+        }
+        .buttonStyle(.plain)
+        .disabled(unavailableReason != nil)
+        .sessionRowActions(rowActions(savedRow(workspace))) { onRowAction($0, savedRow(workspace)) }
     }
 
-    private func activeSession(for workspaceID: SavedWorkspace.ID) -> ActiveTerminalSession? {
-        activeSessions.first { $0.id == workspaceID }
+    private func foundSessionRow(_ session: AvailableSessionSwitcherItem) -> some View {
+        Button {
+            onConnectAvailableSession(server.id, session.id.locator)
+        } label: {
+            AvailableServerSessionRow(
+                session: session,
+                retry: sessionRetry?.matching(session.id),
+                agentDot: agentDot(session.id)
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(session.unavailableReason != nil)
+        .accessibilityIdentifier("library.server.available.session")
+        .sessionRowActions(rowActions(SessionRow(session: session.id))) {
+            onRowAction($0, SessionRow(session: session.id))
+        }
     }
 
-    private var visibleWorkspaces: [SavedWorkspace] {
-        guard !showsAllWorkspaces else { return workspaces }
-        return Array(workspaces.prefix(Self.collapsedWorkspaceCount))
+    /// After the rows, when none holds what is typed: the system's word for it.
+    @ViewBuilder
+    private func listEnd(_ list: ServerSessionList) -> some View {
+        if list.findsNothing {
+            ContentUnavailableView.search(text: list.query)
+                .listRowSeparator(.hidden)
+        }
     }
 
-    private var inlineAvailableSessions: [AvailableSessionSwitcherItem] {
-        Array(availableSessions.prefix(Self.maximumInlineAvailableSessionCount))
+    private var canHoldCore: Bool {
+        !isOffline && notices.hostKey == nil && notices.failure?.requiresEdit != true
+    }
+
+    private func sessionsHeader(_ notice: SessionListNotice?) -> some View {
+        let checking = !isOffline && (discovery.isLoading || discovery.isIdle)
+        let checkingRow = sessionRetry?.session.serverID == server.id && sessionRetry?.isConnecting == true
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                LibraryHomeSectionHeader("Sessions")
+                Spacer()
+                if checking && !checkingRow {
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                        .accessibilityLabel("Checking for sessions")
+                        .accessibilityIdentifier("library.server.available.loading")
+                } else if let notice {
+                    Button {
+                        switch notice.action {
+                        case .retry: Task { await onRefreshSessions(server.id) }
+                        case .setPaths: onEditServer(server.id)
+                        }
+                    } label: {
+                        Text(notice.action == .retry ? "Retry" : "Set Paths")
+                            .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                            .contentShape(Rectangle())
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(RemuxAccent.fill)
+                    .disabled(checking)
+                    .accessibilityIdentifier(notice.action == .retry ? "library.server.retry" : "library.server.set-paths")
+                }
+            }
+            if let notice {
+                Text(notice.message)
+                    .font(.footnote)
+                    .foregroundStyle(Color(uiColor: .label).opacity(0.68))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("library.server.check-failed")
+            }
+        }
+        .textCase(nil)
+        .animation(.default, value: notice)
+    }
+
+    /// Edit and New Session at the top; at the bottom, the search field, with the kind filter on its left while the
+    /// computer's sessions are of more than one kind. The filter goes before the field, as the kind narrows what the
+    /// search looks through, and away from the field's right end, where the system puts its own close button.
+    @ToolbarContentBuilder
+    private func serverToolbar(_ list: ServerSessionList) -> some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Button {
+                onEditServer(server.id)
+            } label: {
+                Text("Edit")
+            }
+            .accessibilityLabel("Edit Server")
+            .accessibilityIdentifier("library.server.edit")
+        }
+        if #available(iOS 26.0, *) {
+            ToolbarSpacer(.fixed, placement: .topBarTrailing)
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button {
+                onAddWorkspace(server.id)
+            } label: {
+                Image(systemName: "plus")
+            }
+            .accessibilityLabel("New Session")
+            .accessibilityIdentifier("library.server.new-session.toolbar")
+        }
+
+        if !list.kinds.isEmpty {
+            ToolbarItem(placement: .bottomBar) {
+                kindFilter(list)
+            }
+            if #available(iOS 26.0, *) {
+                // Two glass shapes, as Edit and New Session are; next to each other the system draws one.
+                ToolbarSpacer(.fixed, placement: .bottomBar)
+                DefaultToolbarItem(kind: .search, placement: .bottomBar)
+            }
+        }
+    }
+
+    /// A symbol alone, which shows a kind is chosen with a disc in the accent colour: on iOS 26 the image
+    /// `kindFilterOnImage` draws, before it the symbol's filled circle, coloured by the tint. The look is the label's, in the
+    /// button's one style: on iOS 26 a toolbar button restyled while its own menu closes keeps its old look until the
+    /// bar next redraws, while a new label shows as the pick lands.
+    private func kindFilter(_ list: ServerSessionList) -> some View {
+        let isOn = list.kind != nil
+        return Menu {
+            Picker("Kind", selection: $chosenKind.animation()) {
+                Text("All")
+                    .tag(SessionBackend?.none)
+                ForEach(list.kinds, id: \.self) { kind in
+                    Text(kind.kindName)
+                        .tag(Optional(kind))
+                }
+            }
+        } label: {
+            if !isOn {
+                Label("Filter", systemImage: "line.3.horizontal.decrease")
+            } else if #available(iOS 26.0, *) {
+                Label {
+                    Text("Filter")
+                } icon: {
+                    Image(uiImage: kindFilterOnImage(isDark: colorScheme == .dark, textSize: dynamicTypeSize))
+                }
+            } else {
+                Label("Filter", systemImage: "line.3.horizontal.decrease.circle.fill")
+            }
+        }
+        .tint(isOn ? RemuxAccent.fill : nil)
+        .accessibilityValue(list.kind?.kindName ?? "All")
+        .accessibilityIdentifier("library.server.filter")
+    }
+
+    /// The kind by its full name, as in the filter's menu: unlike a row, neither has the kind's icon beside it.
+    private func searchPrompt(_ kind: SessionBackend?) -> String {
+        kind.map { "Search \($0.kindName) sessions" } ?? "Search sessions"
+    }
+
+    private func savedRow(_ workspace: SavedWorkspace) -> SessionRow {
+        SessionRow(session: RemoteSessionIdentity(serverID: server.id, locator: workspace.locator), saved: workspace.id)
     }
 
     /// At the top: nothing on the server can be checked until the key is reviewed. A key seen for the first
@@ -1806,104 +2044,144 @@ private func sshHostKeyTrustMessage(for challenge: SSHHostKeyTrustChallenge) -> 
     return "Trust only if this fingerprint matches \(challenge.host):\n\n\(fingerprint)"
 }
 
+private struct SessionRowAccessory: View {
+    let retry: RemuxRootModel.SessionRetry?
+
+    var body: some View {
+        let connecting = retry?.isConnecting == true
+        Image(systemName: "chevron.right")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.tertiary)
+            .opacity(connecting ? 0 : 1)
+            .overlay {
+                if connecting {
+                    ProgressView()
+                        .controlSize(.small)
+                        .fixedSize()
+                        .tint(.secondary)
+                        .accessibilityLabel("Connecting")
+                }
+            }
+    }
+}
+
+private struct SessionRowSubtitle<Content: View>: View {
+    let retry: RemuxRootModel.SessionRetry?
+    @ViewBuilder let content: Content
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Group {
+            if let message = retry?.message {
+                Text(message)
+                    .font(.footnote)
+                    .foregroundStyle(colorScheme == .dark
+                        ? Color(red: 1, green: 0.75, blue: 0.41)
+                        : Color(red: 0.63, green: 0.28, blue: 0))
+                    .rowLineLimit(1)
+                    .truncationMode(.middle)
+            } else {
+                content
+            }
+        }
+        .animation(.easeInOut(duration: 0.16), value: retry?.message)
+    }
+}
+
+/// A session its computer lists that this phone never opened, as a computer's page shows it: its kind's word alone, or
+/// after it whatever Herdr says of it, stopped or unavailable with Herdr's reason.
 private struct AvailableServerSessionRow: View {
     let session: AvailableSessionSwitcherItem
+    let retry: RemuxRootModel.SessionRetry?
+    /// A Herdr core space's most urgent agent.
+    var agentDot: HerdrCoreAgentStore.Dot?
 
     private var sessionName: String {
-        session.id.locator.name
+        session.name
     }
 
-    /// The logo tells tmux from Herdr; a Herdr session can be listed while stopped, or unavailable with
-    /// Herdr's reason.
-    private var detail: String {
+    private var detail: String? {
         if let reason = session.unavailableReason { return "Unavailable: \(reason)" }
-        return session.isRunning ? "On the server" : "Stopped"
+        return session.isRunning ? nil : "Stopped"
     }
 
     var body: some View {
+        let backend = session.id.locator.backend
         HStack(spacing: 12) {
-            SessionBackendLogo(backend: session.id.locator.backend)
+            SessionBackendLogo(backend: backend)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(sessionName)
-                    .font(.headline)
-                    .lineLimit(1)
+                SessionRowName(name: sessionName, agentDot: agentDot)
                     .truncationMode(.middle)
-                Text(detail)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                SessionRowSubtitle(retry: retry) {
+                    Text(backend.rowLine(detail.map { [$0] } ?? []))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .rowLineLimit(2)
+                }
             }
 
             Spacer(minLength: 8)
 
             if session.unavailableReason == nil {
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
+                SessionRowAccessory(retry: retry)
             }
         }
         .padding(.vertical, 2)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(sessionName), \(session.id.locator.backend.displayName), \(detail)")
+        .accessibilityLabel(
+            ([sessionName, backend.kindName] + [retry?.message ?? detail, agentDot.map { "agent \($0.status.word)" }].compactMap { $0 })
+                .joined(separator: ", ")
+        )
         .accessibilityHint(session.unavailableReason == nil ? "Add this session to Remux" : "")
         .accessibilityAddTraits(session.unavailableReason == nil ? .isButton : [])
     }
 }
 
-private struct ServerAvailableSessionsView: View {
-    let sessions: [AvailableSessionSwitcherItem]
-    let onSelect: (SessionLocator) -> Void
+/// Where a session row's name starts on Home and a computer's page: past the kind's icon (30 pt) and the row's 12 pt
+/// gap. A row that ends such a list starts its words there too.
+private let librarySessionNameInset: CGFloat = 30 + 12
 
-    @State private var query = ""
-
-    var body: some View {
-        List {
-            Section {
-                ForEach(filteredSessions) { session in
-                    Button {
-                        onSelect(session.id.locator)
-                    } label: {
-                        AvailableServerSessionRow(session: session)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(session.unavailableReason != nil)
-                    .accessibilityIdentifier("library.server.available.result")
-                }
-
-                if filteredSessions.isEmpty {
-                    ContentUnavailableView.search(text: query)
-                        .listRowSeparator(.hidden)
-                }
-            }
-            .libraryHomeListRowSurface()
-        }
-        .listStyle(.insetGrouped)
-        .libraryHomeGroupedScrollBackground()
-        .navigationTitle("Available Sessions")
-        .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $query, prompt: "Search sessions")
-    }
-
-    private var filteredSessions: [AvailableSessionSwitcherItem] {
-        guard !query.isEmpty else { return sessions }
-        return sessions.filter {
-            $0.id.locator.name.localizedCaseInsensitiveContains(query)
+/// The kind filter's "on" on iOS 26: a disc in the accent colour with the filter's lines in white, as the bordered
+/// prominent fill draws a chosen toolbar button. 38 pt across, the largest a toolbar draws a label's image (a larger one
+/// is drawn smaller), laid out as 36 pt so the glass button keeps its size. The lines are the size the toolbar draws the
+/// symbol when off, which grows with the text size up to Extra Extra Large, so they don't change size. Drawn in its own
+/// colours: the toolbar draws a label's symbol, and a view drawn under it, in one colour of its own.
+private func kindFilterOnImage(isDark: Bool, textSize: DynamicTypeSize) -> UIImage {
+    let diameter: CGFloat = 38
+    let size = CGSize(width: diameter, height: diameter)
+    let fill = RemuxAccent.uiFill.resolvedColor(with: UITraitCollection(userInterfaceStyle: isDark ? .dark : .light))
+    let lineSize = UIImage.SymbolConfiguration(textStyle: .body, scale: .large)
+        .withTraitCollection(UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(min(textSize, .xxLarge))))
+    let lines = UIImage(systemName: "line.3.horizontal.decrease", withConfiguration: lineSize)?
+        .withTintColor(RemuxAccent.uiOnFill, renderingMode: .alwaysOriginal)
+    return UIGraphicsImageRenderer(size: size).image { _ in
+        fill.setFill()
+        UIBezierPath(ovalIn: CGRect(origin: .zero, size: size)).fill()
+        if let lines {
+            lines.draw(at: CGPoint(x: (diameter - lines.size.width) / 2, y: (diameter - lines.size.height) / 2))
         }
     }
+    .withRenderingMode(.alwaysOriginal)
+    .withAlignmentRectInsets(UIEdgeInsets(top: 1, left: 1, bottom: 1, right: 1))
 }
 
-struct DisclosureRowLabel: View {
-    let title: String
-    let systemImage: String
+/// The row that ends a capped list of sessions: "Show All", and "Show Less" once all show. In the accent colour, at the
+/// size of a row's second line, from where the rows' names start, as every such row reads.
+struct SessionListExpandLabel: View {
+    let isExpanded: Bool
+    /// Where the list's session names start, from the row's content edge.
+    let nameInset: CGFloat
 
     var body: some View {
-        Label(title, systemImage: systemImage)
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(.secondary)
+        Text(isExpanded ? "Show Less" : "Show All")
+            .font(.footnote)
+            .foregroundStyle(RemuxAccent.fill)
+            .padding(.leading, nameInset)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
     }
 }
 
@@ -1982,24 +2260,41 @@ private extension View {
 
 private struct ActiveSessionLibraryRow: View {
     let session: ActiveTerminalSession
+    let isOffline: Bool
+    /// A Herdr core space's most urgent agent, as its row on Recent and the server's page show it.
+    var agentDot: HerdrCoreAgentStore.Dot?
+
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        let backend = session.target.workspace.backend
+        let runtimeState = session.libraryState(isOffline: isOffline)
+        // At accessibility sizes the state goes under the line, whole, rather than squeezing the name and breaking.
+        let stateBelow = typeSize.isAccessibilitySize
         HStack(spacing: 12) {
-            SessionBackendLogo(backend: session.target.workspace.backend)
+            SessionBackendLogo(backend: backend)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(session.target.workspace.sessionName)
-                    .font(.headline)
-                    .lineLimit(1)
-                Text(session.target.server.displayName)
+                SessionRowName(name: session.target.workspace.sessionName, agentDot: agentDot)
+                // The icon says the kind to VoiceOver.
+                Text(backend.rowLine([session.target.server.displayName]))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .rowLineLimit(1)
+                    .accessibilityLabel(session.target.server.displayName)
+
+                if stateBelow, let runtimeState {
+                    TerminalRuntimeStateIndicator(state: runtimeState)
+                }
             }
 
             Spacer()
 
-            TerminalRuntimeStateIndicator(state: session.runtimeState)
+            if !stateBelow, let runtimeState {
+                // Whole: the name gives way.
+                TerminalRuntimeStateIndicator(state: runtimeState)
+                    .fixedSize()
+            }
 
             Image(systemName: "chevron.right")
                 .font(.caption.weight(.semibold))
@@ -2022,33 +2317,40 @@ private struct SessionLibraryRow: View {
     let workspace: SavedWorkspace
     let runtimeState: TerminalRuntimeState?
     let subtitleMode: SubtitleMode
-    /// What the server's last check found wrong with this session's backend.
-    var problem: BackendProblem?
+    let retry: RemuxRootModel.SessionRetry?
     /// Why the session can't be opened, as the server's newest list says.
     var unavailableReason: String?
+    /// A Herdr core space's most urgent agent, while its computer's agents are followed.
+    var agentDot: HerdrCoreAgentStore.Dot?
+
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        // At accessibility sizes the state goes under the line, whole, rather than squeezing the name and breaking.
+        let stateBelow = typeSize.isAccessibilitySize
         HStack(spacing: 12) {
             SessionBackendLogo(backend: workspace.backend)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(workspace.sessionName)
-                    .font(.headline)
-                    .lineLimit(1)
+                SessionRowName(name: workspace.sessionName, agentDot: agentDot)
 
-                subtitle
+                SessionRowSubtitle(retry: retry) { subtitle }
+
+                if stateBelow, let runtimeState {
+                    TerminalRuntimeStateIndicator(state: runtimeState)
+                }
             }
 
             Spacer()
 
-            if let runtimeState {
+            if !stateBelow, let runtimeState {
+                // Whole: the name gives way.
                 TerminalRuntimeStateIndicator(state: runtimeState)
+                    .fixedSize()
             }
 
             if unavailableReason == nil {
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
+                SessionRowAccessory(retry: retry)
             }
         }
         .padding(.vertical, 2)
@@ -2057,52 +2359,47 @@ private struct SessionLibraryRow: View {
         .accessibilityElement(children: .combine)
     }
 
+    /// One run of text, as a found session's line is, led by the kind's word. VoiceOver hears the line without the word:
+    /// the icon says the kind.
     @ViewBuilder
     private var subtitle: some View {
         if let unavailableReason {
-            Text("Unavailable: \(unavailableReason)")
+            let line = "Unavailable: \(unavailableReason)"
+            Text(workspace.backend.rowLine([line]))
                 .font(.footnote)
                 .foregroundStyle(.secondary)
-                .lineLimit(2)
-        } else if let problem {
-            // Wraps rather than truncates: beside a session's state, "Set path" would be cut off.
-            Text(problem.sessionRowLine(for: workspace.backend))
-                .font(.footnote)
-                .foregroundStyle(.orange)
-                .lineLimit(2)
+                .rowLineLimit(2)
+                .accessibilityLabel(line)
         } else {
-            lastOpenedSubtitle
+            let lastOpened = SessionLastOpenedText.value(for: workspace.lastOpenedAt)
+            let parts = subtitleMode == .serverAndLastOpened ? [server.displayName, lastOpened] : [lastOpened]
+            Text(workspace.backend.rowLine(parts))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .rowLineLimit(1)
+                .accessibilityLabel(parts.joined(separator: ", "))
         }
     }
+}
 
-    @ViewBuilder
-    private var lastOpenedSubtitle: some View {
-        switch subtitleMode {
-        case .serverAndLastOpened:
-            HStack(spacing: 4) {
-                Text(server.displayName)
-                Text("·")
-                    .accessibilityHidden(true)
-                SessionLastOpenedText(date: workspace.lastOpenedAt)
-            }
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-
-        case .lastOpenedOnly:
-            SessionLastOpenedText(date: workspace.lastOpenedAt)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
+private struct OfflineNotice: View {
+    var body: some View {
+        Label("You’re Offline", systemImage: "wifi.slash")
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(Color(uiColor: .label).opacity(0.75))
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+            .background(LibraryHomePalette.background)
+            .accessibilityIdentifier("library.offline")
     }
 }
 
 private struct ServerLibraryRow: View {
     let server: SavedServer
-    let sessionCount: Int
-    let connectedSessionCount: Int
-    let latestWorkspace: SavedWorkspace?
+    let summary: String
+    let status: String?
+    let checking: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -2117,43 +2414,31 @@ private struct ServerLibraryRow: View {
                     .font(.headline)
                     .lineLimit(1)
 
-                Text(
-                    server.displayAddress + " · " + serverSummary(
-                        sessionCount: sessionCount,
-                        connectedSessionCount: connectedSessionCount,
-                        latestWorkspace: nil
-                    )
-                )
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+                if !summary.isEmpty {
+                    Text(summary)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .rowLineLimit(1)
+                }
+                if typeSize.isAccessibilitySize { indicator }
             }
-
             Spacer(minLength: 0)
+            if !typeSize.isAccessibilitySize {
+                indicator.fixedSize().frame(minHeight: summary.isEmpty ? 30 : 42)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
-}
 
-private func serverSummary(
-    sessionCount: Int,
-    connectedSessionCount: Int,
-    latestWorkspace: SavedWorkspace?
-) -> String {
-    var parts = [
-        "\(sessionCount) \(sessionCount == 1 ? "session" : "sessions")"
-    ]
-
-    if connectedSessionCount > 0 {
-        parts.append("\(connectedSessionCount) connected")
+    @ViewBuilder
+    private var indicator: some View {
+        if let status {
+            Text(status).font(.subheadline).foregroundStyle(.secondary)
+        } else if checking {
+            ProgressView().controlSize(.small).accessibilityLabel("Checking for sessions")
+        }
     }
-
-    if let latestWorkspace {
-        parts.append("latest \(latestWorkspace.sessionName)")
-    }
-
-    return parts.joined(separator: " · ")
 }
 
 private struct TerminalSettingsView: View {
@@ -2272,6 +2557,20 @@ private struct TerminalSettingsView: View {
             }
 
             Section {
+                Toggle("Allow programs to copy", isOn: allowProgramsToCopyBinding)
+                    .tint(.accentColor)
+                    .accessibilityIdentifier("settings.allow-programs-to-copy")
+            } header: {
+                Text("Clipboard")
+            } footer: {
+                Text(
+                    "In Herdr sessions, text a program on the computer copies goes to this device's clipboard. "
+                        + "Programs can never read the clipboard."
+                )
+            }
+            .libraryHomeListRowSurface()
+
+            Section {
                 Toggle("Allow older RSA host keys", isOn: allowInsecureRSAHostKeysBinding)
                     .tint(.accentColor)
                     .accessibilityIdentifier("settings.allow-insecure-rsa")
@@ -2367,6 +2666,16 @@ private struct TerminalSettingsView: View {
             get: { settings.vibratesForKeysAndButtons },
             set: { value in
                 settings.vibratesForKeysAndButtons = value
+                sourceSettings = settings
+            }
+        )
+    }
+
+    private var allowProgramsToCopyBinding: Binding<Bool> {
+        Binding(
+            get: { settings.allowProgramsToCopy },
+            set: { value in
+                settings.allowProgramsToCopy = value
                 sourceSettings = settings
             }
         )
@@ -2515,6 +2824,12 @@ struct ConnectionSetupView: View {
     let appendPublicKey: @MainActor (TmuxConnectionDraft, String) async throws -> Void
     let verifyPublicKeyInstallation: @MainActor (TmuxConnectionDraft) async throws -> Void
     let trustSetupHostKey: @MainActor (SSHHostKeyTrustChallenge) throws -> Void
+    /// The kinds New Session makes on its computer (`RemuxRootModel.newSessionKinds(on:)`).
+    var newSessionKinds = SessionBackend.namedInRemux
+    /// Where Herdr core is one of them: what the sheet says of its session before Start.
+    var herdrCoreStart: HerdrCoreNewSessionStart?
+    /// Why the last Start of a Herdr core session left none.
+    var herdrCoreStartFailure: String?
 
     enum Field: Hashable {
         case displayName
@@ -2638,17 +2953,29 @@ struct ConnectionSetupView: View {
                 Section {
                     if case .newWorkspace = mode {
                         Picker("Kind", selection: backendBinding) {
-                            Text("tmux").tag(SessionBackend.tmux)
-                            Text("Herdr").tag(SessionBackend.herdr)
+                            ForEach(newSessionKinds, id: \.self) { backend in
+                                Text(kindTitle(backend)).tag(backend)
+                            }
                         }
                         .pickerStyle(.segmented)
                         .accessibilityIdentifier("connection.session.kind")
                     }
-                    sessionNameInputRow(title: "Name")
+                    if draft.backend == .herdrCore {
+                        herdrCoreSessionNameInputRow()
+                    } else {
+                        sessionNameInputRow(title: "Name")
+                    }
                 } header: {
                     Text("Session")
                 } footer: {
-                    Text(sessionSectionFooter)
+                    VStack(alignment: .leading, spacing: 8) {
+                        if draft.backend == .herdrCore, let herdrCoreStartFailure {
+                            Label(herdrCoreStartFailure, systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.red)
+                                .accessibilityIdentifier("connection.session.failure")
+                        }
+                        Text(sessionSectionFooter)
+                    }
                 }
                 .connectionSetupListRowSurface(usesLibraryChrome: showsEditableServerFields)
             }
@@ -2833,14 +3160,33 @@ struct ConnectionSetupView: View {
         )
     }
 
+    /// Beside Herdr core, the Herdr TUI is named as such; with two kinds, as before.
+    private func kindTitle(_ backend: SessionBackend) -> String {
+        newSessionKinds.contains(.herdrCore) ? backend.kindName : backend.displayName
+    }
+
+    /// A Herdr core session's name: empty, it is called by its folder, which the field shows.
+    private func herdrCoreSessionNameInputRow() -> some View {
+        textInputRow(
+            title: "Name",
+            placeholder: herdrCoreStart?.name ?? "~",
+            keyPath: \.herdrCoreSessionName,
+            field: .sessionName,
+            validationMessage: nil,
+            submitLabel: .go,
+            accessibilityIdentifier: "connection.session"
+        )
+    }
+
+    /// What Start sends goes before the keyboard does, which holds the main thread for a while.
     private func submitIfPossible() {
         guard canSubmit else {
             Haptic.error()
             return
         }
         Haptic.tap()
-        dismissKeyboard()
         onConnect()
+        dismissKeyboard()
     }
 
     private var canSubmit: Bool {
@@ -2853,6 +3199,10 @@ struct ConnectionSetupView: View {
                 return true
             }
             return false
+
+        case .newWorkspace where draft.backend == .herdrCore:
+            // Nothing is required: an unnamed one is called by its folder.
+            return true
 
         case .newWorkspace(let serverID):
             if case .valid = TmuxConnectionDraftValidator.validateWorkspace(
@@ -2979,6 +3329,12 @@ struct ConnectionSetupView: View {
                 "Names a tmux session on this server. Reuse a name to attach to an existing session."
             case .herdr:
                 "Letters, numbers, dots, underscores and hyphens, up to 64 characters. Opens the Herdr session with this name, and starts it if it isn't running."
+            case .herdrCore:
+                if let folder = herdrCoreStart?.folder {
+                    "Starts a terminal in \(folder), the folder you’re in."
+                } else {
+                    "Starts a terminal in your home folder."
+                }
             }
             guard let problem = backendProblems[draft.backend] else { return naming }
             let note = [problem.message(for: draft.backend), problem.detail].compactMap { $0 }

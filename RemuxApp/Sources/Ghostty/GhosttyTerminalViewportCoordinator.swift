@@ -111,6 +111,13 @@ struct GhosttyTerminalViewportCoordinator: Equatable {
         return Self.isUsable(normalizedSize) ? normalizedSize : lastStableSize
     }
 
+    /// The size the terminal was given, which a release compares the size after it with: its effective size, and none
+    /// before its first stable size. A hold that began before then, as a sheet's over a session that opens under it,
+    /// so ends by giving the terminal its first size, which it may need before it attaches.
+    private func appliedSize(liveSize: CGSize) -> CGSize {
+        Self.isUsable(lastStableSize) ? effectiveSize(liveSize: liveSize) : lastStableSize
+    }
+
     @discardableResult
     mutating func observeLiveSize(_ size: CGSize) -> GhosttyTerminalViewportLiveSizeObservation {
         updateLiveSize(size, reconcilesStoredSize: false)
@@ -203,12 +210,12 @@ struct GhosttyTerminalViewportCoordinator: Equatable {
         liveSize: CGSize,
         releasePolicy: ReleasePolicy = .adoptLatestLive
     ) -> GhosttyTerminalViewportGeometryHoldEffect {
-        let previousEffectiveSize = effectiveSize(liveSize: liveSize)
         if isActive {
             holdReasons.insert(reason)
             freeze(using: liveSize)
             return .hold(effectiveSize: effectiveSize(liveSize: liveSize))
         } else {
+            let previousEffectiveSize = appliedSize(liveSize: liveSize)
             removeHold(reason, liveSize: liveSize, releasePolicy: releasePolicy)
             return .release(previousEffectiveSize: previousEffectiveSize)
         }
@@ -247,7 +254,7 @@ struct GhosttyTerminalViewportCoordinator: Equatable {
         liveSize: CGSize,
         releasePolicy: ReleasePolicy
     ) -> GhosttyTerminalViewportTopologyRefocusEffect {
-        let previousEffectiveSize = effectiveSize(liveSize: liveSize)
+        let previousEffectiveSize = appliedSize(liveSize: liveSize)
         removeHold(.topologyRefocus, liveSize: liveSize, releasePolicy: releasePolicy)
         return .release(previousEffectiveSize: previousEffectiveSize)
     }
@@ -255,7 +262,7 @@ struct GhosttyTerminalViewportCoordinator: Equatable {
     @discardableResult
     mutating func cancelTopologyRefocus(liveSize: CGSize) -> GhosttyTerminalViewportTopologyRefocusEffect {
         guard isTopologyRefocusActive else { return .inactive }
-        let previousEffectiveSize = effectiveSize(liveSize: liveSize)
+        let previousEffectiveSize = appliedSize(liveSize: liveSize)
         removeHold(.topologyRefocus, liveSize: liveSize, releasePolicy: .adoptLatestLive)
         return .release(previousEffectiveSize: previousEffectiveSize)
     }

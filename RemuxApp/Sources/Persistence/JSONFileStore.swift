@@ -23,7 +23,8 @@ enum JSONFileStoreError: LocalizedError, Sendable {
     }
 }
 
-actor JSONFileStore<Record: Codable & Sendable> {
+/// The repository actor owns its stores. A read, edit and save run in one turn of that actor.
+struct JSONFileStore<Record: Codable> {
     private let fileURL: URL
     private let fileManager: FileManager
     private let encoder: JSONEncoder

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ActiveSessionSwitcherItem: Identifiable, Equatable {
     let id: SavedWorkspace.ID
+    let session: RemoteSessionIdentity
     let backend: SessionBackend
     let sessionName: String
     let serverName: String
@@ -22,6 +23,8 @@ struct RemoteSessionIdentity: Hashable {
 
 struct AvailableSessionSwitcherItem: Identifiable, Equatable {
     let id: RemoteSessionIdentity
+    /// As shown: a tmux or Herdr session's name, or a Herdr core space's, which can repeat and change.
+    let name: String
     let serverName: String
     /// Herdr lists stopped sessions too; opening one starts it.
     let isRunning: Bool
@@ -31,6 +34,7 @@ struct AvailableSessionSwitcherItem: Identifiable, Equatable {
 
 struct RecentSessionSwitcherItem: Identifiable, Equatable {
     let id: SavedWorkspace.ID
+    let session: RemoteSessionIdentity
     let backend: SessionBackend
     let sessionName: String
     let serverName: String
@@ -45,8 +49,8 @@ struct SessionSwitcherProjection: Equatable {
     let activeSessions: [ActiveSessionSwitcherItem]
     let availableSessions: [AvailableSessionSwitcherItem]
     let recentSessions: [RecentSessionSwitcherItem]
-    /// Servers none of whose sessions could be listed: a host key to review, or a failed check.
-    let uncheckedServerIDs: Set<SavedServer.ID>
+    /// One computer's specific failure, or a count when several could not be checked.
+    let discoveryFailureMessage: String?
 
     var inlineAvailableSessions: [AvailableSessionSwitcherItem] {
         Array(availableSessions.prefix(Self.maximumInlineAvailableSessionCount))
@@ -71,6 +75,7 @@ struct SessionSwitcherProjection: Equatable {
             .map { session in
                 ActiveSessionSwitcherItem(
                     id: session.id,
+                    session: RemoteSessionIdentity(serverID: session.target.server.id, locator: session.target.locator),
                     backend: session.target.workspace.backend,
                     sessionName: session.target.workspace.sessionName,
                     serverName: session.target.server.displayName,
@@ -110,6 +115,7 @@ struct SessionSwitcherProjection: Equatable {
                 }
                 return RecentSessionSwitcherItem(
                     id: workspace.id,
+                    session: identity,
                     backend: workspace.backend,
                     sessionName: workspace.sessionName,
                     serverName: server.displayName,
@@ -121,31 +127,43 @@ struct SessionSwitcherProjection: Equatable {
         self.availableSessions = snapshot.servers
             .flatMap { server in
                 let discovery = discoveries[server.id] ?? .idle
-                return [SessionBackend.tmux, .herdr]
+                // By name; between equal names, by kind in this order, then as the kind listed them.
+                let backends = ServerSessionDiscovery.backends
+                return backends
                     .flatMap { backend in
                         discovery[backend].sessions.map { session in
-                            let locator = SessionLocator(backend: backend, name: session.name)
+                            let locator = session.locator(on: backend)
                             return AvailableSessionSwitcherItem(
                                 id: RemoteSessionIdentity(serverID: server.id, locator: locator),
+                                name: session.name,
                                 serverName: server.displayName,
                                 isRunning: session.isRunning,
                                 unavailableReason: discovery.unavailableReason(of: locator)
                             )
                         }
                     }
+                    .enumerated()
                     .sorted { lhs, rhs in
-                        let order = lhs.id.locator.name.localizedStandardCompare(rhs.id.locator.name)
+                        let order = lhs.element.name.localizedStandardCompare(rhs.element.name)
                         guard order == .orderedSame else { return order == .orderedAscending }
-                        return lhs.id.locator.backend == .tmux && rhs.id.locator.backend == .herdr
+                        let kinds = (
+                            backends.firstIndex(of: lhs.element.id.locator.backend) ?? 0,
+                            backends.firstIndex(of: rhs.element.id.locator.backend) ?? 0
+                        )
+                        return kinds.0 != kinds.1 ? kinds.0 < kinds.1 : lhs.offset < rhs.offset
                     }
+                    .map(\.element)
             }
             .filter {
                 !activeIdentities.contains($0.id) && !recentIdentities.contains($0.id)
             }
 
-        self.uncheckedServerIDs = Set(snapshot.servers.compactMap { server in
-            (discoveries[server.id] ?? .idle).notices.isServerUnchecked ? server.id : nil
-        })
+        let failures = snapshot.servers.compactMap { server in
+            discoveries[server.id]?.notices.checkMessage(serverName: server.displayName)
+        }
+        discoveryFailureMessage = failures.count > 1
+            ? "Couldn’t check sessions on \(failures.count) servers"
+            : failures.first
     }
 
     static func orderedServers(
@@ -174,7 +192,12 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
     let onSelectActiveSession: (SavedWorkspace.ID) -> Void
     let onResumeSession: (SavedWorkspace.ID) -> Void
     let onResumeAvailableSession: (SavedServer.ID, SessionLocator) -> Void
-    let onDisconnectSession: (SavedWorkspace.ID) -> Void
+    /// What a session's row offers (`SessionRowActions`), and what doing one does; Rename is the sheet's own.
+    let rowActions: (SessionRow) -> SessionRowActions
+    let onRowAction: (SessionRowAction, SessionRow) -> Void
+    /// What Delete asks, or why it didn't end a session, until answered.
+    let deletePrompt: SessionDeletePrompt?
+    let onAnswerDeletePrompt: (Bool) -> Void
     let isCreatingSession: Bool
     let onCreateSession: (SavedServer.ID) -> Bool
     let onCancelCreateSession: () -> Void
@@ -190,8 +213,16 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
     let herdrWorkspaceCloseConfirmation: (String, SavedWorkspace.ID) -> HerdrCloseConfirmation?
     let onCloseHerdrWorkspace: (HerdrCloseConfirmation, SavedWorkspace.ID) -> Void
     let herdrScreen: (SavedWorkspace.ID) -> HerdrTerminalScreenAdapter?
+    /// What renaming a Herdr core session's space from its row starts with; nil when its row doesn't offer it.
+    let herdrCoreSpaceRenameField: (SavedWorkspace.ID) -> TerminalRenameField?
+    let onRenameHerdrCoreSpace: (String, SavedWorkspace.ID) -> Void
+    let herdrCoreScreen: (SavedWorkspace.ID) -> HerdrCoreTerminalScreenAdapter?
     /// An open Herdr session's agents, which its row follows as they change.
     let herdrAgents: (SavedWorkspace.ID) -> HerdrAgentPresentation?
+    /// An open or saved Herdr core session's space's dot, and a listed one's, while a core session of its computer is
+    /// open (`HerdrCoreAgentStore.computer(_:openIn:)`): core knows every space's agents, open on this phone or not.
+    var herdrCoreAgentDot: (SavedWorkspace.ID) -> HerdrCoreAgentStore.Dot? = { _ in nil }
+    var herdrCoreListedAgentDot: (RemoteSessionIdentity) -> HerdrCoreAgentStore.Dot? = { _ in nil }
 
     @State private var path: [Route] = []
     @State private var showsAllRecentSessions = false
@@ -220,11 +251,12 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
                             AvailableSessionsBrowserView(
                                 sessions: projection.availableSessions,
                                 isRefreshing: isRefreshing,
-                                failureMessage: failedServerNames.isEmpty
-                                    ? nil
-                                    : discoveryFailureMessage,
+                                failureMessage: projection.discoveryFailureMessage,
                                 onRefresh: onRefresh,
-                                onSelect: resumeAvailableSession
+                                onSelect: resumeAvailableSession,
+                                agentDot: herdrCoreListedAgentDot,
+                                rowActions: rowActions,
+                                onRowAction: perform
                             )
                         case .newSession:
                             newSessionContent()
@@ -244,12 +276,19 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
         // only while Start is creating the session, since the setup can't be cancelled until that finishes.
         .interactiveDismissDisabled(isCreatingSession)
         .terminalRenameAlert($renamePrompt, name: $renameName)
-        .ghosttyCloseConfirmationDialog(workspaceCloseQuestion)
+        .ghosttyCloseQuestionAlert(workspaceCloseQuestion)
+        .sessionDeleteAlert(deletePrompt, isActive: true, answer: onAnswerDeletePrompt)
         .overlay(alignment: .bottom) {
-            if let current = projection.activeSessions.first(where: \.isSelected), let screen = herdrScreen(current.id) {
-                HerdrCommandFailureReader(screen: screen)
-                    .padding(.horizontal, 24)
-                    .padding(.bottom, TerminalSelectionSheetLayout.actionBarHeight + 20)
+            if let current = projection.activeSessions.first(where: \.isSelected) {
+                Group {
+                    if let screen = herdrScreen(current.id) {
+                        CommandFailureReader(screen: screen)
+                    } else if let screen = herdrCoreScreen(current.id) {
+                        CommandFailureReader(screen: screen)
+                    }
+                }
+                .padding(.horizontal, 24)
+                .padding(.bottom, TerminalSelectionSheetLayout.actionBarHeight + 20)
             }
         }
         .presentationDetents([.medium, .large])
@@ -305,14 +344,8 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
                                 showsAllRecentSessions.toggle()
                             }
                         } label: {
-                            DisclosureRowLabel(
-                                title: showsAllRecentSessions
-                                    ? "Show fewer"
-                                    : "Show more",
-                                systemImage: showsAllRecentSessions
-                                    ? "chevron.up"
-                                    : "chevron.down"
-                            )
+                            // The sheet's rows: a 28 pt icon and a 12 pt gap before the name.
+                            SessionListExpandLabel(isExpanded: showsAllRecentSessions, nameInset: 28 + 12)
                         }
                         .buttonStyle(.plain)
                         .sessionSwitcherListRow(
@@ -418,7 +451,9 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
     }
 
     private func activeSessionRow(_ session: ActiveSessionSwitcherItem, disclosure: Bool?) -> some View {
-        Button {
+        let row = SessionRow(session: session.session, saved: session.id, editsForm: false)
+        let actions = rowActions(row)
+        return Button {
             if let disclosure {
                 Haptic.tap()
                 withAnimation(.snappy) { herdrDisclosures[session.id] = !disclosure }
@@ -431,26 +466,38 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
             ActiveSessionSwitcherRow(
                 session: session,
                 disclosure: disclosure,
-                agentStatus: herdrAgents(session.id)?.status
+                agentStatus: herdrAgents(session.id)?.status ?? herdrCoreAgentDot(session.id)?.status
             )
         }
         .buttonStyle(.plain)
         .sessionSwitcherListRow(accessibilityIdentifier: "terminal.sessions.active-session")
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            // Red, but not a destructive action: the session keeps running on its server, and a destructive
-            // action has the list take the swiped row out by itself, one row, while a Herdr session leaves
-            // with its workspaces' rows as well and the list then stops the app over the count.
-            Button {
-                Haptic.warning()
-                onDisconnectSession(session.id)
-            } label: {
-                Label("Disconnect", systemImage: "bolt.slash")
-            }
-            .tint(.red)
-            .accessibilityIdentifier("terminal.sessions.disconnect")
+        .contextMenu {
+            SessionRowMenu(actions: actions) { perform($0, on: row) }
         }
+        // No action has the destructive role: it has the list take the swiped row out by itself, one row, while a
+        // Herdr session leaves with its workspaces' rows as well and the list then stops the app over the count.
+        .sessionRowActions(actions) { perform($0, on: row) }
         .accessibilityAction(named: Text("Disconnect from Remux")) {
-            onDisconnectSession(session.id)
+            perform(.disconnect, on: row)
+        }
+    }
+
+    /// A row's action: Rename asks for the name here, over the sheet; the others are the app's.
+    private func perform(_ action: SessionRowAction, on row: SessionRow) {
+        switch action {
+        case .rename:
+            guard let id = row.saved, let field = herdrCoreSpaceRenameField(id) else { return }
+            Haptic.tap()
+            renameName = field.name
+            renamePrompt = TerminalRenamePrompt(
+                title: "Rename Session", placeholder: field.placeholder, allowsEmpty: field.allowsEmpty
+            ) { name in onRenameHerdrCoreSpace(name, id) }
+        case .disconnect, .delete:
+            Haptic.warning()
+            onRowAction(action, row)
+        case .edit, .remove:
+            Haptic.tap()
+            onRowAction(action, row)
         }
     }
 
@@ -548,11 +595,14 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
         Button {
             resumeAvailableSession(session)
         } label: {
-            AvailableSessionSwitcherRow(session: session)
+            AvailableSessionSwitcherRow(session: session, agentDot: herdrCoreListedAgentDot(session.id))
         }
         .buttonStyle(.plain)
         .disabled(session.unavailableReason != nil)
         .sessionSwitcherListRow(accessibilityIdentifier: "terminal.sessions.available-session")
+        .sessionRowActions(rowActions(SessionRow(session: session.id, editsForm: false))) {
+            perform($0, on: SessionRow(session: session.id, editsForm: false))
+        }
     }
 
     private var availableSessionsBrowserRow: some View {
@@ -611,11 +661,16 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
             dismiss()
             onResumeSession(session.id)
         } label: {
-            RecentSessionSwitcherRow(session: session)
+            RecentSessionSwitcherRow(session: session, agentDot: herdrCoreAgentDot(session.id))
         }
         .buttonStyle(.plain)
         .disabled(session.unavailableReason != nil)
         .sessionSwitcherListRow(accessibilityIdentifier: "terminal.sessions.recent-session")
+        .sessionRowActions(rowActions(recentRow(session))) { perform($0, on: recentRow(session)) }
+    }
+
+    private func recentRow(_ session: RecentSessionSwitcherItem) -> SessionRow {
+        SessionRow(session: session.session, saved: session.id, isRecent: true, editsForm: false)
     }
 
     private var newSessionAction: (() -> Void)? {
@@ -641,12 +696,6 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
         servers.contains { (discoveries[$0.id] ?? .idle).isLoading }
     }
 
-    private var failedServerNames: [String] {
-        servers.compactMap { server in
-            projection.uncheckedServerIDs.contains(server.id) ? server.displayName : nil
-        }
-    }
-
     private var hasUndiscoveredServer: Bool {
         servers.contains { (discoveries[$0.id] ?? .idle).hasIdleBackend }
     }
@@ -658,7 +707,7 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
                 "Looking for sessions…",
                 systemImage: "arrow.clockwise"
             )
-        } else if !failedServerNames.isEmpty {
+        } else if let discoveryFailureMessage = projection.discoveryFailureMessage {
             discoveryStatusRow(
                 discoveryFailureMessage,
                 systemImage: "exclamationmark.triangle"
@@ -685,13 +734,6 @@ struct SessionSwitcherView<NewSessionContent: View>: View {
             .foregroundStyle(TerminalSelectionSheetPalette.secondary)
             .listRowBackground(Color.clear)
     }
-
-    private var discoveryFailureMessage: String {
-        if failedServerNames.count == 1, let serverName = failedServerNames.first {
-            return "Couldn’t check sessions on \(serverName)"
-        }
-        return "Couldn’t check sessions on \(failedServerNames.count) servers"
-    }
 }
 
 struct SessionSwitcherSectionHeader: View {
@@ -715,9 +757,9 @@ private struct HerdrOutlineReader<Content: View>: View {
     }
 }
 
-/// Workspace commands leave Sessions open, so it observes the same notice as the terminal and its pickers.
-private struct HerdrCommandFailureReader: View {
-    @ObservedObject var screen: HerdrTerminalScreenAdapter
+/// Workspace and space commands leave Sessions open, so it observes the same notice as the terminal and its pickers.
+private struct CommandFailureReader<Screen: GhosttyTerminalScreenModeling & ObservableObject>: View {
+    @ObservedObject var screen: Screen
 
     var body: some View {
         if case .commandFailure(let message) = screen.terminalScreenPresentationProjection.statusOverlay {
@@ -733,6 +775,8 @@ private struct ActiveSessionSwitcherRow: View {
     let disclosure: Bool?
     /// The session's most urgent agent, for a session that reports agents.
     let agentStatus: TerminalAgentStatus?
+
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         HStack(spacing: 12) {
@@ -755,18 +799,7 @@ private struct ActiveSessionSwitcherRow: View {
                     }
                 }
 
-                HStack(spacing: 6) {
-                    Text(session.serverName)
-                        .lineLimit(1)
-
-                    Text("·")
-                        .accessibilityHidden(true)
-
-                    TerminalRuntimeStateIndicator(state: session.runtimeState)
-                }
-                .font(.footnote)
-                .foregroundStyle(TerminalSelectionSheetPalette.secondary)
-                .lineLimit(1)
+                line
             }
 
             Spacer(minLength: 8)
@@ -794,11 +827,37 @@ private struct ActiveSessionSwitcherRow: View {
         .accessibilityAddTraits(session.isSelected ? [.isSelected, .isButton] : .isButton)
     }
 
+    /// The kind's word and the computer, then the session's state, whole: a long computer name gives way. At
+    /// accessibility sizes the line wraps and the state goes under it, as on Home.
+    @ViewBuilder
+    private var line: some View {
+        let text = Text(session.backend.rowLine([session.serverName]))
+        if typeSize.isAccessibilitySize {
+            text
+                .font(.footnote)
+                .foregroundStyle(TerminalSelectionSheetPalette.secondary)
+            TerminalRuntimeStateIndicator(state: session.runtimeState)
+        } else {
+            HStack(spacing: 0) {
+                text
+                    .lineLimit(1)
+                Group {
+                    Text(" · ")
+                        .accessibilityHidden(true)
+                    TerminalRuntimeStateIndicator(state: session.runtimeState)
+                }
+                .fixedSize()
+            }
+            .font(.footnote)
+            .foregroundStyle(TerminalSelectionSheetPalette.secondary)
+        }
+    }
+
     private var accessibilityLabel: String {
         let status = TerminalRuntimeStatusPresentation.projection(for: session.runtimeState).label
         let agent = agentStatus.map { ", agent \($0.word)" } ?? ""
         let current = session.isSelected ? ", current session" : ""
-        return "\(session.sessionName), \(session.serverName), \(status)\(agent)\(current)"
+        return "\(session.sessionName), \(session.backend.kindName), \(session.serverName), \(status)\(agent)\(current)"
     }
 }
 
@@ -867,10 +926,12 @@ private struct HerdrWorkspaceSwitcherRow: View {
 private struct AvailableSessionSwitcherRow: View {
     let session: AvailableSessionSwitcherItem
     var showsServerName = true
+    /// A Herdr core space's most urgent agent.
+    var agentDot: HerdrCoreAgentStore.Dot?
 
-    /// The logo tells tmux from Herdr; a Herdr session can be listed while stopped, or unavailable, as
-    /// Herdr's own list says.
-    private var detail: String? {
+    /// The logo tells the kind, and so does the word leading the line; a Herdr session can be listed while stopped, or
+    /// unavailable, as Herdr's own list says.
+    private var parts: [String] {
         var parts: [String] = []
         if session.unavailableReason != nil {
             parts.append("Unavailable")
@@ -880,26 +941,24 @@ private struct AvailableSessionSwitcherRow: View {
         if showsServerName {
             parts.append(session.serverName)
         }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        return parts
     }
 
     var body: some View {
+        let backend = session.id.locator.backend
         HStack(spacing: 12) {
-            SessionBackendLogo(backend: session.id.locator.backend, size: 28)
+            SessionBackendLogo(backend: backend, size: 28)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(session.id.locator.name)
-                    .font(.headline)
+                SessionRowName(name: session.name, agentDot: agentDot)
                     .foregroundStyle(TerminalSelectionSheetPalette.primary)
-                    .lineLimit(1)
                     .truncationMode(.middle)
 
-                if let detail {
-                    Text(detail)
-                        .font(.footnote)
-                        .foregroundStyle(TerminalSelectionSheetPalette.secondary)
-                        .lineLimit(1)
-                }
+                // A row with nothing else to say carries the kind's word alone.
+                Text(backend.rowLine(parts))
+                    .font(.footnote)
+                    .foregroundStyle(TerminalSelectionSheetPalette.secondary)
+                    .rowLineLimit(1)
 
                 if let reason = session.unavailableReason {
                     Text(reason)
@@ -915,7 +974,8 @@ private struct AvailableSessionSwitcherRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
-            ([session.id.locator.name, session.id.locator.backend.displayName] + [detail, session.unavailableReason].compactMap { $0 })
+            ([session.name, backend.kindName] + parts
+                + [session.unavailableReason, agentDot.map { "agent \($0.status.word)" }].compactMap { $0 })
                 .joined(separator: ", ")
         )
         .accessibilityValue(session.unavailableReason == nil ? "Available" : "")
@@ -926,37 +986,27 @@ private struct AvailableSessionSwitcherRow: View {
 
 private struct RecentSessionSwitcherRow: View {
     let session: RecentSessionSwitcherItem
+    /// A Herdr core space's most urgent agent.
+    var agentDot: HerdrCoreAgentStore.Dot?
 
     var body: some View {
         HStack(spacing: 12) {
             SessionBackendLogo(backend: session.backend, size: 28)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(session.sessionName)
-                    .font(.headline)
+                SessionRowName(name: session.sessionName, agentDot: agentDot)
                     .foregroundStyle(TerminalSelectionSheetPalette.primary)
-                    .lineLimit(1)
                     .truncationMode(.middle)
 
-                HStack(spacing: 6) {
-                    if session.unavailableReason != nil {
-                        Text("Unavailable")
-
-                        Text("·")
-                            .accessibilityHidden(true)
-                    }
-
-                    Text(session.serverName)
-                        .lineLimit(1)
-
-                    Text("·")
-                        .accessibilityHidden(true)
-
-                    SessionLastOpenedText(date: session.lastOpenedAt)
-                }
+                Text(
+                    session.backend.rowLine(
+                        (session.unavailableReason == nil ? [] : ["Unavailable"])
+                            + [session.serverName, SessionLastOpenedText.value(for: session.lastOpenedAt)]
+                    )
+                )
                 .font(.footnote)
                 .foregroundStyle(TerminalSelectionSheetPalette.secondary)
-                .lineLimit(1)
+                .rowLineLimit(1)
 
                 if let reason = session.unavailableReason {
                     Text(reason)
@@ -972,7 +1022,9 @@ private struct RecentSessionSwitcherRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
-            ([session.sessionName, session.serverName] + [session.unavailableReason.map { "Unavailable, \($0)" }].compactMap { $0 })
+            ([session.sessionName, session.backend.kindName, session.serverName]
+                + [session.unavailableReason.map { "Unavailable, \($0)" }, agentDot.map { "agent \($0.status.word)" }]
+                .compactMap { $0 })
                 .joined(separator: ", ")
         )
         .accessibilityValue(SessionLastOpenedText.value(for: session.lastOpenedAt))
@@ -981,13 +1033,8 @@ private struct RecentSessionSwitcherRow: View {
     }
 }
 
-struct SessionLastOpenedText: View {
-    let date: Date
-
-    var body: some View {
-        Text(Self.value(for: date))
-    }
-
+/// When a saved session was last opened, as its row says it.
+enum SessionLastOpenedText {
     static func value(for date: Date, relativeTo referenceDate: Date = Date()) -> String {
         let elapsed = referenceDate.timeIntervalSince(date)
         if elapsed >= 0, elapsed < 60 {
@@ -1013,6 +1060,9 @@ private struct AvailableSessionsBrowserView: View {
     let failureMessage: String?
     let onRefresh: () -> Void
     let onSelect: (AvailableSessionSwitcherItem) -> Void
+    let agentDot: (RemoteSessionIdentity) -> HerdrCoreAgentStore.Dot?
+    let rowActions: (SessionRow) -> SessionRowActions
+    let onRowAction: (SessionRowAction, SessionRow) -> Void
 
     @State private var query = ""
 
@@ -1037,7 +1087,8 @@ private struct AvailableSessionsBrowserView: View {
                             } label: {
                                 AvailableSessionSwitcherRow(
                                     session: session,
-                                    showsServerName: false
+                                    showsServerName: false,
+                                    agentDot: agentDot(session.id)
                                 )
                             }
                             .buttonStyle(.plain)
@@ -1045,6 +1096,9 @@ private struct AvailableSessionsBrowserView: View {
                             .sessionSwitcherListRow(
                                 accessibilityIdentifier: "terminal.sessions.available-result"
                             )
+                            .sessionRowActions(rowActions(SessionRow(session: session.id, editsForm: false))) {
+                                onRowAction($0, SessionRow(session: session.id, editsForm: false))
+                            }
                         }
                     } header: {
                         SessionSwitcherSectionHeader(title: group.serverName)
@@ -1090,7 +1144,7 @@ private struct AvailableSessionsBrowserView: View {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !term.isEmpty else { return sessions }
         return sessions.filter {
-            $0.id.locator.name.localizedCaseInsensitiveContains(term)
+            $0.name.localizedCaseInsensitiveContains(term)
                 || $0.serverName.localizedCaseInsensitiveContains(term)
         }
     }

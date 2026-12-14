@@ -20,7 +20,8 @@ Remux connects to your servers over SSH and attaches to the tmux and herdr sessi
 
 ## Features
 
-- **Sessions**: Attach to the tmux and herdr sessions running on your servers, or start new ones. Remux stays connected to several servers at once.
+- **Sessions**: Attach to tmux or Herdr TUI sessions on your servers, or start new ones. Remux stays connected to several servers at once.
+- **Herdr Core**: Open a space as a session with its own tabs and panes. Standalone terminals appear separately in the session list.
 - **Windows and tabs**: Swipe to the next window or herdr tab, or open the list from the toolbar and pick one.
 - **Panes**: A window with several panes shows one at a time by default, and the pane map lets you switch, split or zoom out.
 - **Agents**: With herdr, the Agents list puts the agents that need you first, across all your sessions. A banner tells you when one is waiting.
@@ -34,7 +35,7 @@ Remux connects to your servers over SSH and attaches to the tmux and herdr sessi
 ## Requirements
 
 - An iPhone with iOS 18 or later
-- A server you can reach over SSH, with tmux 3.1 or later, or herdr 0.9.3 or later
+- A server you can reach over SSH with tmux 3.1+, Herdr TUI 0.9.3+ or Herdr Core 0.1.11+. Closing Herdr Core sessions requires 0.1.13+.
 
 ## Install
 

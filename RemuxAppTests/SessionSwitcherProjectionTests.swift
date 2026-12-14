@@ -43,6 +43,35 @@ final class SessionSwitcherProjectionTests: XCTestCase {
         XCTAssertEqual(projection.availableSessions.map(\.isRunning), [false, true, true, true])
     }
 
+    /// Herdr core's spaces join the list by name, each its own row even where names repeat, after a tmux and a
+    /// Herdr session of the same name; they're listed, and not offered.
+    func testHerdrCoreSpacesAreListedByNameAndNotOffered() {
+        let server = makeServer(name: "Mini")
+        func space(_ id: String, _ name: String) -> DiscoveredSession {
+            DiscoveredSession(name: name, isRunning: true, core: HerdrCoreSessionID(core: "c0re", place: .space(id)))
+        }
+        var discovery = loadedDiscovery(["work"], herdr: [DiscoveredSession(name: "work", isRunning: true)])
+        discovery.herdrCore = SessionDiscoveryState.idle.finishingRefresh(with: SessionListing(
+            executablePath: "herdr-core",
+            sessions: [space("s2", "work"), space("s1", "api"), space("s3", "work")]
+        ))
+        let projection = SessionSwitcherProjection(
+            snapshot: snapshot(servers: [server], workspaces: []),
+            activeSessions: [],
+            discoveries: [server.id: discovery],
+            selectedSessionID: nil
+        )
+        XCTAssertEqual(projection.availableSessions.map(\.name), ["api", "work", "work", "work", "work"])
+        XCTAssertEqual(projection.availableSessions.map(\.id.locator), [
+            SessionLocator(core: HerdrCoreSessionID(core: "c0re", place: .space("s1"))),
+            SessionLocator(backend: .tmux, name: "work"),
+            SessionLocator(backend: .herdr, name: "work"),
+            SessionLocator(core: HerdrCoreSessionID(core: "c0re", place: .space("s2"))),
+            SessionLocator(core: HerdrCoreSessionID(core: "c0re", place: .space("s3"))),
+        ])
+        XCTAssertEqual(projection.availableSessions.map(\.unavailableReason), [nil, nil, nil, nil, nil])
+    }
+
     /// A Herdr session Herdr can't reach is listed with its reason, so the sheet shows it unavailable.
     func testAnUnreachableHerdrSessionIsListedWithItsReason() {
         let server = makeServer(name: "Mini")
@@ -91,7 +120,7 @@ final class SessionSwitcherProjectionTests: XCTestCase {
     /// where a Herdr session is saved, leaves the server's tmux sessions listed.
     func testOnlyAServerNoneOfWhoseSessionsCouldBeListedIsUnchecked() {
         let herdrMissing = makeServer(name: "Herdr Missing")
-        let unreachable = makeServer(name: "Unreachable")
+        let unreachable = makeServer(name: "Mac mini")
         let saved = SavedWorkspace(serverID: herdrMissing.id, backend: .herdr, sessionName: "default")
         var missing = loadedDiscovery(["main"])
         missing.herdr = SessionDiscoveryState.idle.failingRefresh(problem: .notFound)
@@ -100,11 +129,43 @@ final class SessionSwitcherProjectionTests: XCTestCase {
             activeSessions: [],
             discoveries: [
                 herdrMissing.id: missing,
-                unreachable.id: ServerSessionDiscovery.idle.mapping { $0.failingRefresh() },
+                unreachable.id: ServerSessionDiscovery.idle.mappingRefreshed { $0.failingRefresh(checkFailure: .unreachable) },
             ],
             selectedSessionID: nil
         )
-        XCTAssertEqual(projection.uncheckedServerIDs, [unreachable.id])
+        XCTAssertEqual(projection.discoveryFailureMessage, "Can’t reach Mac mini.")
+    }
+
+    func testSwitcherExplainsOneFailureAndSummarizesSeveralUntilRecovery() {
+        let mini = makeServer(name: "Mini")
+        let studio = makeServer(name: "Studio")
+        func message(_ discoveries: [SavedServer.ID: ServerSessionDiscovery]) -> String? {
+            SessionSwitcherProjection(
+                snapshot: snapshot(servers: [mini, studio], workspaces: []),
+                activeSessions: [],
+                discoveries: discoveries,
+                selectedSessionID: nil
+            ).discoveryFailureMessage
+        }
+        let failed = ServerSessionDiscovery.idle.mappingRefreshed { $0.failingRefresh() }
+        let signIn = ServerSessionDiscovery.idle.mappingRefreshed { $0.failingRefresh(checkFailure: .signIn) }
+        let settings = ServerSessionDiscovery.idle.mappingRefreshed { $0.failingRefresh(checkFailure: .settings) }
+        XCTAssertEqual(message([mini.id: failed]), "Couldn’t connect to Mini.")
+        XCTAssertEqual(message([mini.id: signIn]), "Sign in to Mini.")
+        XCTAssertEqual(message([studio.id: settings]), "Check the settings for Studio.")
+        XCTAssertEqual(message([mini.id: failed, studio.id: settings]), "Couldn’t check sessions on 2 servers")
+        XCTAssertNil(message([mini.id: loadedDiscovery([]), studio.id: loadedDiscovery([])]))
+    }
+
+    /// Every row leads its line with its kind's word, short beside the kind's icon, and VoiceOver hears the kind's full
+    /// name.
+    func testRowsLeadWithTheirKindsWord() {
+        let kinds: [SessionBackend] = [.tmux, .herdr, .herdrCore]
+        XCTAssertEqual(kinds.map(\.rowWord), ["tmux", "TUI", "Core"])
+        XCTAssertEqual(kinds.map(\.kindName), ["tmux", "Herdr TUI", "Herdr Core"])
+        XCTAssertEqual(SessionBackend.herdrCore.rowLine(["Opened 1h ago"]), "Core · Opened 1h ago")
+        XCTAssertEqual(SessionBackend.tmux.rowLine(["Mac mini", "Opened 3d ago"]), "tmux · Mac mini · Opened 3d ago")
+        XCTAssertEqual(SessionBackend.herdr.rowLine([]), "TUI", "A row with nothing else to say")
     }
 
     @MainActor
@@ -440,6 +501,7 @@ final class SessionSwitcherProjectionTests: XCTestCase {
     ) -> ActiveSessionSwitcherItem {
         ActiveSessionSwitcherItem(
             id: UUID(),
+            session: RemoteSessionIdentity(serverID: UUID(), locator: SessionLocator(backend: backend, name: sessionName)),
             backend: backend,
             sessionName: sessionName,
             serverName: serverName,
@@ -487,12 +549,12 @@ final class SessionSwitcherProjectionTests: XCTestCase {
         )
         XCTAssertEqual(
             projection.entries.map(\.session.id),
-            [devbox.id, training.id, laptop.id, devbox.id, devbox.id, laptop.id]
+            [devbox.id, training.id, laptop.id, devbox.id, devbox.id, laptop.id].map(HerdrAgentSource.session)
         )
         XCTAssertEqual(panes(projection.entries), ["w1:p3", "w1:p1", "w1:p1", "w1:p1", "w1:p2", "w1:p2"])
         XCTAssertEqual(projection.entries.first?.session.serverName, "devbox")
         XCTAssertNil(projection.entries.first?.session.sessionName, "Herdr's default session isn't named.")
-        let reconnecting = try XCTUnwrap(projection.entries.first { $0.session.id == training.id })
+        let reconnecting = try XCTUnwrap(projection.entries.first { $0.session.id == .session(training.id) })
         XCTAssertEqual(reconnecting.session.serverName, "gpu-box")
         XCTAssertEqual(reconnecting.session.sessionName, "train")
         XCTAssertTrue(reconnecting.session.isStale)
@@ -512,7 +574,7 @@ final class SessionSwitcherProjectionTests: XCTestCase {
         let devboxAgents = HerdrAgentPresentation()
         let trainingAgents = HerdrAgentPresentation()
         let agents = [devbox.id: devboxAgents, training.id: trainingAgents]
-        func sessions() -> [SavedWorkspace.ID] {
+        func sessions() -> [HerdrAgentSource] {
             SessionAgentsProjection(activeSessions: [devbox, training], agents: { agents[$0] }).entries.map(\.session.id)
         }
 
@@ -522,21 +584,21 @@ final class SessionSwitcherProjectionTests: XCTestCase {
             completions: nil,
             now: start + .seconds(1)
         )
-        XCTAssertEqual(sessions(), [training.id, devbox.id])
+        XCTAssertEqual(sessions(), [.session(training.id), .session(devbox.id)])
 
         devboxAgents.project(
             try HerdrSnapshotJSON.twoWorkspaces(revision: 2, agents: [working("w1:p1", stateChange: 2)]),
             completions: nil,
             now: start + .seconds(2)
         )
-        XCTAssertEqual(sessions(), [devbox.id, training.id], "a newer change, though its number is lower")
+        XCTAssertEqual(sessions(), [.session(devbox.id), .session(training.id)], "a newer change, though its number is lower")
 
         trainingAgents.project(
             try HerdrSnapshotJSON.twoWorkspaces(revision: 2, agents: [working("w1:p1", stateChange: 5)]),
             completions: nil,
             now: start + .seconds(3)
         )
-        XCTAssertEqual(sessions(), [devbox.id, training.id], "a snapshot with the same change")
+        XCTAssertEqual(sessions(), [.session(devbox.id), .session(training.id)], "a snapshot with the same change")
 
         let oneSnapshot = HerdrAgentPresentation()
         oneSnapshot.project(
@@ -609,7 +671,7 @@ final class SessionSwitcherProjectionTests: XCTestCase {
         ]
         let projection = SessionAgentsProjection(activeSessions: [devbox, training], agents: { agents[$0] })
         XCTAssertEqual(panes(projection.homeEntries), ["w1:p3", "w1:p1", "w1:p5"])
-        XCTAssertEqual(projection.homeEntries.map(\.session.id), [devbox.id, training.id, devbox.id])
+        XCTAssertEqual(projection.homeEntries.map(\.session.id), [devbox.id, training.id, devbox.id].map(HerdrAgentSource.session))
         XCTAssertTrue(projection.hasMoreThanHomeShows)
         XCTAssertEqual(projection.summaries, [
             "2 blocked · 1 done · 1 working · 2 idle",

@@ -216,18 +216,54 @@ extension HerdrSnapshot.Agent {
     /// The agent's kind: Herdr's name for an agent it knows, found from any name Herdr takes for it
     /// (`detect/mod.rs` `parse_agent_label`), else the name its hooks report.
     var kind: String? {
-        guard let label = agent?.trimmingCharacters(in: .whitespaces), !label.isEmpty else { return nil }
-        var name = label.lowercased()
-        if let suffix = Self.launcherSuffixes.first(where: name.hasSuffix) {
-            name.removeLast(suffix.count)
-        }
-        name = name.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? name
-        return Self.knownKinds[name] ?? label
+        agent.flatMap(HerdrAgentKind.kind(of:))
     }
 
     /// What the agent is, for its mark: its kind, else the name Herdr's agent list gives it.
     var program: TerminalProgram {
         .agent(kind ?? listName)
+    }
+
+    /// The terminal title Herdr supplies without its spinner, otherwise the integration-reported title.
+    /// Both are program-owned text: their contents are not a contract for Remux to parse.
+    var activity: String? {
+        [terminalTitleStripped, title].lazy
+            .compactMap { $0 }
+            .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+}
+
+extension HerdrAgentStatus {
+    var terminalStatus: TerminalAgentStatus {
+        switch self {
+        case .unknown: .unknown
+        case .idle: .idle
+        case .working: .working
+        case .done: .done
+        case .blocked: .blocked
+        }
+    }
+}
+
+/// The kinds of agent Herdr knows, by Herdr's name for each, which a mark is drawn for.
+enum HerdrAgentKind {
+    /// Herdr's name for an agent it knows, found from any name Herdr takes for it (`detect/mod.rs`
+    /// `parse_agent_label`), else the name given; nil for none.
+    static func kind(of label: String) -> String? {
+        let label = label.trimmingCharacters(in: .whitespaces)
+        guard !label.isEmpty else { return nil }
+        var name = label.lowercased()
+        if let suffix = launcherSuffixes.first(where: name.hasSuffix) {
+            name.removeLast(suffix.count)
+        }
+        name = name.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? name
+        return knownKinds[name] ?? label
+    }
+
+    /// What an agent of `kind` is called in Herdr's desktop app, which names a known agent by the name its programs
+    /// table gives it (app `programs.rs` `name`, `defaults/programs.json`), else by what it reported.
+    static func name(of kind: String) -> String {
+        names[kind] ?? kind
     }
 
     /// What Herdr drops from the end of a name before it looks the name up (`normalized_agent_lookup_name`).
@@ -264,23 +300,11 @@ extension HerdrSnapshot.Agent {
         return Dictionary(uniqueKeysWithValues: names.flatMap { kind, names in names.map { ($0, kind) } })
     }()
 
-    /// The terminal title Herdr supplies without its spinner, otherwise the integration-reported title.
-    /// Both are program-owned text: their contents are not a contract for Remux to parse.
-    var activity: String? {
-        [terminalTitleStripped, title].lazy
-            .compactMap { $0 }
-            .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    }
-}
-
-extension HerdrAgentStatus {
-    var terminalStatus: TerminalAgentStatus {
-        switch self {
-        case .unknown: .unknown
-        case .idle: .idle
-        case .working: .working
-        case .done: .done
-        case .blocked: .blocked
-        }
-    }
+    /// The desktop's names for the kinds it names otherwise than by their key.
+    private static let names: [String: String] = [
+        "claude": "Claude Code", "codex": "Codex", "pi": "Pi", "opencode": "OpenCode", "cursor": "Cursor",
+        "copilot": "Copilot", "amp": "Amp", "grok": "Grok", "gemini": "Gemini", "agy": "Antigravity", "kimi": "Kimi",
+        "kiro": "Kiro", "hermes": "Hermes", "qodercli": "Qoder", "omp": "oh-my-pi", "mastracode": "Mastra Code",
+        "muse": "Muse",
+    ]
 }

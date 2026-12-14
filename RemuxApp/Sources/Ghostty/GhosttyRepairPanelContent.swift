@@ -29,8 +29,8 @@ struct GhosttyRepairPanelContent: Equatable {
     let hostKey: String?
     let actions: [Action]
 
-    /// `serverName` is the server's name in Remux.
-    init(reason: TerminalDisconnectReason?, sessionName: String, serverName: String) {
+    /// `serverName` is the server's name in Remux. Without `canRestart`, an ended session offers only Close.
+    init(reason: TerminalDisconnectReason?, sessionName: String, serverName: String, canRestart: Bool = true) {
         detail = reason?.detail
         hostKey = reason?.hostKeyChallenge.flatMap(Self.hostKey)
 
@@ -95,13 +95,12 @@ struct GhosttyRepairPanelContent: Equatable {
                     accessibilityIdentifier: "terminal.status.sessionEnded.close",
                     isPrimary: true
                 ),
-                Action(
-                    kind: .restart,
-                    title: "Restart",
-                    systemImage: "arrow.clockwise",
-                    accessibilityIdentifier: "terminal.status.sessionEnded.restart"
-                ),
-            ]
+            ] + (canRestart ? [Action(
+                kind: .restart,
+                title: "Restart",
+                systemImage: "arrow.clockwise",
+                accessibilityIdentifier: "terminal.status.sessionEnded.restart"
+            )] : [])
         case .remoteExit:
             title = "Disconnected"
             message = reason?.message ?? ""

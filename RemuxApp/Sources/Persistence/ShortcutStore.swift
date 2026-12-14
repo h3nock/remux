@@ -437,18 +437,18 @@ actor FileBackedShortcutRepository: ShortcutRepository {
         self.starters = starters
     }
 
-    func loadSnapshot() async throws -> ShortcutStoreSnapshot {
-        var snapshot = try await store.load(defaultValue: [ShortcutStoreSnapshot()]).first ?? ShortcutStoreSnapshot()
+    func loadSnapshot() throws -> ShortcutStoreSnapshot {
+        var snapshot = try store.load(defaultValue: [ShortcutStoreSnapshot()]).first ?? ShortcutStoreSnapshot()
         let installedCollections = snapshot.installMissingCollections(StarterShortcuts.collections)
         let installedStarters = snapshot.installMissingStarters(starters)
         if installedCollections || installedStarters {
-            try await store.save([snapshot])
+            try store.save([snapshot])
         }
         return snapshot
     }
 
-    func saveSnapshot(_ snapshot: ShortcutStoreSnapshot) async throws {
-        try await store.save([snapshot])
+    func saveSnapshot(_ snapshot: ShortcutStoreSnapshot) throws {
+        try store.save([snapshot])
     }
 }
 

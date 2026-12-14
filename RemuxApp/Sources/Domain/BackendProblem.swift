@@ -27,6 +27,18 @@ enum BackendProblem: Equatable, Sendable {
         }
     }
 
+    /// Why a Herdr core link failed, as the server page says it. Core is listed only through its link, so whatever
+    /// stopped the link is core's problem: herdr-core missing or failing on the server, or the connection to it,
+    /// the server's own included. The page shows it only while the server itself could be checked.
+    init(herdrCoreError error: Error) {
+        switch error {
+        case HerdrCoreProgramFailure.notFound: self = .notFound
+        case HerdrCoreProgramFailure.couldNotStart(let message): self = .couldNotStart(path: nil, message: message)
+        case HerdrCoreConnectionError.unsupportedVersion(let version): self = .unsupportedVersion(version)
+        default: self = .failed(error.localizedDescription)
+        }
+    }
+
     /// A discovery that failed because of the backend's program; nil for any other failure.
     init?(discoveryError error: Error, path: String?) {
         if let failure = error as? RemoteProgramFailure {
@@ -61,19 +73,6 @@ enum BackendProblem: Equatable, Sendable {
             message.isEmpty ? nil : message
         case .notFound, .notAtPath, .unsupportedVersion:
             nil
-        }
-    }
-
-    /// On a saved session of the backend, in place of when it was last opened.
-    func sessionRowLine(for backend: SessionBackend) -> String {
-        let name = backend.displayName
-        return switch self {
-        case .notFound: "\(name) not found · Set path"
-        case .notAtPath: "Can't run \(name) · Check path"
-        case .couldNotStart: "Running \(name) failed · Check path"
-        case .failed: "Running \(name) failed"
-        case .unsupportedVersion(let version):
-            "\(name) \(version) is too old · Needs \(backend.minimumSupportedVersion)"
         }
     }
 
@@ -123,6 +122,8 @@ extension SavedServer {
         switch backend {
         case .tmux: tmuxExecutablePath
         case .herdr: herdrExecutablePath
+        // Herdr core is found as the desktop finds it, with no path to set.
+        case .herdrCore: nil
         }
     }
 }

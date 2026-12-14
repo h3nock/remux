@@ -8,7 +8,8 @@ struct GhosttySurfaceStatusOverlay: View {
     let serverName: String
     let onReconnect: () -> Void
     let onCloseSession: () -> Void
-    let onRestartSession: () -> Void
+    /// Nil for a session that can't be started again, whose panel offers no Restart.
+    let onRestartSession: (() -> Void)?
     let onUpdateCredentials: () -> Void
     let onEditServer: () -> Void
     let onCancel: () -> Void
@@ -26,7 +27,7 @@ struct GhosttySurfaceStatusOverlay: View {
         switch projection {
         case .failed:
             return .bottom
-        case .switching:
+        case .switching, .waitingOverPicture:
             return .center
         default:
             return .topLeading
@@ -56,6 +57,13 @@ struct GhosttySurfaceStatusOverlay: View {
         case .switching(let tab):
             switchingCapsule(tab)
 
+        case .waitingOverPicture:
+            progressCapsule(label: loadingTitle, accessibilityIdentifier: "terminal.status.waiting-over-picture") {
+                Text(loadingTitle)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+
         case .waitingForPanes:
             openingSessionOverlay(accessibilityIdentifier: "terminal.status.waiting")
 
@@ -67,7 +75,12 @@ struct GhosttySurfaceStatusOverlay: View {
                 .accessibilityIdentifier("terminal.status.ready")
 
         case .failed(_, let reason):
-            repairPanel(GhosttyRepairPanelContent(reason: reason, sessionName: sessionName, serverName: serverName))
+            repairPanel(GhosttyRepairPanelContent(
+                reason: reason,
+                sessionName: sessionName,
+                serverName: serverName,
+                canRestart: onRestartSession != nil
+            ))
         }
     }
 
@@ -83,12 +96,9 @@ struct GhosttySurfaceStatusOverlay: View {
             .accessibilityIdentifier(accessibilityIdentifier)
     }
 
-    /// The notice's capsule with a spinner, while the screen still shows the tab before.
+    /// Where a switch goes, while the screen still shows the tab before.
     private func switchingCapsule(_ tab: String) -> some View {
-        HStack(spacing: 6) {
-            ProgressView()
-                .controlSize(.mini)
-                .tint(Color.white.opacity(0.88))
+        progressCapsule(label: "Switching to \(tab)", accessibilityIdentifier: "terminal.status.switching") {
             HStack(spacing: 0) {
                 Text("Switching to ")
                     .fixedSize()
@@ -96,6 +106,21 @@ struct GhosttySurfaceStatusOverlay: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
+        }
+    }
+
+    /// The notice's capsule with a spinner, for a wait over a picture still on screen, which the bare spinner of an
+    /// opening session would be lost in.
+    private func progressCapsule<Content: View>(
+        label: String,
+        accessibilityIdentifier: String,
+        @ViewBuilder text: () -> Content
+    ) -> some View {
+        HStack(spacing: 6) {
+            ProgressView()
+                .controlSize(.mini)
+                .tint(Color.white.opacity(0.88))
+            text()
         }
         .font(.system(size: 12, weight: .semibold, design: .rounded))
         .foregroundStyle(Color.white.opacity(0.88))
@@ -106,8 +131,8 @@ struct GhosttySurfaceStatusOverlay: View {
         .frame(maxWidth: 280)
         .padding(10)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Switching to \(tab)")
-        .accessibilityIdentifier("terminal.status.switching")
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(accessibilityIdentifier)
     }
 
     private func openingSessionOverlay(accessibilityIdentifier: String) -> some View {
@@ -192,7 +217,7 @@ struct GhosttySurfaceStatusOverlay: View {
         case .retry, .reconnect: onReconnect
         case .editServer: onEditServer
         case .close: onCloseSession
-        case .restart: onRestartSession
+        case .restart: onRestartSession ?? {}
         }
     }
 }

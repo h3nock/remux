@@ -20,8 +20,17 @@ struct GhosttyCompositeViewportView: View {
     /// The terminal's size, which the area this view is given may be shorter than, as while the keyboard or the
     /// composer covers the bottom of the screen; nil to fill the area.
     var canvasSize: CGSize? = nil
+    /// Whether a grid taller than the canvas makes the canvas as tall, so the keyboard's slide shows the rows about its
+    /// cursor (`GhosttyTerminalRenderingModeling.slidesTallerGrid`); otherwise the canvas shows its top rows.
+    var slidesTallerGrid = false
     /// Called when the user scrolls a pane or the popup back, toward older content.
     var onScrollBack: (() -> Void)? = nil
+    /// Called when the way to the input surface's live rows is offered or withdrawn.
+    var onLiveRowsOffer: ((Bool) -> Void)? = nil
+    /// Called when what shows over the top of the input surface's history changes, nil for nothing.
+    var onEarlierOutputChange: ((GhosttyEarlierOutput?) -> Void)? = nil
+    /// While set, the control over the top of a pane's history gives way to what the screen shows there.
+    var hidesEarlierOutput = false
     let terminalTheme: TerminalTheme
     let trackpadDriver: GhosttyKeyboardCursorTrackpadDriver
     let onSurfaceTap: ((UUID, Bool) -> Void)?
@@ -39,7 +48,11 @@ struct GhosttyCompositeViewportView: View {
             surfaceLookup: surfaceLookup,
             projection: projection,
             canvasSize: canvasSize,
+            slidesTallerGrid: slidesTallerGrid,
             onScrollBack: onScrollBack,
+            onLiveRowsOffer: onLiveRowsOffer,
+            onEarlierOutputChange: onEarlierOutputChange,
+            hidesEarlierOutput: hidesEarlierOutput,
             terminalTheme: terminalTheme,
             trackpadDriver: trackpadDriver,
             onSurfaceTap: onSurfaceTap,
@@ -60,7 +73,11 @@ private struct GhosttyCompositeViewportRepresentable: UIViewRepresentable {
     let surfaceLookup: GhosttyManagedSurfaceLookup
     let projection: GhosttyTerminalViewportPresentationProjection
     let canvasSize: CGSize?
+    let slidesTallerGrid: Bool
     let onScrollBack: (() -> Void)?
+    let onLiveRowsOffer: ((Bool) -> Void)?
+    let onEarlierOutputChange: ((GhosttyEarlierOutput?) -> Void)?
+    let hidesEarlierOutput: Bool
     let terminalTheme: TerminalTheme
     let trackpadDriver: GhosttyKeyboardCursorTrackpadDriver
     let onSurfaceTap: ((UUID, Bool) -> Void)?
@@ -84,8 +101,12 @@ private struct GhosttyCompositeViewportRepresentable: UIViewRepresentable {
     func updateUIView(_ host: GhosttyCompositeViewportHostView, context: Context) {
         host.backgroundColor = terminalTheme.terminalBackgroundUIColor
         host.canvasSize = canvasSize
+        host.gridHeight = slidesTallerGrid ? Self.gridHeight(of: projection) : nil
         let view = host.viewport
         view.onScrollBack = onScrollBack
+        view.onLiveRowsOffer = onLiveRowsOffer
+        view.onEarlierOutputChange = onEarlierOutputChange
+        view.hidesEarlierOutput = hidesEarlierOutput
         view.backgroundColor = terminalTheme.terminalBackgroundUIColor
         view.updateSeparatorColor(terminalTheme.terminalCompositeSeparatorUIColor)
         view.update(
@@ -102,6 +123,12 @@ private struct GhosttyCompositeViewportRepresentable: UIViewRepresentable {
             submitMouseScroll: submitMouseScroll,
             selectionSource: selectionSource
         )
+    }
+
+    /// The height the projection's grid takes at its cell; nil without either.
+    private static func gridHeight(of projection: GhosttyTerminalViewportPresentationProjection) -> CGFloat? {
+        guard let grid = projection.windowGrid, let cell = projection.cellMetrics else { return nil }
+        return GhosttyCompositeViewportLayout(bounds: .zero, grid: grid, cellMetrics: cell)?.canvasSize.height
     }
 
     static func dismantleUIView(
@@ -184,6 +211,13 @@ private final class GhosttyCompositeViewportHostView: UIView {
             setNeedsLayout()
         }
     }
+    /// The height of a grid the canvas grows to when it is taller (`GhosttyCompositeViewportView.slidesTallerGrid`).
+    var gridHeight: CGFloat? {
+        didSet {
+            guard gridHeight != oldValue else { return }
+            setNeedsLayout()
+        }
+    }
     /// The slide shown.
     private var slide: GhosttyKeyboardSlide?
 
@@ -217,7 +251,8 @@ private final class GhosttyCompositeViewportHostView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let size = canvasSize ?? bounds.size
+        var size = canvasSize ?? bounds.size
+        if let gridHeight, gridHeight > size.height { size.height = gridHeight }
         let pan = updateSlide(canvasHeight: size.height, reason: "layout")
         viewport.frame = CGRect(origin: CGPoint(x: 0, y: -pan), size: size)
         // The input surface only moves the canvas while the area covers part of it.
@@ -306,6 +341,23 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     private var isInputScrolledBack = false
     /// Called when the user scrolls a pane or the popup back, toward older content.
     var onScrollBack: (() -> Void)?
+    /// Called when the way to the input surface's live rows is offered or withdrawn: offered as the reader scrolls its
+    /// own history toward them, withdrawn as they scroll back again, reach them, or another surface takes the input.
+    var onLiveRowsOffer: ((Bool) -> Void)?
+    private var offersLiveRows = false
+    private weak var liveRowsOfferSurface: GhosttyManagedSurface?
+    /// Called when what shows over the top of the input surface's history changes (`earlierOutputShown`).
+    var onEarlierOutputChange: ((GhosttyEarlierOutput?) -> Void)?
+    private var shownEarlierOutput: GhosttyEarlierOutput?
+    /// While set, the control over the top of every pane's history gives way to what the screen shows there.
+    var hidesEarlierOutput = false {
+        didSet {
+            guard hidesEarlierOutput != oldValue else { return }
+            for container in containersBySurfaceID.values {
+                container.hidesEarlierOutput = hidesEarlierOutput
+            }
+        }
+    }
 
     private var activePanAxis: GhosttySurfacePanGesture.Axis?
     private var didNavigateForActivePan = false
@@ -477,6 +529,8 @@ private final class GhosttyCompositeViewportContainerView: UIView,
         flushLayoutIfPossible()
         // After the panes and the popup are placed, so a surface taking the input is measured where it shows.
         observeSlideInputs(notifying: true)
+        withdrawStaleLiveRowsOffer()
+        noteEarlierOutputChange()
     }
 
     func dismantle() {
@@ -585,14 +639,69 @@ private final class GhosttyCompositeViewportContainerView: UIView,
 
     private func makePaneContainer() -> GhosttyPaneScrollContainerView {
         let container = GhosttyPaneScrollContainerView()
+        container.hidesEarlierOutput = hidesEarlierOutput
         container.onSurfaceScrollStateChange = { [weak self] in self?.noteInputScrollStateChange() }
-        container.onScrollBack = { [weak self] in self?.onScrollBack?() }
+        container.onEarlierOutputChange = { [weak self] in self?.noteEarlierOutputChange() }
+        container.onScrollBack = { [weak self] in
+            self?.offerLiveRows(false)
+            self?.onScrollBack?()
+        }
+        container.onScrollTowardLiveRows = { [weak self] in
+            guard let self else { return }
+            offerLiveRows(inputSurface?.scrollState.isScrolledBack == true)
+        }
         return container
+    }
+
+    /// Offers the way to the input surface's live rows, or withdraws it, telling `onLiveRowsOffer` of a change.
+    private func offerLiveRows(_ offered: Bool) {
+        let surface = offered ? inputSurface : nil
+        guard offered != offersLiveRows || surface !== liveRowsOfferSurface else { return }
+        offersLiveRows = offered
+        liveRowsOfferSurface = surface
+        onLiveRowsOffer?(offered)
+    }
+
+    /// An offer outlasts neither the surface it was made for taking the input nor that surface's history: withdrawn
+    /// after the update that moved either, since the screen's state can't change inside the update.
+    private func withdrawStaleLiveRowsOffer() {
+        guard offersLiveRows else { return }
+        let input = inputSurface
+        guard input !== liveRowsOfferSurface || input?.scrollState.isScrolledBack != true else { return }
+        offersLiveRows = false
+        liveRowsOfferSurface = nil
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.offersLiveRows else { return }
+            self.onLiveRowsOffer?(false)
+        }
+    }
+
+    /// What shows over the top of the input surface's history: a load of older output on its way, or one that failed,
+    /// while its oldest row is on screen; nothing otherwise, as while a scroll further down starts a load.
+    private var earlierOutputShown: GhosttyEarlierOutput? {
+        guard let surface = inputSurface, surface.scrollRoute == .viewport, surface.scrollState.offset == 0,
+              let state = surface.earlierOutput, state != .offered
+        else { return nil }
+        return state
+    }
+
+    /// Tells `onEarlierOutputChange` of a change of `earlierOutputShown` at the main queue's next turn: the change can
+    /// come inside an update of the screen, whose state can't change there.
+    private func noteEarlierOutputChange() {
+        let shown = earlierOutputShown
+        guard shown != shownEarlierOutput else { return }
+        shownEarlierOutput = shown
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.shownEarlierOutput == shown else { return }
+            self.onEarlierOutputChange?(shown)
+        }
     }
 
     /// Returning to the live rows, or leaving them, can leave the published rows as they were, as for a program that
     /// hides its cursor with output down to the last row: the slide hears of it here.
     private func noteInputScrollStateChange() {
+        if offersLiveRows, inputSurface?.scrollState.isScrolledBack != true { offerLiveRows(false) }
+        noteEarlierOutputChange()
         guard onSlideInputChange != nil else { return }
         let isScrolledBack = inputSurface?.scrollState.isScrolledBack ?? false
         guard isScrolledBack != isInputScrolledBack else { return }

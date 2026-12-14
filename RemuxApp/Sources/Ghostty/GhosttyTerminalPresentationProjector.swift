@@ -200,6 +200,8 @@ enum TerminalReadinessProjector {
 
 struct GhosttyTerminalInteractionProjection: Equatable, Sendable {
     let isInputAvailable: Bool
+    /// The Tabs and Panes work: with input, and for a backend that offers them while input waits, then too.
+    var isNavigationAvailable: Bool
     let hasFocusedSurface: Bool
     let selectedActiveLeafID: UUID?
     let selectedWindowIndex: Int?
@@ -215,6 +217,9 @@ enum GhosttyTerminalStatusOverlayProjection: Equatable, Sendable {
     case notice(String)
     /// The screen is going to the named tab, and still shows the one before until it has drawn.
     case switching(String)
+    /// The session isn't ready while its terminal's last picture is still on screen, as while its connection comes
+    /// back.
+    case waitingOverPicture
     case waitingForPanes(debugStatus: String, registryDebugSummary: String)
     case ready
     case failed(message: String, reason: TerminalDisconnectReason?)
@@ -605,14 +610,19 @@ struct GhosttyPaneSheetPresentationProjection: Equatable, Sendable {
 }
 
 struct GhosttyPaneSelectionSheetTopologyProjection: Equatable, Sendable {
+    /// The Panes sheet's top-level; nil for the Tabs sheet.
     let topLevelID: UUID?
-    let shouldDismissPaneSheet: Bool
+    /// The open sheet has nothing left to act on, so it closes: the Panes sheet once its top-level isn't the selected
+    /// one, and the Tabs sheet as its backend says.
+    let shouldDismissSheet: Bool
 }
 
 /// A rename field supplied by the backend: its current name and automatic-name placeholder.
 struct TerminalRenameField: Equatable, Sendable {
     let name: String
     let placeholder: String
+    /// An empty name may be saved, which gives the automatic one back.
+    var allowsEmpty = false
 }
 
 /// What a close asks the user first, in its backend's words, as the selection sheets' dialog shows it.
@@ -701,6 +711,20 @@ struct GhosttyPaneSelectionSheetRenderProjection: Equatable, Sendable {
         var closeConfirmation: GhosttyCloseConfirmation?
         /// Nil when this backend does not offer Rename.
         var renameField: TerminalRenameField? = nil
+
+        /// What its tile is named by: its folder's name, else what runs in it.
+        var title: String { Self.title(path: currentPath, command: currentCommand) }
+
+        static func title(path: String, command: String) -> String {
+            guard !path.isEmpty else { return command.isEmpty ? "—" : command }
+            return folderName(path)
+        }
+
+        /// A folder by its last part, or whole when it has none.
+        static func folderName(_ path: String) -> String {
+            let name = (path as NSString).lastPathComponent
+            return name.isEmpty ? path : name
+        }
     }
 
     let panes: [Pane]
@@ -756,7 +780,8 @@ enum GhosttyTerminalPresentationProjector {
     }
 
     /// A session's notice holds one message at a time, so at most one of a failure and a notice is given. A
-    /// switch to another tab under way says so over everything but a failure.
+    /// switch to another tab under way says so over everything but a failure. A session that isn't ready says so
+    /// over the picture its focused pane has drawn, if it has one, as Herdr's sessions keep it while they reconnect.
     static func terminalStatusOverlayProjection(
         readiness: TerminalReadinessSnapshot,
         commandFailureMessage: String?,
@@ -765,9 +790,10 @@ enum GhosttyTerminalPresentationProjector {
         debugStatus: String,
         registryDebugSummary: String
     ) -> GhosttyTerminalStatusOverlayProjection {
+        let showsPicture = readiness.selectedPanePresentation == .ready
         switch readiness.phase {
         case .idle, .starting:
-            return .starting
+            return showsPicture ? .waitingOverPicture : .starting
         case .failed(let message, let reason):
             return .failed(message: message, reason: reason)
         case .running:
@@ -789,6 +815,9 @@ enum GhosttyTerminalPresentationProjector {
             ) {
                 return .ready
             }
+            if showsPicture {
+                return .waitingOverPicture
+            }
             return .waitingForPanes(
                 debugStatus: debugStatus,
                 registryDebugSummary: registryDebugSummary
@@ -804,12 +833,14 @@ enum GhosttyTerminalPresentationProjector {
     ) -> GhosttyTerminalInteractionProjection {
         let selectedTopLevel = snapshot.selectedTopLevel
         let hasFocusedSurface = presentedSurfaceID != nil
+        let isInputAvailable = TerminalReadinessProjector.isInputAvailable(
+            phase: phase,
+            hasFocusedSurface: hasFocusedSurface && selectedPanePresentation == .ready
+        )
 
         return GhosttyTerminalInteractionProjection(
-            isInputAvailable: TerminalReadinessProjector.isInputAvailable(
-                phase: phase,
-                hasFocusedSurface: hasFocusedSurface && selectedPanePresentation == .ready
-            ),
+            isInputAvailable: isInputAvailable,
+            isNavigationAvailable: isInputAvailable,
             hasFocusedSurface: hasFocusedSurface,
             selectedActiveLeafID: presentedSurfaceID,
             selectedWindowIndex: snapshot.selectedTopLevelIndex,
@@ -888,14 +919,14 @@ enum GhosttyTerminalPresentationProjector {
         guard let topLevelID else {
             return GhosttyPaneSelectionSheetTopologyProjection(
                 topLevelID: nil,
-                shouldDismissPaneSheet: false
+                shouldDismissSheet: false
             )
         }
 
         let topLevelIsSelected = snapshot.selectedTopLevelID == topLevelID
         return GhosttyPaneSelectionSheetTopologyProjection(
             topLevelID: topLevelID,
-            shouldDismissPaneSheet: !topLevelIsSelected
+            shouldDismissSheet: !topLevelIsSelected
         )
     }
 

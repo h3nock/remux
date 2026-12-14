@@ -17,7 +17,7 @@ final class HerdrNotificationPolicyTests: XCTestCase {
 
     private func origin(_ workspaceID: SavedWorkspace.ID) -> HerdrNotificationPolicy.Origin {
         HerdrNotificationPolicy.Origin(
-            workspaceID: workspaceID,
+            source: .session(workspaceID),
             sessionName: workspaceID == agents ? "agents" : "other",
             serverName: "mini",
             bootID: "boot",
@@ -37,11 +37,16 @@ final class HerdrNotificationPolicyTests: XCTestCase {
         let frame = HerdrServerScript.notification(kind, title: title, workspace: workspace, tab: tab, pane: pane)
         guard case .semanticNotification(let notification) = try HerdrServerMessage.decode(Array(frame.dropFirst(4)))
         else { return XCTFail("not a notification") }
-        policy.receive(notification, from: origin(workspaceID ?? agents), at: at(seconds)) { self.sessions[$0] }
+        policy.receive(notification, from: origin(workspaceID ?? agents), at: at(seconds)) { self.state(of: $0) }
     }
 
     private func advance(to seconds: Double) {
-        policy.advance(to: at(seconds)) { sessions[$0] }
+        policy.advance(to: at(seconds)) { state(of: $0) }
+    }
+
+    private func state(of source: HerdrAgentSource) -> HerdrNotificationSessionState? {
+        guard case .session(let workspaceID) = source else { return nil }
+        return sessions[workspaceID]
     }
 
     private var shown: String? { policy.visible?.banner.notification.title }
@@ -109,9 +114,9 @@ final class HerdrNotificationPolicyTests: XCTestCase {
         try receive(.custom, "first", at: 0)
         try receive(.custom, "second", at: 0)
         let first = try XCTUnwrap(policy.visible?.banner)
-        policy.dismiss(first.id, at: at(1)) { self.sessions[$0] }
+        policy.dismiss(first.id, at: at(1)) { self.state(of: $0) }
         XCTAssertEqual(shown, "second")
-        policy.dismiss(first.id, at: at(2)) { self.sessions[$0] }
+        policy.dismiss(first.id, at: at(2)) { self.state(of: $0) }
         XCTAssertEqual(shown, "second", "dismissing a banner no longer on screen took another")
         XCTAssertEqual(policy.visible?.until, at(6))
     }
@@ -121,7 +126,7 @@ final class HerdrNotificationPolicyTests: XCTestCase {
         try receive(.custom, "agents", at: 0)
         try receive(.custom, "other", from: other, at: 0)
         try receive(.custom, "agents later", at: 0)
-        policy.retire(agents, at: at(1)) { self.sessions[$0] }
+        policy.retire(.session(agents), at: at(1)) { self.state(of: $0) }
         XCTAssertEqual(shown, "other")
         advance(to: 6)
         XCTAssertNil(shown)
@@ -285,7 +290,7 @@ final class HerdrNotificationPolicyTests: XCTestCase {
             advance(to: seconds)
             let banner = try XCTUnwrap(policy.visible?.banner)
             shownBanners.append((banner.notification.title, banner.cameWithBell))
-            policy.dismiss(banner.id, at: at(seconds)) { self.sessions[$0] }
+            policy.dismiss(banner.id, at: at(seconds)) { self.state(of: $0) }
         }
         XCTAssertEqual(shownBanners.map { $0.0 }, ["after a bell", "apart", "before a bell"])
         XCTAssertEqual(shownBanners.map { $0.1 }, [true, false, true])
@@ -313,7 +318,7 @@ final class HerdrNotificationCenterTests: XCTestCase {
         private let clock = ManualClock()
         private var rules = HapticRules()
         private let origin = HerdrNotificationPolicy.Origin(
-            workspaceID: SavedWorkspace.ID(),
+            source: .session(SavedWorkspace.ID()),
             sessionName: "agents",
             serverName: "mini",
             bootID: "boot",

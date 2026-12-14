@@ -91,6 +91,9 @@ protocol ConnectionProfileRepository: Sendable {
     func saveServer(_ server: SavedServer) async throws
     func saveServerOrder(_ ids: [SavedServer.ID]) async throws
     func saveWorkspace(_ workspace: SavedWorkspace) async throws
+    /// Gives a saved workspace its session's name as listed now, and changes nothing else: one no longer saved stays
+    /// unsaved, and one saved since keeps what it was saved with.
+    func saveSessionName(_ name: String, ofWorkspace id: SavedWorkspace.ID) async throws
     func saveIdentity(_ identity: SSHIdentity) async throws
     func saveIdentityProfile(
         identity: SSHIdentity,
@@ -120,15 +123,15 @@ actor FileBackedConnectionProfileRepository: ConnectionProfileRepository {
         self.serverOrderStore = JSONFileStore(fileURL: rootURL.appendingPathComponent("server-order.json"))
     }
 
-    func loadSnapshot() async throws -> ConnectionLibrarySnapshot {
-        let servers = try await serverStore.load()
-        let workspaces = try await workspaceStore.load()
-        let identities = try await identityStore.load()
+    func loadSnapshot() throws -> ConnectionLibrarySnapshot {
+        let servers = try serverStore.load()
+        let workspaces = try workspaceStore.load()
+        let identities = try identityStore.load()
         let serverIDs = Set(servers.map(\.id))
         let validWorkspaces = workspaces.filter { serverIDs.contains($0.serverID) }
         let order: [SavedServer.ID]
         do {
-            order = try await serverOrderStore.load()
+            order = try serverOrderStore.load()
         } catch {
             // Display preferences must not make saved connections unavailable.
             NSLog("[Remux] Could not load server order; using alphabetical order: %@", error.localizedDescription)
@@ -149,83 +152,90 @@ actor FileBackedConnectionProfileRepository: ConnectionProfileRepository {
         ).orderingServers(by: order)
     }
 
-    func saveServerOrder(_ ids: [SavedServer.ID]) async throws {
-        try await serverOrderStore.save(ids)
+    func saveServerOrder(_ ids: [SavedServer.ID]) throws {
+        try serverOrderStore.save(ids)
     }
 
-    func loadProfile() async throws -> (SavedServer, SavedWorkspace)? {
-        try await loadSnapshot().latestProfile
+    func loadProfile() throws -> (SavedServer, SavedWorkspace)? {
+        try loadSnapshot().latestProfile
     }
 
-    func saveServer(_ server: SavedServer) async throws {
-        var servers = try await serverStore.load()
+    func saveServer(_ server: SavedServer) throws {
+        var servers = try serverStore.load()
         upsert(server, into: &servers)
-        try await serverStore.save(servers)
+        try serverStore.save(servers)
     }
 
-    func saveWorkspace(_ workspace: SavedWorkspace) async throws {
-        let servers = try await serverStore.load()
+    func saveWorkspace(_ workspace: SavedWorkspace) throws {
+        let servers = try serverStore.load()
         guard servers.contains(where: { $0.id == workspace.serverID }) else {
             throw ConnectionProfileRepositoryError.missingServer(workspace.serverID)
         }
 
-        var workspaces = try await workspaceStore.load()
+        var workspaces = try workspaceStore.load()
         upsert(workspace, into: &workspaces)
-        try await workspaceStore.save(workspaces)
+        try workspaceStore.save(workspaces)
     }
 
-    func saveIdentity(_ identity: SSHIdentity) async throws {
-        var identities = try await identityStore.load()
+    func saveSessionName(_ name: String, ofWorkspace id: SavedWorkspace.ID) throws {
+        var workspaces = try workspaceStore.load()
+        guard let index = workspaces.firstIndex(where: { $0.id == id }), workspaces[index].sessionName != name else { return }
+        workspaces[index].sessionName = name
+        try workspaceStore.save(workspaces)
+    }
+
+    func saveIdentity(_ identity: SSHIdentity) throws {
+        var identities = try identityStore.load()
         upsert(identity, into: &identities)
-        try await identityStore.save(identities)
+        try identityStore.save(identities)
     }
 
     func saveIdentityProfile(
         identity: SSHIdentity,
         server: SavedServer,
         workspace: SavedWorkspace
-    ) async throws {
-        var identities = try await identityStore.load()
+    ) throws {
+        var identities = try identityStore.load()
         upsert(identity, into: &identities)
 
-        var servers = try await serverStore.load()
+        var servers = try serverStore.load()
         upsert(server, into: &servers)
 
-        var workspaces = try await workspaceStore.load()
+        var workspaces = try workspaceStore.load()
         upsert(workspace, into: &workspaces)
 
-        try await identityStore.save(identities)
-        try await serverStore.save(servers)
-        try await workspaceStore.save(workspaces)
+        try identityStore.save(identities)
+        try serverStore.save(servers)
+        try workspaceStore.save(workspaces)
     }
 
-    func saveProfile(server: SavedServer, workspace: SavedWorkspace) async throws {
-        var servers = try await serverStore.load()
+    func saveProfile(server: SavedServer, workspace: SavedWorkspace) throws {
+        var servers = try serverStore.load()
         upsert(server, into: &servers)
 
-        var workspaces = try await workspaceStore.load()
+        var workspaces = try workspaceStore.load()
         upsert(workspace, into: &workspaces)
 
-        try await serverStore.save(servers)
-        try await workspaceStore.save(workspaces)
+        try serverStore.save(servers)
+        try workspaceStore.save(workspaces)
     }
 
-    func deleteServer(id: SavedServer.ID) async throws {
-        let servers = try await serverStore.load()
-        let workspaces = try await workspaceStore.load()
+    func deleteServer(id: SavedServer.ID) throws {
+        let servers = try serverStore.load()
+        let workspaces = try workspaceStore.load()
 
-        try await serverStore.save(servers.filter { $0.id != id })
-        try await workspaceStore.save(workspaces.filter { $0.serverID != id })
+        try serverStore.save(servers.filter { $0.id != id })
+        try workspaceStore.save(workspaces.filter { $0.serverID != id })
     }
 
-    func deleteWorkspace(id: SavedWorkspace.ID) async throws {
-        let workspaces = try await workspaceStore.load()
-        try await workspaceStore.save(workspaces.filter { $0.id != id })
+    func deleteWorkspace(id: SavedWorkspace.ID) throws {
+        let workspaces = try workspaceStore.load()
+        try workspaceStore.save(workspaces.filter { $0.id != id })
     }
 
-    func deleteIdentity(id: SSHIdentity.ID) async throws {
-        let identities = try await identityStore.load()
-        try await identityStore.save(identities.filter { $0.id != id })
+    func deleteIdentity(id: SSHIdentity.ID) throws {
+        let identities = try identityStore.load()
+        try identityStore.save(identities.filter { $0.id != id })
     }
 
     private func upsert<Element: Identifiable>(_ element: Element, into elements: inout [Element]) where Element.ID: Equatable {
