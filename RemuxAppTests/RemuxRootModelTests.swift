@@ -5251,6 +5251,47 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertNil(harness.model.deletePrompt)
     }
 
+    func testDeleteKeepsTheSavedSessionIfTheServerChangedWhileWaiting() async throws {
+        let pair = makePasswordBackedServer()
+        let workspace = SavedWorkspace(serverID: pair.server.id, sessionName: "base")
+        let started = LockedFlag()
+        let (wait, reply) = AsyncStream<Void>.makeStream()
+        defer { reply.finish() }
+        let listings = SessionEndRecorder()
+        let harness = makeHarness(
+            servers: [pair.server],
+            workspaces: [workspace],
+            identities: [pair.identity],
+            tmuxSessionDiscoverer: { _, _, _ in
+                listings.record(workspace.locator)
+                return ["base"]
+            },
+            sessionEnder: { _, target in
+                XCTAssertEqual(target.server.host, pair.server.host)
+                started.value = true
+                for await _ in wait {}
+            }
+        )
+        try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
+        let model = harness.model
+        await model.load()
+        await model.refreshSessionsAndWait(for: pair.server.id)
+        await model.askToDelete(RemoteSessionIdentity(serverID: pair.server.id, locator: workspace.locator))
+        model.answerDeletePrompt(agreed: true)
+        guard await waitUntil(condition: { started.value }) else { return XCTFail("Delete never started") }
+
+        await model.beginEditServer(serverID: pair.server.id)
+        model.updateDraft { $0.host = "changed.example.test" }
+        await model.saveAndConnect()
+        await model.refreshSessionsAndWait(for: pair.server.id)
+        XCTAssertEqual(model.library.server(id: pair.server.id)?.host, "changed.example.test")
+        let beforeReply = listings.sessions.count
+        reply.finish()
+        let refreshed = await waitUntil { listings.sessions.count > beforeReply }
+        XCTAssertTrue(refreshed)
+        XCTAssertNotNil(model.library.workspace(id: workspace.id))
+    }
+
     /// Cancel sends nothing and leaves everything as it was.
     func testDeleteCancelledEndsNothing() async throws {
         let pair = makePasswordBackedServer()

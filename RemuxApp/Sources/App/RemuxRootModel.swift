@@ -2680,7 +2680,7 @@ final class RemuxRootModel: ObservableObject {
         }
         guard let core = session.locator.core, let link = herdrCoreLinks.link(session.serverID) else { return }
         let outcome = await link.close(close.plan, on: core.core)
-        if case .closed(let carried, _) = outcome, case .space? = carried.place, carried.place == core.place {
+        if case .closed(let carried, _, _) = outcome, case .space? = carried.place, carried.place == core.place {
             for workspace in library.workspaces(for: session.serverID) where workspace.locator == session.locator {
                 forgetClosedSpace(workspace.id)
             }
@@ -2689,10 +2689,17 @@ final class RemuxRootModel: ObservableObject {
     }
 
     /// What came of a Herdr core session's Delete, in Delete's words, as the screen says a close's: nothing, once core
-    /// took it and ended everything, or when no answer came, which core's next listing shows.
+    /// took it and ended everything. An unanswered kill leaves the program's state uncertain.
     private func reportCoreDelete(_ outcome: HerdrCoreCloseOutcome, of question: SessionDeleteQuestion) {
         switch outcome {
-        case .closed(_, let refused):
+        case .closed(let plan, let refused, let unconfirmed):
+            if unconfirmed {
+                deleteFailure = SessionDeleteFailure(
+                    title: "“\(question.name)” May Still Have Running Programs",
+                    message: plan.unconfirmedMessage
+                )
+                return
+            }
             guard let refusal = refused.values.first(where: { $0.kind != "not_found" }) else { return }
             deleteFailure = SessionDeleteFailure(
                 title: "Some Programs in “\(question.name)” Didn’t End",
@@ -2748,7 +2755,10 @@ final class RemuxRootModel: ObservableObject {
             GhosttyRuntimeTrace.flowEvent(HerdrCoreLinks.flow(server.id), event: "sessionDeleted", fields: [
                 "backend": locator.backend.rawValue, "wasOpen": "\(open != nil)",
             ])
-            await forget(locator, on: server.id)
+            // The profile may now point to another computer with a session of the same name.
+            if library.server(id: server.id) == server {
+                await forget(locator, on: server.id)
+            }
         } catch {
             GhosttyRuntimeTrace.flowEvent(HerdrCoreLinks.flow(server.id), event: "sessionDeleteFailed", fields: [
                 "backend": locator.backend.rawValue, "error": String(describing: error),
