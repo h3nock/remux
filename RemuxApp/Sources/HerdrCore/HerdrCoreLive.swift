@@ -521,6 +521,7 @@ private actor Keeper {
     /// events say whether it ended after all. It isn't asked again.
     private func ended(_ plan: HerdrCoreClosePlan, _ kills: [(address: String, call: HerdrCoreCall<HerdrCoreUnreadResult>)]) async -> HerdrCoreCloseOutcome {
         var refused: [String: HerdrCoreCallError] = [:]
+        var unconfirmed = false
         var isConnected = true
         for kill in kills {
             do {
@@ -530,13 +531,15 @@ private actor Keeper {
             } catch let refusal as HerdrCoreCallError {
                 refused[kill.address] = refusal
             } catch is HerdrCoreNoReply {
+                // Core may already have reported the terminal's exit through its event stream.
+                if state?.closing.contains(kill.address) == true { unconfirmed = true }
             } catch {
                 isConnected = false
             }
             if state?.closing.remove(kill.address) != nil { yield() }
         }
         if let place = plan.place, state?.closed.remove(place) != nil { yield() }
-        return isConnected ? .closed(plan, refused: refused) : .ended
+        return isConnected ? .closed(plan, refused: refused, unconfirmed: unconfirmed) : .ended
     }
 
     private struct Kill: Encodable, Sendable {

@@ -576,11 +576,26 @@ final class HerdrCoreLiveTests: XCTestCase {
         _ = try await watcher.state { $0.closing == ["t1"] }
         clock.advance(by: .seconds(11))
         let done = await outcome
-        XCTAssertEqual(done, .closed(asked, refused: [:]))
+        XCTAssertEqual(HerdrCoreScreenModel.message(done), "Herdr Core didn’t confirm that the program ended.")
         _ = try await watcher.state { $0.closing.isEmpty }
         try await Task.sleep(for: .milliseconds(100))
         let calls = try await CoreTest.requests(transport)
         XCTAssertEqual(calls.map(\.method), Self.reads(2) + ["doc.set", "terminal.kill"])
+    }
+
+    func testExitEventConfirmsAnUnansweredKill() async throws {
+        let clock = ManualClock()
+        let (transport, watcher, live) = try await following(version: 7, Self.twoTabs, clock: clock)
+        let asked = try HerdrCoreClosePlan(.tab(id: "a", holding: "t1"), in: try await watcher.state { _ in true })
+        async let outcome = live.close(asked)
+        try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set"])
+        await transport.serve(CoreTest.reply(4, #"{"version":8}"#))
+        try await Self.waitForCalls(transport, Self.reads(2) + ["doc.set", "terminal.kill"])
+        await transport.serve(CoreTest.frame(3, Self.finished("t1", seq: 6)))
+        _ = try await watcher.state { $0.terminals["t1"]?.isLive == false }
+        clock.advance(by: .seconds(11))
+        let done = await outcome
+        XCTAssertEqual(done, .closed(asked, refused: [:]))
     }
 
     /// A kill core refuses is said, and its terminal listed again.
