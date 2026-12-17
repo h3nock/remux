@@ -2658,7 +2658,8 @@ final class RemuxAppUITests: XCTestCase {
         struct Step: Decodable {
             /// capture, server, open, switcher, disconnect, hold-session, resume-latest, swipe-resume, swipe-row,
             /// hold-row, keyboard, type, paste, rotate, harness, expect, gone, tap, home, setting, clipboard, paste-elsewhere, background,
-            /// activate, wait, ready, tabs, panes, pick-tab, pick-pane, close-sheet, pull-sheet, flick, drag-hold.
+            /// activate, wait, ready, tabs, panes, pick-tab, pick-pane, close-sheet, pull-sheet, flick, drag-hold,
+            /// hold-terminal, menu-item.
             let action: String
             let text: String?
             /// The row's identifier for `open`; the server page's available rows by default.
@@ -2984,6 +2985,27 @@ final class RemuxAppUITests: XCTestCase {
                 XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: turned, evaluatedWith: setting)], timeout: 3), .completed)
                 capture("setting-\(step.text ?? "")")
                 app.navigationBars["Settings"].buttons.firstMatch.tap()
+            case "hold-terminal":
+                // A hold on the terminal without a drag, at `text` ("x,y" as fractions of the terminal's screen).
+                let at = (step.text ?? "0.5,0.5").split(separator: ",").compactMap { Double($0) }
+                let terminal = app.otherElements["terminal.screen"].firstMatch
+                XCTAssertTrue(terminal.waitForExistence(timeout: 10))
+                mark("hold")
+                terminal.coordinate(withNormalizedOffset: CGVector(dx: at[0], dy: at[1]))
+                    .press(forDuration: step.seconds ?? 0.7)
+            case "menu-item":
+                // The hold menu's item `text`: tapped, or with `id` "shown" or "absent" only looked for.
+                let title = step.text ?? ""
+                if step.id == "absent" {
+                    RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+                    XCTAssertFalse(app.menuItems[title].exists || app.buttons[title].exists, "The menu offers \(title)")
+                } else {
+                    let item = waitForSelectionMenuItem(title, timeout: step.seconds ?? 5)
+                    if step.id != "shown" {
+                        mark("tap")
+                        item.tap()
+                    }
+                }
             case "clipboard":
                 // Another app's copy: `text` on the clipboard, for a case that shows what a program's copy left there.
                 UIPasteboard.general.string = step.text ?? ""

@@ -31,6 +31,9 @@ struct GhosttyCompositeViewportView: View {
     var onEarlierOutputChange: ((GhosttyEarlierOutput?) -> Void)? = nil
     /// While set, the control over the top of a pane's history gives way to what the screen shows there.
     var hidesEarlierOutput = false
+    /// Pastes the clipboard's text into a pane or the popup, for Paste in the menu a hold shows; without it the menu
+    /// has no Paste.
+    var pasteIntoSurface: ((String, UUID) -> Void)? = nil
     let terminalTheme: TerminalTheme
     let trackpadDriver: GhosttyKeyboardCursorTrackpadDriver
     let onSurfaceTap: ((UUID, Bool) -> Void)?
@@ -53,6 +56,7 @@ struct GhosttyCompositeViewportView: View {
             onLiveRowsOffer: onLiveRowsOffer,
             onEarlierOutputChange: onEarlierOutputChange,
             hidesEarlierOutput: hidesEarlierOutput,
+            pasteIntoSurface: pasteIntoSurface,
             terminalTheme: terminalTheme,
             trackpadDriver: trackpadDriver,
             onSurfaceTap: onSurfaceTap,
@@ -78,6 +82,7 @@ private struct GhosttyCompositeViewportRepresentable: UIViewRepresentable {
     let onLiveRowsOffer: ((Bool) -> Void)?
     let onEarlierOutputChange: ((GhosttyEarlierOutput?) -> Void)?
     let hidesEarlierOutput: Bool
+    let pasteIntoSurface: ((String, UUID) -> Void)?
     let terminalTheme: TerminalTheme
     let trackpadDriver: GhosttyKeyboardCursorTrackpadDriver
     let onSurfaceTap: ((UUID, Bool) -> Void)?
@@ -107,6 +112,7 @@ private struct GhosttyCompositeViewportRepresentable: UIViewRepresentable {
         view.onLiveRowsOffer = onLiveRowsOffer
         view.onEarlierOutputChange = onEarlierOutputChange
         view.hidesEarlierOutput = hidesEarlierOutput
+        view.pasteIntoSurface = pasteIntoSurface
         view.backgroundColor = terminalTheme.terminalBackgroundUIColor
         view.updateSeparatorColor(terminalTheme.terminalCompositeSeparatorUIColor)
         view.update(
@@ -330,6 +336,10 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     private var submitMousePosition: ((UUID, CGPoint, GhosttySurfaceKeyEvent.Mods) -> GhosttyMouseInputSubmissionOutcome)?
     private var submitMouseScroll: ((UUID, GhosttySurfaceMouseScrollEvent) -> GhosttyMouseInputSubmissionOutcome)?
     private var selectionSource: GhosttyTerminalSelectionSource?
+    /// Pastes the clipboard's text into a pane or the popup, for Paste in the menu a hold shows.
+    var pasteIntoSurface: ((String, UUID) -> Void)?
+    /// The surface of a hold that selected nothing, whose menu offers Paste alone.
+    private var heldEmptySurfaceID: UUID?
 
     /// Called on the main thread when what the keyboard slide works from changes: the input surface's renderer
     /// publishes different rows, the surface starts or stops showing its history, a pane moves, or another surface
@@ -549,6 +559,7 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     private func disableInteractions() {
         cancelArrowGesture()
         cancelLocalSelectionInteraction()
+        pasteIntoSurface = nil
         onSurfaceTap = nil
         onPreviewSelection = nil
         onWindowSwipe = nil
@@ -950,7 +961,14 @@ private final class GhosttyCompositeViewportContainerView: UIView,
             longPressOriginalPoint = nil
             previewSelectionContext.selectionDidChange()
             applySelectionOutcome(surface.selectWord(at: point), presentMenu: false)
-            presentSelectionCopyMenu(completing: (point, .word))
+            // Blank cells are an empty spot, like a place with no cells: nothing there to copy.
+            if selectionSnapshot.isActive, control.readSelection()?.contains(where: { !$0.isWhitespace }) == true {
+                presentSelectionCopyMenu(completing: (point, .word))
+            } else {
+                _ = surface.clearSelection()
+                cancelLocalSelectionInteraction()
+                presentPasteMenu(for: surface.id, at: convert(point, from: surface.view))
+            }
         case .unavailable:
             reconcileLocalSelectionAfterLongPress()
         }
@@ -1038,6 +1056,55 @@ private final class GhosttyCompositeViewportContainerView: UIView,
                 sourcePoint: anchor.center
             )
         )
+    }
+
+    /// Paste alone, where a hold selected nothing.
+    private func presentPasteMenu(for surfaceID: UUID, at point: CGPoint) {
+        guard canPasteFromClipboard else { return }
+        heldEmptySurfaceID = surfaceID
+        selectionEditMenuInteraction.presentEditMenu(
+            with: UIEditMenuConfiguration(identifier: nil, sourcePoint: point)
+        )
+    }
+
+    private var canPasteFromClipboard: Bool {
+        pasteIntoSurface != nil && UIPasteboard.general.hasStrings
+    }
+
+    /// Where the menu's Paste goes: the selection's surface, or the one a hold that selected nothing was on.
+    private var pasteSurfaceID: UUID? {
+        if selectionSnapshot.isActive, let (surface, _) = exactLocalSelectionSurface() { return surface.id }
+        return heldEmptySurfaceID
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        guard action == #selector(UIResponderStandardEditActions.paste(_:)) else {
+            return super.canPerformAction(action, withSender: sender)
+        }
+        return pasteSurfaceID != nil && canPasteFromClipboard
+    }
+
+    /// The menu's Paste is the system's own, which reads the clipboard for the person without iOS asking them.
+    override func paste(_ sender: Any?) {
+        // `string` reads the first item alone; the text can be in a later one.
+        let clipboard = UIPasteboard.general
+        guard let surfaceID = pasteSurfaceID,
+              let text = clipboard.string ?? clipboard.strings?.first, !text.isEmpty
+        else { return }
+        if let (surface, _) = exactLocalSelectionSurface() { _ = surface.clearSelection() }
+        cancelLocalSelectionInteraction()
+        pasteIntoSurface?(text, surfaceID)
+    }
+
+    private static func pasteCommand(in elements: [UIMenuElement]) -> UIMenuElement? {
+        for element in elements {
+            if let command = element as? UICommand,
+               command.action == #selector(UIResponderStandardEditActions.paste(_:)) {
+                return command
+            }
+            if let menu = element as? UIMenu, let found = pasteCommand(in: menu.children) { return found }
+        }
+        return nil
     }
 
     private var selectionMenuAnchorHandle: GhosttySelectionHandleView? {
@@ -1261,6 +1328,7 @@ private final class GhosttyCompositeViewportContainerView: UIView,
         localSelectionSurface = nil
         localSelectionControlSurface = nil
         longPressOriginalPoint = nil
+        heldEmptySurfaceID = nil
         selectionSnapshot = .inactive
         previewSelectionContext.selectionDidChange()
         startSelectionHandle.isHidden = true
@@ -1415,11 +1483,14 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     ) -> UIMenu? {
         _ = interaction
         _ = configuration
-        _ = suggestedActions
+        let paste = Self.pasteCommand(in: suggestedActions)
         guard selectionSnapshot.isActive,
               exactLocalSelectionSurface() != nil,
               selectionMenuAnchorHandle != nil
-        else { return nil }
+        else {
+            guard heldEmptySurfaceID != nil, let paste else { return nil }
+            return UIMenu(children: [paste])
+        }
 
         // Link and Preview actions use a known embedded destination immediately. Plain-text targets
         // require completed backend text; ordinary Copy always keeps the backend's selected-text semantics.
@@ -1480,6 +1551,7 @@ private final class GhosttyCompositeViewportContainerView: UIView,
                 }
             }
         )
+        if let paste { actions.append(paste) }
         return UIMenu(children: actions)
     }
 
@@ -1497,7 +1569,9 @@ private final class GhosttyCompositeViewportContainerView: UIView,
         targetRectFor configuration: UIEditMenuConfiguration
     ) -> CGRect {
         _ = interaction
-        _ = configuration
+        if !selectionSnapshot.isActive, heldEmptySurfaceID != nil {
+            return CGRect(origin: configuration.sourcePoint, size: CGSize(width: 1, height: 1))
+        }
         return selectionMenuAnchorHandle?.frame ?? .zero
     }
 }
