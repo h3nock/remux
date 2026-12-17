@@ -2564,7 +2564,7 @@ private struct TerminalSettingsView: View {
                 Text("Clipboard")
             } footer: {
                 Text(
-                    "In Herdr sessions, text a program on the computer copies goes to this device's clipboard. "
+                    "Text copied by a program on the computer, or in tmux, goes to this device's clipboard. "
                         + "Programs can never read the clipboard."
                 )
             }

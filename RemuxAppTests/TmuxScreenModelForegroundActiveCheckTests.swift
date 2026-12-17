@@ -258,6 +258,35 @@ final class TmuxScreenModelForegroundActiveCheckTests: XCTestCase {
         XCTFail(failureMessage)
     }
 
+    func testTextCopiedInTmuxLandsOnTheClipboardOnlyWhileProgramsMayCopy() async throws {
+        let pasteboard = FakePasteboard()
+        let model = TmuxScreenModel(
+            target: makeTarget(),
+            sessionInstanceID: UUID(),
+            transportFactory: { _ in ForegroundInactiveTransport(isActive: true) },
+            onRuntimeStateChange: { _ in },
+            clipboard: TerminalClipboard(pasteboard: pasteboard)
+        )
+
+        model.copied("first")
+        XCTAssertEqual(pasteboard.writes, ["first"])
+
+        var settings = makeTarget().terminalSettings
+        settings.allowProgramsToCopy = false
+        try model.applyTerminalSettings(settings)
+        model.copied("second")
+        XCTAssertEqual(pasteboard.writes, ["first"])
+
+        settings.allowProgramsToCopy = true
+        try model.applyTerminalSettings(settings)
+        model.copied("third")
+        XCTAssertEqual(pasteboard.writes, ["first", "third"])
+
+        await model.stop()
+        model.copied("after the session ended")
+        XCTAssertEqual(pasteboard.writes, ["first", "third"])
+    }
+
     private func makeTarget() -> SessionTarget {
         let server = SavedServer(
             displayName: "Build Host",

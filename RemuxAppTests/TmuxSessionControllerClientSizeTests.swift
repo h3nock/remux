@@ -58,6 +58,38 @@ final class TmuxSessionControllerClientSizeTests: XCTestCase {
         XCTAssertEqual(currentDirectory, "/Users/macbook/scratchpad")
     }
 
+    func testCopiedBytesThatAreNotTextAreDropped() async throws {
+        let copies = ControllerCopyRecorder()
+        let harness = try await readyController(
+            listWindowsBody: Self.threePaneZoomedWindow,
+            expectedPaneCount: 3,
+            callbacks: .init(onCopied: { copies.append($0) })
+        )
+        var nextCommandNumber = harness.nextCommandNumber
+
+        harness.controller.pump(Data("%paste-buffer-changed buffer0\n".utf8))
+        try await waitUntil("the buffer tmux named was not asked for") {
+            harness.recorder.hasWrites
+        }
+        _ = harness.recorder.takeStrings()
+        var reply = Data("%begin \(nextCommandNumber) \(nextCommandNumber) 1\n".utf8)
+        reply.append(contentsOf: [0xff, 0xfe, 0x0a])
+        reply.append(Data("%end \(nextCommandNumber) \(nextCommandNumber) 1\n".utf8))
+        nextCommandNumber += 1
+        harness.controller.pump(reply)
+
+        // The reply after it is still this client's: a text buffer lands.
+        harness.controller.pump(Data("%paste-buffer-changed buffer1\n".utf8))
+        try await waitUntil("the second buffer was not asked for") {
+            harness.recorder.hasWrites
+        }
+        harness.controller.pump(Data(responseBlock(commandNumber: &nextCommandNumber, body: "text\n").utf8))
+        try await waitUntil("the copied text was not reported") {
+            !copies.texts.isEmpty
+        }
+        XCTAssertEqual(copies.texts, ["text"])
+    }
+
     func testPaneCurrentDirectoryReturnsCommandFailureWithoutRequestFailureUI() async throws {
         let requestFailure = expectation(description: "no request failure callback")
         requestFailure.isInverted = true
@@ -1939,5 +1971,18 @@ private final class ControllerTopologyRecorder: @unchecked Sendable {
 
     var latest: TmuxSessionController.TopologySnapshot? {
         lock.withLock { snapshots.last }
+    }
+}
+
+private final class ControllerCopyRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String] = []
+
+    var texts: [String] {
+        lock.withLock { storage }
+    }
+
+    func append(_ text: String) {
+        lock.withLock { storage.append(text) }
     }
 }

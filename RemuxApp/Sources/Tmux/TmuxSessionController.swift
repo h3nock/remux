@@ -181,6 +181,10 @@ final class TmuxSessionController: @unchecked Sendable {
         var onActivePaneChanged: @Sendable (TmuxPaneID, _ renderHold: Bool, _ renderHoldGeneration: UInt64) -> Void = { _, _, _ in }
         var onPaneSurfaceFailed: @Sendable (TmuxPaneID, TerminalSurfaceHandle?) -> Void = { _, _ in }
         var onRequestFailed: @Sendable (Request) -> Void = { _ in }
+        /// Text copied in the session. tmux 3.4 and later say when a buffer is set, by copy mode on any client,
+        /// by a pipe into tmux or by a program that copies through tmux; and a program in the current window
+        /// wrote the clipboard itself (OSC 52).
+        var onCopied: @Sendable (String) -> Void = { _ in }
     }
 
     /// Pointer values cross actor boundaries only as opaque native identities.
@@ -518,6 +522,14 @@ final class TmuxSessionController: @unchecked Sendable {
         case GHOSTTY_TMUX_ACTION_INPUT_FAILED:
             _ = decodeTmuxString(action.value.input_failure)
             DispatchQueue.main.async { self.callbacks.onRequestFailed(.sendInput) }
+
+        case GHOSTTY_TMUX_ACTION_COPIED:
+            // A tmux buffer holds bytes and the clipboard holds text.
+            let copied = action.value.copied
+            guard let pointer = copied.ptr,
+                  let text = String(bytes: UnsafeBufferPointer(start: pointer, count: copied.len), encoding: .utf8)
+            else { break }
+            DispatchQueue.main.async { self.callbacks.onCopied(text) }
 
         default:
             handleClientFailure(GHOSTTY_TMUX_RESULT_CLIENT_FAILED)
