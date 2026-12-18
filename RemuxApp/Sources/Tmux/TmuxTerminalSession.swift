@@ -19,6 +19,8 @@ final class TmuxTerminalSession: ObservableObject {
     private let link: TmuxSessionLink
     private let baseSurfaceConfig: () -> ghostty_terminal_surface_config_s
     private let paneViewTheme: () -> TerminalTheme
+    /// Called with text copied on the tmux server.
+    private let onCopied: (String) -> Void
     /// The tmux path set in Edit Server, nil for Automatic: what a tmux that can't run says depends on it.
     private let tmuxPath: String?
     private var hasBeenReady = false
@@ -85,6 +87,7 @@ final class TmuxTerminalSession: ObservableObject {
         transport: any TmuxControlTransport,
         baseSurfaceConfig: @escaping () -> ghostty_terminal_surface_config_s,
         paneViewTheme: @escaping () -> TerminalTheme,
+        onCopied: @escaping (String) -> Void = { _ in },
         tmuxPath: String? = nil,
         zoomOwner: TmuxZoomOwner? = nil,
         createPaneSurface: @escaping PaneSurfaceCreator = TmuxPaneSurface.create
@@ -92,6 +95,7 @@ final class TmuxTerminalSession: ObservableObject {
         self.app = app
         self.baseSurfaceConfig = baseSurfaceConfig
         self.paneViewTheme = paneViewTheme
+        self.onCopied = onCopied
         self.tmuxPath = tmuxPath
         self.createPaneSurface = createPaneSurface
 
@@ -121,6 +125,9 @@ final class TmuxTerminalSession: ObservableObject {
             },
             onRequestFailed: { request in
                 MainActor.assumeIsolated { relay.target?.handleRequestFailed(request) }
+            },
+            onCopied: { text in
+                MainActor.assumeIsolated { relay.target?.onCopied(text) }
             }
         ), zoomOwner: zoomOwner)
         self.controller = controller

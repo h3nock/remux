@@ -2564,8 +2564,8 @@ private struct TerminalSettingsView: View {
                 Text("Clipboard")
             } footer: {
                 Text(
-                    "In Herdr sessions, text a program on the computer copies goes to this device's clipboard. "
-                        + "Programs can never read the clipboard."
+                    "Text copied in a session goes to this device's clipboard. "
+                        + "Programs can't read your clipboard."
                 )
             }
             .libraryHomeListRowSurface()

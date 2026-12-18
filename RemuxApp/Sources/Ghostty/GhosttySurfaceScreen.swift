@@ -304,6 +304,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                             onLiveRowsOffer: model.offersLatestOutput ? { isLiveRowsOffered = $0 } : nil,
                             onEarlierOutputChange: { shownEarlierOutput = $0 },
                             hidesEarlierOutput: Self.showsTopNotice(screenProjection.statusOverlay),
+                            pasteIntoSurface: holdMenuPaste,
                             terminalTheme: presentation.terminalTheme,
                             trackpadDriver: trackpadDriver,
                             onSurfaceTap: handleSurfaceTap,
@@ -1909,6 +1910,19 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
         terminalInputController.receivePaste()
         stopScrolling(surfaceID: model.focusedInputSurfaceID)
         return model.sendPasteToFocusedSurface(text).isAccepted
+    }
+
+    /// Paste from the menu a hold shows, into the pane or popup that was held; nil while the terminal takes no input.
+    private var holdMenuPaste: ((String, UUID) -> Void)? {
+        guard isTerminalInputAvailable else { return nil }
+        return { text, surfaceID in
+            guard isTerminalInputAvailable,
+                  keyboardResponderHandoff.resolveTerminalComposition(for: .cancel) != .refused
+            else { return }
+            terminalInputController.receivePaste()
+            stopScrolling(surfaceID: surfaceID)
+            model.sendPaste(text, to: surfaceID)
+        }
     }
 
     /// The message goes where it was written, captured now: the popup over the tab when one is shown, which

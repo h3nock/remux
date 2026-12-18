@@ -5,8 +5,8 @@ set -euo pipefail
 # places it at the path configured in project.yml, so building Remux does not
 # require Zig or a Ghostty checkout.
 
-release_tag="ghosttykit-20261210"
-asset_sha256="bcbb96a39eda59de9cdc65bb7946751b5500501ad235a5851b0e1dbf8a64ac5b"
+release_tag="ghosttykit-20261217"
+asset_sha256="6bebacc57a40c61974b3af4a317994d9e7c206d47891c6f455c8604fdb7abec4"
 asset_url="https://github.com/h3nock/remux-ghostty/releases/download/${release_tag}/GhosttyKit.xcframework.zip"
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

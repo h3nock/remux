@@ -41,6 +41,7 @@ final class TmuxScreenModel: ObservableObject {
     private let onRuntimeStateChange: (TerminalRuntimeStateUpdate) -> Void
     private var runtime: GhosttyKitRuntime?
     private var currentTerminalSettings: TerminalSettings
+    private let clipboard: TerminalClipboard
     private var reportTracker = TerminalRuntimeStateReportTracker()
     private var pendingForegroundInactiveReason: TerminalDisconnectReason?
     private var stateObservation: AnyCancellable?
@@ -59,9 +60,11 @@ final class TmuxScreenModel: ObservableObject {
         sessionInstanceID: UUID,
         transportFactory: @escaping TransportFactory,
         onRuntimeStateChange: @escaping (TerminalRuntimeStateUpdate) -> Void,
-        initialClientSize: TmuxSessionController.ClientSize? = nil
+        initialClientSize: TmuxSessionController.ClientSize? = nil,
+        clipboard: TerminalClipboard = .general
     ) {
         self.target = target
+        self.clipboard = clipboard
         self.sessionInstanceID = sessionInstanceID
         self.onRuntimeStateChange = onRuntimeStateChange
         self.currentTerminalSettings = target.terminalSettings
@@ -92,6 +95,9 @@ final class TmuxScreenModel: ObservableObject {
             },
             paneViewTheme: { [weak self, target] in
                 self?.currentTerminalSettings.theme ?? target.terminalSettings.theme
+            },
+            onCopied: { [weak self] text in
+                self?.copied(text)
             },
             tmuxPath: target.server.tmuxExecutablePath,
             zoomOwner: TmuxZoomOwner(serverID: target.server.id)
@@ -297,6 +303,15 @@ final class TmuxScreenModel: ObservableObject {
         case .detached, .closed:
             return currentRuntimeState(for: session.state, connecting: false)
         }
+    }
+
+    /// Text was copied in tmux, or by a program in the session's current window (its copy sequence, which tmux
+    /// itself passes to no control client). It lands as long as the person allows programs to copy. tmux tells
+    /// every client of the server of a buffer it set, whichever session the copy was made in and whoever made
+    /// it, so each tmux session open to that server hears of the same copy, and the clipboard takes it once.
+    func copied(_ text: String) {
+        guard !stopped, currentTerminalSettings.allowProgramsToCopy else { return }
+        _ = clipboard.write(text)
     }
 
     /// Live settings application: updates the runtime's canonical app config

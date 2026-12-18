@@ -159,8 +159,8 @@ struct TerminalSettings: Equatable, Codable, Sendable {
     /// Vibrate when the user presses toolbar keys and Remux's buttons.
     var vibratesForKeysAndButtons: Bool
 
-    /// A program in a Herdr session may put text on the iPhone's clipboard (OSC 52). On by default, as Herdr's desktop
-    /// has its `clipboard_write`. Defaults to `true` when absent from persisted settings.
+    /// Text a program copies in a session (OSC 52), or that tmux says was copied, goes to the iPhone's clipboard. On
+    /// by default, as Herdr's desktop has its `clipboard_write`. Defaults to `true` when absent from persisted settings.
     var allowProgramsToCopy: Bool
 
     init(
