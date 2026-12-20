@@ -174,6 +174,8 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     /// changes soon after shows the scroll indicator; one that moves with new
     /// output while nobody scrolls doesn't.
     private var lastForwardedScrollAt: TimeInterval?
+    /// The server's history scroll a selection's handle held at the pane's edge started (`scrollHistoryForSelection`).
+    private var selectionScrollGesture: GhosttyRouteForwardingScrollGesture?
     private var lastRemoteLinesFromBottom: UInt64?
     private static let remoteScrollIndicatorWindow: TimeInterval = 1
 
@@ -223,6 +225,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
                 "scroll.update attach old=\(ghosttyDiagnosticShortID(self.surface?.id)) new=\(ghosttyDiagnosticShortID(surface.id)) bounds=\(ghosttyDiagnosticRect(bounds)) surface={\(surface.diagnosticSummary())}"
             )
             haltPhysicsScroll()
+            selectionScrollGesture = nil
             self.surface?.onScrollStateChange = nil
             self.surface?.onStopScrolling = nil
             self.surface?.onScrollToLiveRows = nil
@@ -654,6 +657,59 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         flushPendingViewportScrollOffset()
         userViewportScroll = nil
         synchronizeFromSurface()
+    }
+
+    // MARK: - Selection at the pane's edge
+
+    /// Scrolls the pane's history by `rows` (negative: toward older rows) for a selection's handle held at the pane's
+    /// top or bottom, only where a scroll moves history and sends nothing to the program: the pane's own history, or
+    /// the one its server keeps. Not during a person's own scroll. Near the top of the pane's own history it loads
+    /// older output, as a person's scroll there does. Returns whether it scrolled; at the history's end it doesn't.
+    func scrollHistoryForSelection(byRows rows: Int) -> Bool {
+        guard rows != 0, let surface, !isActiveViewportScrollInteraction, !isPhysicsGestureActive else { return false }
+        surface.refreshInteractionState()
+        let state = surface.scrollState
+        switch surface.scrollRoute {
+        case .viewport:
+            let target = min(max(Int64(state.offset) + Int64(rows), 0), Int64(state.maxRow))
+            if rows < 0, surface.earlierOutput == .offered, target < Int64(GhosttyEarlierOutput.lead) {
+                surface.loadEarlierOutput()
+            }
+            guard target != Int64(state.offset) else { return false }
+            surface.scrollToPosition(row: UInt64(target), cellOffset: 0)
+            return true
+        case .remoteHistory:
+            let cellHeight = cellHeight(for: surface)
+            guard cellHeight > 0, let submitRouteForwardedMouseScroll,
+                  rows < 0 ? state.offset > 0 : state.isScrolledBack
+            else { return false }
+            var gesture = selectionScrollGesture ?? {
+                // The server takes a scroll at the pointer, which touch never moves.
+                let center = CGPoint(x: surface.view.bounds.midX, y: surface.view.bounds.midY)
+                _ = submitRouteForwardedMousePosition?(surface.id, center, [])
+                return GhosttyRouteForwardingScrollGesture(preciseScale: displayScale)
+            }()
+            // A positive translation scrolls toward older rows.
+            let events = gesture.events(forTranslation: CGPoint(x: 0, y: -CGFloat(rows) * cellHeight))
+            selectionScrollGesture = gesture
+            for event in events {
+                _ = submitRouteForwardedMouseScroll(surface.id, event)
+            }
+            if !events.isEmpty { lastForwardedScrollAt = CACurrentMediaTime() }
+            return !events.isEmpty
+        case .altScreenCursor, .mouseReport:
+            return false
+        }
+    }
+
+    /// Ends the server's history scroll a selection's handle started, as its handle leaves the edge or lets go.
+    func endSelectionScroll() {
+        guard var gesture = selectionScrollGesture else { return }
+        selectionScrollGesture = nil
+        guard let surface, let submitRouteForwardedMouseScroll else { return }
+        for event in gesture.events(forTranslation: .zero, phase: .ended) {
+            _ = submitRouteForwardedMouseScroll(surface.id, event)
+        }
     }
 
     // MARK: - Earlier output

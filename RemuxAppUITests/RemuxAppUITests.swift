@@ -2993,6 +2993,21 @@ final class RemuxAppUITests: XCTestCase {
                 mark("hold")
                 terminal.coordinate(withNormalizedOffset: CGVector(dx: at[0], dy: at[1]))
                     .press(forDuration: step.seconds ?? 0.7)
+            case "drag-terminal":
+                // A touch at `text` ("x,y" as fractions of the terminal's screen), as on a selection handle, dragged
+                // slowly by `id` ("dx,dy" in points) and held still there for `seconds` before it lifts.
+                let at = (step.text ?? "0.5,0.5").split(separator: ",").compactMap { Double($0) }
+                let shift = (step.id ?? "0,0").split(separator: ",").compactMap { Double($0) }
+                let terminal = app.otherElements["terminal.screen"].firstMatch
+                XCTAssertTrue(terminal.waitForExistence(timeout: 10))
+                let start = terminal.coordinate(withNormalizedOffset: CGVector(dx: at[0], dy: at[1]))
+                mark("drag")
+                start.press(
+                    forDuration: 0.05,
+                    thenDragTo: start.withOffset(CGVector(dx: shift[0], dy: shift[1])),
+                    withVelocity: .slow,
+                    thenHoldForDuration: step.seconds ?? 2
+                )
             case "menu-item":
                 // The hold menu's item `text`: tapped, or with `id` "shown" or "absent" only looked for.
                 let title = step.text ?? ""
