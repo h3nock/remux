@@ -381,6 +381,8 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     private var selectionMenuPreparation: Task<Void, Never>?
     private var selectionGeneration: UInt64 = 0
     private var preparedSelection: (context: SelectionMenuContext, text: String)?
+    /// The system's magnifier over the text while a selection handle is dragged.
+    private var selectionLoupe: UITextLoupeSession?
 
     /// History endpoints identify a server selection; the visible text also protects local selections
     /// and the explicit hyperlink context from being reused after output or an edit.
@@ -1322,6 +1324,7 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     }
 
     private func cancelLocalSelectionInteraction() {
+        endSelectionLoupe()
         invalidateSelectionMenu()
         localSelectionSurface?.onLocalSelectionGeometryChange = nil
         selectionEditMenuInteraction.dismissMenu()
@@ -1359,6 +1362,10 @@ private final class GhosttyCompositeViewportContainerView: UIView,
             invalidateSelectionMenu()
             previewSelectionContext.selectionDidChange()
             selectionEditMenuInteraction.dismissMenu()
+            selectionLoupe = UITextLoupeSession.begin(
+                at: recognizer.location(in: self), fromSelectionWidgetView: nil, in: self
+            )
+            moveSelectionLoupe(to: recognizer.location(in: self), following: handle.endpoint, in: surface)
         }
         if recognizer.state == .changed {
             applySelectionOutcome(
@@ -1368,9 +1375,31 @@ private final class GhosttyCompositeViewportContainerView: UIView,
                 ),
                 presentMenu: false
             )
+            moveSelectionLoupe(to: recognizer.location(in: self), following: handle.endpoint, in: surface)
         } else if recognizer.state == .ended || recognizer.state == .cancelled {
+            endSelectionLoupe()
             presentSelectionCopyMenu()
         }
+    }
+
+    /// The magnifier follows the dragged end's edge of its cell, or the finger while that end is off screen.
+    private func moveSelectionLoupe(
+        to point: CGPoint,
+        following endpoint: ghostty_terminal_surface_selection_endpoint_e,
+        in surface: GhosttyManagedSurface
+    ) {
+        let isStart = endpoint == GHOSTTY_TERMINAL_SURFACE_SELECTION_ENDPOINT_START
+        guard let cell = isStart ? selectionSnapshot.start : selectionSnapshot.end else {
+            selectionLoupe?.move(to: point, withCaretRect: .null, trackingCaret: false)
+            return
+        }
+        let caret = CGRect(x: (isStart ? cell.minX : cell.maxX) - 1, y: cell.minY, width: 2, height: cell.height)
+        selectionLoupe?.move(to: point, withCaretRect: surface.view.convert(caret, to: self), trackingCaret: true)
+    }
+
+    private func endSelectionLoupe() {
+        selectionLoupe?.invalidate()
+        selectionLoupe = nil
     }
 
     private func layoutSelectionHandles() {
