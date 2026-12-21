@@ -1405,7 +1405,9 @@ private final class GhosttyCompositeViewportContainerView: UIView,
                 inset: inset,
                 loupe: UITextLoupeSession.begin(at: point, fromSelectionWidgetView: nil, in: self)
             )
-            moveSelectionLoupe(to: point, in: surface)
+            // The finger has already moved by the time the drag begins.
+            dragSelectionEndpoint(in: surface)
+            followSelectionEdge(in: surface)
         } else if recognizer.state == .changed {
             selectionDrag?.finger = recognizer.location(in: nil)
             dragSelectionEndpoint(in: surface)
