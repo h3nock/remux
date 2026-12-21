@@ -485,6 +485,9 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         let route = surface?.scrollRoute ?? .viewport
         let didChangeRoute = route != lastAppliedScrollRoute
         lastAppliedScrollRoute = route
+        // A selection's scroll of the server's history ends with its route: its end, sent in another route, could
+        // reach the program as input.
+        if didChangeRoute { selectionScrollGesture = nil }
         let usesNativeViewportScroll = route == .viewport
         scrollView.isScrollEnabled = usesNativeViewportScroll
         scrollView.showsVerticalScrollIndicator = usesNativeViewportScroll || route == .remoteHistory
