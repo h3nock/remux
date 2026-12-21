@@ -1170,6 +1170,7 @@ struct ServerDeletionConfirmation: Equatable {
 }
 
 private struct ConnectionLibraryView: View {
+    @Environment(\.displayScale) private var displayScale
     private static let collapsedConnectedSessionCount = 3
     private static let collapsedRecentSessionCount = 5
 
@@ -1267,7 +1268,7 @@ private struct ConnectionLibraryView: View {
         .task(id: terminalRendererWarmupID) {
             try? await Task.sleep(for: .milliseconds(150))
             guard !Task.isCancelled else { return }
-            GhosttyKitRuntime.prewarmTerminalRenderer(terminalSettings: terminalSettings)
+            GhosttyKitRuntime.prewarmTerminalRenderer(terminalSettings: terminalSettings, scale: displayScale)
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             if isOffline { OfflineNotice() }
@@ -1329,6 +1330,7 @@ private struct ConnectionLibraryView: View {
         [
             terminalSettings.theme.rawValue,
             terminalSettings.fontSize.map(String.init(describing:)) ?? "default",
+            String(describing: displayScale),
         ].joined(separator: ":")
     }
 

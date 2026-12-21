@@ -295,7 +295,7 @@ private final class GhosttyCompositeViewportHostView: UIView {
     private static let restDuration: TimeInterval = 0.25
 
     private func updateSlide(canvasHeight: CGFloat, reason: String) -> CGFloat {
-        let scale = max(window?.screen.scale ?? traitCollection.displayScale, 1)
+        let scale = max(traitCollection.displayScale, 1)
         let inputs = viewport.keyboardSlideInputs(areaHeight: bounds.height, canvasHeight: canvasHeight, scale: scale)
         let previousPan = slide?.pan
         let next = GhosttyKeyboardSlide.next(after: slide, inputs: inputs)
@@ -462,6 +462,10 @@ private final class GhosttyCompositeViewportContainerView: UIView,
         addInteraction(selectionEditMenuInteraction)
         addSubview(startSelectionHandle)
         addSubview(endSelectionHandle)
+        registerForTraitChanges([UITraitDisplayScale.self]) { (view: GhosttyCompositeViewportContainerView, _: UITraitCollection) in
+            view.layoutVisibleSurfaces()
+            view.layoutSelectionHandles()
+        }
         popupView.terminal.onScrollBack = { [weak self] in self?.onScrollBack?() }
     }
 
@@ -1651,6 +1655,10 @@ final class GhosttyPaneLinesUIView: UIView {
         backgroundColor = .clear
         isUserInteractionEnabled = false
         contentMode = .redraw
+        registerForTraitChanges([UITraitDisplayScale.self]) { (view: GhosttyPaneLinesUIView, _: UITraitCollection) in
+            view.contentScaleFactor = view.paneDisplayScale
+            view.setNeedsDisplay()
+        }
     }
 
     @available(*, unavailable)
@@ -1686,10 +1694,10 @@ final class GhosttyPaneLinesUIView: UIView {
 }
 
 private extension UIView {
-    /// The scale the panes' cells and lines are laid out on, so the two meet on the same pixels: the window's
-    /// screen's, or the main screen's before the view is in a window.
+    /// The scale the panes' cells and lines are laid out on, so the two meet on the same pixels: the display's the
+    /// view is on.
     var paneDisplayScale: CGFloat {
-        max(window?.screen.scale ?? UIScreen.main.scale, 1)
+        max(traitCollection.displayScale, 1)
     }
 }
 

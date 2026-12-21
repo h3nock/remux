@@ -215,7 +215,7 @@ final class GhosttyTerminalPopupFrameView: UIView {
         guard recorded.map({ $0.cells != cells || $0.drawable != drawable }) ?? true else { return }
         recorded = (cells, drawable)
         let orientation = window?.windowScene?.interfaceOrientation.isLandscape == true ? "landscape" : "portrait"
-        let scale = max(window?.screen.scale ?? traitCollection.displayScale, 1)
+        let scale = max(traitCollection.displayScale, 1)
         GhosttyRuntimeTrace.diagnostics(
             "popup host orientation=\(orientation) scale=\(scale) "
                 + "cells=\(cells.width)x\(cells.height)pt@(\(cells.minX),\(cells.minY)) "
