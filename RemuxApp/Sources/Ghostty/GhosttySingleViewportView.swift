@@ -385,11 +385,15 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     private var preparedSelection: (context: SelectionMenuContext, text: String)?
     private var selectionDrag: SelectionDrag?
     private struct SelectionDrag {
-        let handle: GhosttySelectionHandleView
+        /// The end the finger moves: past the other end, the finger moves that one instead.
+        var endpoint: ghostty_terminal_surface_selection_endpoint_e
         /// Window points stay put while the keyboard slides this view under a still finger.
         let start: CGPoint
         var finger: CGPoint
+        /// From the finger to the boundary between characters that the dragged bar marks.
         let grabOffset: CGVector
+        /// How far past that boundary, into the cell on the selection's side, the end is set.
+        let inset: CGFloat
         let loupe: UITextLoupeSession?
     }
     /// While a handle is held at its pane's top or bottom, the pane's history scrolls under it.
@@ -1386,17 +1390,19 @@ private final class GhosttyCompositeViewportContainerView: UIView,
             let point = recognizer.location(in: self)
             let touchDown = handle.touchDown ?? point
             var grabOffset = CGVector.zero
+            var inset: CGFloat = 0
             if let cell = handle.cell(in: selectionSnapshot) {
                 let rect = surface.view.convert(cell, to: self)
-                let inset = min(1, rect.width / 4)
-                let x = handle.isStart ? rect.minX + inset : rect.maxX - inset
+                inset = min(1, rect.width / 4)
+                let x = handle.isStart ? rect.minX : rect.maxX
                 grabOffset = CGVector(dx: x - touchDown.x, dy: rect.midY - touchDown.y)
             }
             selectionDrag = SelectionDrag(
-                handle: handle,
+                endpoint: handle.endpoint,
                 start: convert(touchDown, to: nil),
                 finger: recognizer.location(in: nil),
                 grabOffset: grabOffset,
+                inset: inset,
                 loupe: UITextLoupeSession.begin(at: point, fromSelectionWidgetView: nil, in: self)
             )
             moveSelectionLoupe(to: point, in: surface)
@@ -1416,19 +1422,63 @@ private final class GhosttyCompositeViewportContainerView: UIView,
         selectionDrag = nil
     }
 
-    /// Moves the dragged end to the finger, by the offset where the drag took hold, kept on the pane's rows.
+    /// Moves the dragged end to the boundary between characters the finger holds, by the offset where the drag took
+    /// hold, kept on the pane's rows. Past the other end's boundary, the finger moves the other end instead, as iOS's
+    /// handles do: the crossed character drops out and the start stays first.
     private func dragSelectionEndpoint(in surface: GhosttyManagedSurface) {
-        guard let drag = selectionDrag else { return }
+        guard var drag = selectionDrag else { return }
         let finger = convert(drag.finger, from: nil)
-        var edge = CGPoint(x: finger.x + drag.grabOffset.dx, y: finger.y + drag.grabOffset.dy)
-        if let pane = shownContainer(for: surface.id).flatMap(shownSelectionPaneFrame) {
-            edge.x = min(max(edge.x, pane.minX), pane.maxX - 0.5)
-            edge.y = min(max(edge.y, pane.minY + 0.5), pane.maxY - 0.5)
+        let pane = shownContainer(for: surface.id).flatMap(shownSelectionPaneFrame)
+        /// The point `inset` after the boundary the finger holds, kept on the pane's rows, in the surface's points.
+        func point(_ inset: CGFloat) -> CGPoint {
+            var edge = CGPoint(x: finger.x + drag.grabOffset.dx + inset, y: finger.y + drag.grabOffset.dy)
+            if let pane {
+                edge.x = min(max(edge.x, pane.minX), pane.maxX - 0.5)
+                edge.y = min(max(edge.y, pane.minY + 0.5), pane.maxY - 0.5)
+            }
+            return convert(edge, to: surface.view)
         }
-        applySelectionOutcome(
-            surface.setSelectionEndpoint(drag.handle.endpoint, at: convert(edge, to: surface.view)),
-            presentMenu: false
-        )
+        /// The middle of a cell's part on the surface, whose rows can sit part of a row past its top or bottom.
+        func middle(_ cell: CGRect) -> CGPoint {
+            let shown = cell.intersection(surface.view.bounds)
+            return shown.isNull ? CGPoint(x: cell.midX, y: cell.midY) : CGPoint(x: shown.midX, y: shown.midY)
+        }
+        /// Where a point sits against a cell: rows from the cell's row, then across.
+        func place(_ point: CGPoint, against cell: CGRect) -> (CGFloat, CGFloat) {
+            (((point.y - cell.minY) / cell.height).rounded(.down), point.x)
+        }
+        var isStart = drag.endpoint == GHOSTTY_TERMINAL_SURFACE_SELECTION_ENDPOINT_START
+        // The other end stays put. It marks the boundary after its cell for the end and before it for the start.
+        guard case .snapshot(let current) = surface.selectionSnapshot() else { return }
+        var other = isStart ? current.end : current.start
+        if let cell = other {
+            let boundary = place(point(0), against: cell)
+            if isStart ? boundary > (0, cell.maxX) : boundary < (0, cell.minX) {
+                // Past it, this end takes the cell beside it on the finger's side, over a row's end, and the finger
+                // moves the other end on from there. A cell the surface can't take leaves the ends as they are.
+                let rowEnd = CGFloat(surface.controlSurface.viewportSize.columns) * cell.width
+                var beside = cell.offsetBy(dx: isStart ? cell.width : -cell.width, dy: 0)
+                if beside.midX > rowEnd { beside = cell.offsetBy(dx: -cell.minX, dy: cell.height) }
+                if beside.midX < 0 { beside = cell.offsetBy(dx: rowEnd - cell.maxX, dy: -cell.height) }
+                if case .snapshot(let moved) = surface.setSelectionEndpoint(drag.endpoint, at: middle(beside)),
+                   let movedCell = isStart ? moved.start : moved.end,
+                   movedCell.intersects(beside.insetBy(dx: 1, dy: 1)) {
+                    drag.endpoint = isStart
+                        ? GHOSTTY_TERMINAL_SURFACE_SELECTION_ENDPOINT_END
+                        : GHOSTTY_TERMINAL_SURFACE_SELECTION_ENDPOINT_START
+                    selectionDrag = drag
+                    isStart.toggle()
+                    other = movedCell
+                }
+            }
+        }
+        var target = point(isStart ? drag.inset : -drag.inset)
+        // Never past the other end's cell: the selection keeps at least that character.
+        if let cell = other,
+           isStart ? place(target, against: cell) >= (0, cell.maxX) : place(target, against: cell) < (0, cell.minX) {
+            target = middle(cell)
+        }
+        applySelectionOutcome(surface.setSelectionEndpoint(drag.endpoint, at: target), presentMenu: false)
         moveSelectionLoupe(to: finger, in: surface)
     }
 
@@ -1506,11 +1556,12 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     /// The magnifier follows the dragged end's edge of its cell, or the finger while that end is off screen.
     private func moveSelectionLoupe(to point: CGPoint, in surface: GhosttyManagedSurface) {
         guard let drag = selectionDrag, let loupe = drag.loupe else { return }
-        guard let cell = drag.handle.cell(in: selectionSnapshot) else {
+        let isStart = drag.endpoint == GHOSTTY_TERMINAL_SURFACE_SELECTION_ENDPOINT_START
+        guard let cell = isStart ? selectionSnapshot.start : selectionSnapshot.end else {
             loupe.move(to: point, withCaretRect: .null, trackingCaret: false)
             return
         }
-        let edge = drag.handle.isStart ? cell.minX : cell.maxX
+        let edge = isStart ? cell.minX : cell.maxX
         let caret = CGRect(x: edge - 1, y: cell.minY, width: 2, height: cell.height)
         loupe.move(to: point, withCaretRect: surface.view.convert(caret, to: self), trackingCaret: true)
     }
