@@ -516,6 +516,30 @@ final class RemuxAppUITests: XCTestCase {
         XCTAssertGreaterThan(luminance, 0.5, "Home should be light, like the system.")
     }
 
+    func testDuoRailStaysReachableAboveTheKeyboard() throws {
+        try requireDuoSimulator()
+        launchSeededSimulatorTerminal()
+        let rail = app.scrollViews["terminal.rail"]
+        XCTAssertTrue(rail.waitForExistence(timeout: 5), "Run this on the closed Duo simulator.")
+        attachScreenshot(named: "duo-rail")
+        let control = app.buttons["terminal.toolbar-key.0"]
+        let keyboard = app.buttons["terminal.keyboard"]
+        rail.swipeDown()
+        XCTAssertTrue(control.isHittable)
+        control.tap()
+        XCTAssertNotNil(waitForKeyboardPresence(true, label: "Control opens keyboard"))
+        XCTAssertTrue(keyboard.isHittable, "Opening the keyboard must scroll its button into view.")
+        XCTAssertTrue(app.buttons["terminal.home"].isHittable)
+        XCTAssertTrue(app.buttons["terminal.composer.toggle"].isHittable)
+        attachScreenshot(named: "duo-rail-keyboard")
+        rail.swipeDown()
+        XCTAssertTrue(app.buttons["terminal.sessions"].isHittable, "The rail must still scroll to its first buttons.")
+        rail.swipeUp()
+        XCTAssertTrue(keyboard.isHittable)
+        keyboard.tap()
+        XCTAssertNotNil(waitForKeyboardPresence(false, label: "Rail hides keyboard"))
+    }
+
     func testToolbarKeysUpdateRetainedSimulatorTerminalAndFirstSlotOpensShortcuts() {
         launchSeededSimulatorTerminal()
 
@@ -7105,6 +7129,12 @@ final class RemuxAppUITests: XCTestCase {
             transitionActive,
             awaitingSystemKeyboard
         )
+    }
+
+    private func requireDuoSimulator() throws {
+        guard ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] == "iPhone19,4" else {
+            throw XCTSkip("Requires an iPhone Duo simulator on its outer display.")
+        }
     }
 
     private func launchSimulatorApp() {

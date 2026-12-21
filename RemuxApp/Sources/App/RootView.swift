@@ -107,9 +107,27 @@ private final class SetupDiscardQuestion {
     var asksAgainOnceClosed = false
 }
 
+private struct TerminalAreaReader: View {
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.terminalControlsPlacement) private var controlsPlacement
+    let onChange: (CGSize, CGFloat) -> Void
+
+    var body: some View {
+        GeometryReader { container in
+            let area = GhosttyPhoneChromeLayout(
+                screenSize: container.size,
+                usesRail: controlsPlacement.usesRail
+            ).terminalSize
+            Color.clear
+                .onChange(of: area, initial: true) { _, area in onChange(area, displayScale) }
+                .onChange(of: displayScale) { _, scale in onChange(area, scale) }
+        }
+        .ignoresSafeArea(.keyboard, edges: .bottom)
+    }
+}
+
 private struct RemuxWorkspaceShell: View {
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.displayScale) private var displayScale
     @ObservedObject var model: RemuxRootModel
     let composer: GhosttyComposerModel
     let shortcutStore: ShortcutStore
@@ -732,18 +750,11 @@ private struct RemuxWorkspaceShell: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // A terminal's area, read from the container a terminal's screen reads its own from, whatever is on screen.
         .background {
-            GeometryReader { container in
-                let area = GhosttyPhoneChromeLayout(screenSize: container.size).terminalSize
-                Color.clear
-                    .onChange(of: area, initial: true) { _, area in
-                        model.updateTerminalArea(size: area, scale: displayScale)
-                    }
-                    .onChange(of: displayScale) { _, scale in
-                        model.updateTerminalArea(size: area, scale: scale)
-                    }
+            TerminalAreaReader { size, scale in
+                model.updateTerminalArea(size: size, scale: scale)
             }
-            .ignoresSafeArea(.keyboard, edges: .bottom)
         }
+        .readsTerminalControlsPlacement()
     }
 
     @ViewBuilder

@@ -67,6 +67,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.terminalControlsPlacement) private var controlsPlacement
     @ObservedObject private var model: Model
     private let composer: GhosttyComposerModel
     private let presentation: GhosttySurfaceScreenPresentation
@@ -239,10 +240,12 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
     private func terminalScreen(containerSize: CGSize) -> some View {
         GeometryReader { screenProxy in
             let renderedKeyboardMode = inputCoordinator.keyboardMode
-            let chrome = GhosttyPhoneChromeLayout(screenSize: containerSize)
-            let bottomChromeHeight = bottomChromeReservation.layoutHeight(
-                fallback: chrome.restingBottomChromeHeight
-            )
+            let chrome = GhosttyPhoneChromeLayout(screenSize: containerSize, usesRail: controlsPlacement.usesRail)
+            // Beside a rail the bottom holds only the composer and the find bar.
+            let showsBottomChrome = !controlsPlacement.usesRail || isActiveComposerPresented || isFindPresented
+            let bottomChromeHeight = showsBottomChrome
+                ? bottomChromeReservation.layoutHeight(fallback: chrome.toolbarHeight)
+                : 0
             let screenProjection = model.terminalScreenPresentationProjection
             let readiness = screenProjection.readiness
             let interactionProjection = screenProjection.interaction
@@ -513,7 +516,9 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                     .frame(height: bottomChromeHeight)
                     .overlay(alignment: .bottom) {
                         Group {
-                            if isFindPresented {
+                            if !showsBottomChrome {
+                                EmptyView()
+                            } else if isFindPresented {
                                 TerminalFindBar(query: $findQuery, wantsKeyboard: $findWantsKeyboard,
                                     presentation: model.paneFindPresentation ?? TerminalFindPresentation(),
                                     onQuery: model.updateFind, onNavigate: model.navigateFind, onClose: closeFind)
@@ -568,7 +573,16 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .bottom)
             }
+            .overlay {
+                terminalRail(
+                    insets: screenProxy.safeAreaInsets,
+                    interaction: interactionProjection,
+                    isHeldByPopup: screenProjection.viewport.popup != nil
+                )
+            }
             .onPreferenceChange(GhosttyRenderedBottomChromeHeightPreferenceKey.self) { renderedHeight in
+                // Without the toolbar there is no height to keep: the composer takes its own when it opens.
+                guard showsBottomChrome else { return }
                 let previousHeight = bottomChromeReservation.settledHeight
                 guard bottomChromeReservation.observe(
                     renderedHeight: renderedHeight,
@@ -825,6 +839,51 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
         }
     }
 #endif
+
+    @ViewBuilder
+    private func terminalRail(
+        insets: EdgeInsets,
+        interaction: GhosttyTerminalInteractionProjection,
+        isHeldByPopup: Bool
+    ) -> some View {
+        if #available(iOS 27.1, *), let edge = controlsPlacement.railEdge {
+            GhosttyTerminalRail(
+                edge: edge,
+                inset: edge == .leading ? insets.leading : insets.trailing,
+                status: GhosttyKeyboardChromeStatus(
+                    topLevelNoun: model.topLevelNoun,
+                    selectedWindowIndex: interaction.selectedWindowIndex,
+                    windowCount: interaction.windowCount,
+                    paneCount: interaction.paneCount
+                ),
+                navigation: GhosttyKeyboardChromeNavigation(
+                    isEnabled: interaction.isNavigationAvailable && !composer.isSubmitting,
+                    isHeldByPopup: isHeldByPopup,
+                    windowCount: interaction.windowCount,
+                    paneCount: interaction.paneCount
+                ),
+                keyboardMode: inputCoordinator.keyboardMode,
+                keyboardOwner: inputCoordinator.keyboardOwner,
+                isInputEnabled: interaction.isInputAvailable,
+                areKeysEnabled: interaction.isInputAvailable && !composer.isSubmitting
+                    && !isReadingAfterFind && !isFindPresented,
+                isInteractionLocked: composer.isSubmitting,
+                toolbarKeys: presentation.toolbarKeys,
+                armedModifiers: terminalInputController.armedModifiers,
+                waitingAgentStatus: waitingAgentStatus,
+                onShowSessions: onShowSessions,
+                onShowWindows: { showWindows() },
+                onShowPanes: showPanes,
+                onShowLibrary: onShowLibrary,
+                onOpenComposer: openComposer,
+                onToggleKeyboard: toggleKeyboardChrome,
+                onShowShortcuts: showShortcutPalette,
+                onToggleModifier: toggleModifier,
+                sendKey: performToolbarKey,
+                sendText: performToolbarText
+            )
+        }
+    }
 
     private var shouldHandleTerminalKeyboardNotification: Bool {
         isSelected
@@ -2911,6 +2970,8 @@ struct GhosttyTerminalViewportTraceLayoutContext: Equatable {
 
 struct GhosttyPhoneChromeLayout: Equatable {
     let screenSize: CGSize
+    /// The controls are in a rail beside the terminal, not in a toolbar under it.
+    var usesRail = false
 
     var isLandscape: Bool {
         screenSize.width > screenSize.height
@@ -2933,6 +2994,10 @@ struct GhosttyPhoneChromeLayout: Equatable {
     /// The bottom chrome's height with only the toolbar (or the find bar, as tall) in it: the space the terminal
     /// leaves for it. The composer and the keyboard cover more of the terminal instead.
     var restingBottomChromeHeight: CGFloat {
+        usesRail ? 0 : toolbarHeight
+    }
+
+    var toolbarHeight: CGFloat {
         GhosttyKeyboardChromeSizing.baselineHeight + Self.topPadding + bottomPadding
     }
 
