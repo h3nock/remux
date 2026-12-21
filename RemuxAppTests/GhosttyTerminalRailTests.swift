@@ -46,4 +46,12 @@ final class GhosttyTerminalControlsPlacementTests: XCTestCase {
         // The composer and the find bar still open at the toolbar's height.
         XCTAssertEqual(rail.toolbarHeight, toolbar.toolbarHeight)
     }
+
+    func testTheHeightUnderTheLastRowIsWhatNoWholeRowFills() {
+        // 600 pt less the toolbar's 52, at 3x: 1644 pixels, 34 rows of 48 and 12 pixels over.
+        let layout = GhosttyPhoneChromeLayout(screenSize: CGSize(width: 390, height: 600))
+        XCTAssertEqual(layout.terminalSize.height, 548)
+        XCTAssertEqual(layout.heightUnderLastRow(cellPixelHeight: 48, scale: 3), 4, accuracy: 0.001)
+        XCTAssertEqual(layout.heightUnderLastRow(cellPixelHeight: 0, scale: 3), 0)
+    }
 }

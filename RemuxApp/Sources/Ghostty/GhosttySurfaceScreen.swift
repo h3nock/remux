@@ -227,10 +227,11 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                 GeometryReader { container in
                     Color.clear.preference(key: GhosttyTerminalContainerSizePreferenceKey.self, value: container.size)
                 }
-                .ignoresSafeArea(.keyboard, edges: .bottom)
+                .fillsTerminalContainer(controlsPlacement)
             }
             .overlayPreferenceValue(GhosttyTerminalContainerSizePreferenceKey.self) { containerSize in
                 terminalScreen(containerSize: containerSize)
+                    .usesToolbarInset(controlsPlacement)
             }
             .onChange(of: isTerminalHidden, initial: true) { _, hidden in
                 model.setTerminalCovered(hidden)
@@ -572,6 +573,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .bottom)
+                    .offset(y: -toolbarLift(chrome: chrome, cell: screenProjection.viewport.cellMetrics))
             }
             .overlay {
                 terminalRail(
@@ -839,6 +841,15 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
         }
     }
 #endif
+
+    /// At the very bottom of the screen the toolbar sits in the middle of the room under the terminal's last whole row,
+    /// so what no row fills isn't all above it.
+    private func toolbarLift(chrome: GhosttyPhoneChromeLayout, cell: GhosttyTerminalCellDisplayMetrics?) -> CGFloat {
+        guard controlsPlacement.toolbarUsesBottomInset, !isActiveComposerPresented, !isFindPresented,
+              !inputCoordinator.isSoftwareKeyboardVisible, let cell
+        else { return 0 }
+        return chrome.heightUnderLastRow(cellPixelHeight: cell.pixelHeight, scale: cell.contentScale) / 2
+    }
 
     @ViewBuilder
     private func terminalRail(
@@ -3006,6 +3017,13 @@ struct GhosttyPhoneChromeLayout: Equatable {
         GhosttyTerminalViewportCoordinator.normalized(
             CGSize(width: screenSize.width, height: screenSize.height - restingBottomChromeHeight)
         )
+    }
+
+    /// The part of the terminal's height that no whole row of cells fills.
+    func heightUnderLastRow(cellPixelHeight: UInt32, scale: Double) -> CGFloat {
+        guard cellPixelHeight > 0, scale.isFinite, scale > 0 else { return 0 }
+        let pixels = (terminalSize.height * scale).rounded()
+        return pixels.truncatingRemainder(dividingBy: CGFloat(cellPixelHeight)) / scale
     }
 }
 

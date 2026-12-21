@@ -122,7 +122,7 @@ private struct TerminalAreaReader: View {
                 .onChange(of: area, initial: true) { _, area in onChange(area, displayScale) }
                 .onChange(of: displayScale) { _, scale in onChange(area, scale) }
         }
-        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .fillsTerminalContainer(controlsPlacement)
     }
 }
 

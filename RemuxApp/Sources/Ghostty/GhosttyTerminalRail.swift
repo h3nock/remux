@@ -5,6 +5,9 @@ import UIKit
 /// on an iPhone Duo's outer display and its inner one in landscape.
 struct GhosttyTerminalControlsPlacement: Equatable {
     var railEdge: HorizontalEdge?
+    /// The toolbar sits in the inset under it, at the very bottom of the screen, as on an iPhone Duo's inner display in
+    /// portrait: the display is wide enough that the toolbar stays clear of its corners.
+    var toolbarUsesBottomInset = false
 
     var usesRail: Bool { railEdge != nil }
 }
@@ -18,20 +21,45 @@ extension View {
     func readsTerminalControlsPlacement() -> some View {
         modifier(GhosttyTerminalControlsPlacementReader())
     }
+
+    /// The area a terminal and its controls share, as if no keyboard were up.
+    func fillsTerminalContainer(_ placement: GhosttyTerminalControlsPlacement) -> some View {
+        ignoresSafeArea(.keyboard, edges: .bottom)
+            .usesToolbarInset(placement)
+    }
+
+    /// The bottom inset the toolbar sits in, still above the keyboard.
+    func usesToolbarInset(_ placement: GhosttyTerminalControlsPlacement) -> some View {
+        ignoresSafeArea(.container, edges: placement.toolbarUsesBottomInset ? .bottom : [])
+    }
 }
 
 private struct GhosttyTerminalControlsPlacementReader: ViewModifier {
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var railEdge: HorizontalEdge?
+    @State private var isPortrait = true
+
+    private var placement: GhosttyTerminalControlsPlacement {
+        GhosttyTerminalControlsPlacement(
+            railEdge: railEdge,
+            toolbarUsesBottomInset: UIDevice.current.userInterfaceIdiom == .phone
+                && railEdge == nil && horizontalSizeClass == .regular && isPortrait
+        )
+    }
 
     func body(content: Content) -> some View {
         content
-            .environment(\.terminalControlsPlacement, GhosttyTerminalControlsPlacement(railEdge: railEdge))
+            .environment(\.terminalControlsPlacement, placement)
             .background {
-                if #available(iOS 27.1, *) {
-                    GeometryReader { proxy in
+                GeometryReader { proxy in
+                    Color.clear
+                        .onChange(of: proxy.size.height >= proxy.size.width, initial: true) { isPortrait = $1 }
+                    if #available(iOS 27.1, *) {
                         GhosttyVerticalBarEdgeReader(insets: proxy.safeAreaInsets) { railEdge = $0 }
                     }
                 }
+                // The keyboard can leave a portrait screen wider than it is tall.
+                .ignoresSafeArea(.keyboard)
             }
     }
 }
