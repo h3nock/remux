@@ -501,8 +501,8 @@ private final class GhosttyCompositeViewportContainerView: UIView,
               endSelectionHandle.frame.contains(point)
         else { return super.hitTest(point, with: event) }
 
-        let startDistance = point.squaredDistance(to: startSelectionHandle.center)
-        let endDistance = point.squaredDistance(to: endSelectionHandle.center)
+        let startDistance = point.squaredDistance(to: startSelectionHandle.knobCenter)
+        let endDistance = point.squaredDistance(to: endSelectionHandle.knobCenter)
         let handle = startDistance <= endDistance
             ? startSelectionHandle
             : endSelectionHandle
@@ -1792,6 +1792,12 @@ private final class GhosttySelectionHandleView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    /// The knob's centre, in the superview's points: where two handles' touch areas overlap, a touch goes to the
+    /// nearer knob.
+    var knobCenter: CGPoint {
+        CGPoint(x: frame.midX, y: frame.minY + knob.frame.midY)
+    }
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         touchDown = touches.first?.location(in: superview)
         super.touchesBegan(touches, with: event)
@@ -1804,8 +1810,11 @@ private final class GhosttySelectionHandleView: UIView {
         let knobY = isStart
             ? max(top - Self.knobDiameter + Self.knobOverlap, area.minY)
             : min(bottom - Self.knobOverlap, area.maxY - Self.knobDiameter)
-        let touchTop = isStart ? knobY - Self.touchReach : (top + bottom) / 2
-        let touchBottom = isStart ? (top + bottom) / 2 : knobY + Self.knobDiameter + Self.touchReach
+        // From past the knob to the cell's middle, and over the knob where it overlaps the cell.
+        let touchTop = isStart ? knobY - Self.touchReach : min((top + bottom) / 2, knobY)
+        let touchBottom = isStart
+            ? max((top + bottom) / 2, knobY + Self.knobDiameter)
+            : knobY + Self.knobDiameter + Self.touchReach
         frame = CGRect(
             x: edgeX - Self.touchWidth / 2,
             y: touchTop,
