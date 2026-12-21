@@ -669,7 +669,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     /// the one its server keeps. Not during a person's own scroll. Near the top of the pane's own history it loads
     /// older output, as a person's scroll there does. Returns whether it scrolled; at the history's end it doesn't.
     func scrollHistoryForSelection(byRows rows: Int) -> Bool {
-        guard rows != 0, let surface, !isActiveViewportScrollInteraction, !isPhysicsGestureActive else { return false }
+        guard let surface, !isActiveViewportScrollInteraction, !isPhysicsGestureActive else { return false }
         surface.refreshInteractionState()
         let state = surface.scrollState
         switch surface.scrollRoute {
