@@ -321,10 +321,29 @@ final class GhosttyManagedSurface {
         return .match(snapshot: shown(snapshot), explicitTarget: explicitTarget)
     }
 
+    /// With none of a history selection on screen, as when the server's viewport jumps past it under a held handle,
+    /// the terminal has no selection to move: the endpoint takes the history cell at `point`, and the part of the
+    /// selection then on screen is drawn.
     func setSelectionEndpoint(
         _ endpoint: ghostty_terminal_surface_selection_endpoint_e,
         at point: CGPoint
     ) -> GhosttyLocalSelectionOutcome {
+        let size = controlSurface.viewportSize
+        if var selection = historySelection, let remoteScroll, size.rows > 0, size.columns > 0,
+           !Self.isActive(controlSurface.selectionSnapshot()),
+           let shown = controlSurface.viewportCell(at: point) {
+            // On the grid, as the terminal's own endpoint is: a point in the margin below its last row takes that row.
+            let cell = GhosttyTerminalCell(
+                row: remoteScroll.state.offset + min(shown.row, size.rows - 1),
+                column: min(shown.column, size.columns - 1)
+            )
+            if endpoint == GHOSTTY_TERMINAL_SURFACE_SELECTION_ENDPOINT_START {
+                selection.start = cell
+            } else {
+                selection.end = cell
+            }
+            return select(selection)
+        }
         let outcome = controlSurface.setSelectionEndpoint(endpoint, at: point)
         recordHistorySelection(outcome, moved: endpoint)
         return shown(outcome)
