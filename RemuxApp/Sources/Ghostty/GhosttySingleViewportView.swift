@@ -1538,8 +1538,15 @@ private final class GhosttyCompositeViewportContainerView: UIView,
         let before = surface.scrollState
         // Kept before the scroll and the selection move, which can end the selection and this scroll with it.
         selectionEdgeScroll = scroll
-        if rows != 0, !container.scrollHistoryForSelection(byRows: rows) {
-            selectionEdgeScroll?.carry = 0
+        if rows != 0 {
+            if container.scrollHistoryForSelection(byRows: rows) {
+                // "Latest Output" goes, as for a person's scroll toward older rows, and isn't offered toward the live
+                // rows: it would show over the dragged end at the pane's bottom. The keyboard stays up, as it does
+                // while the system's own handles scroll.
+                offerLiveRows(false)
+            } else {
+                selectionEdgeScroll?.carry = 0
+            }
         }
         // The dragged end takes the rows the scroll brought once they are on screen: at once for the pane's own
         // history, when the server's scroll comes back for history the server keeps.
