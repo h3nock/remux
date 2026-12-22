@@ -103,9 +103,15 @@ struct TerminalSelectionSheetContextLabel: View {
     }
 }
 
+extension EnvironmentValues {
+    /// Where a selector sheet reports the height its navigation bar really takes.
+    @Entry var selectionSheetBarHeight: Binding<CGFloat>?
+}
+
 /// Shared selector anatomy below a native navigation bar: a header, the context line unless a sheet
 /// has its own, then the content and the actions; a sheet without actions gives their room to its content.
 struct TerminalSelectionSheetContent<Header: View, Content: View, Actions: View>: View {
+    @Environment(\.selectionSheetBarHeight) private var barHeight
     let header: Header
     let content: Content
     let actions: Actions
@@ -152,6 +158,11 @@ struct TerminalSelectionSheetContent<Header: View, Content: View, Actions: View>
         }
         .padding(.top, TerminalSelectionSheetLayout.navigationToContextSpacing)
         .padding(.bottom, hasActions ? 0 : TerminalSelectionSheetLayout.contentBottomPadding)
+        // The sheet's own height, so content that doesn't fit yet can't move what is measured.
+        .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { height in
+            if height > 0 { barHeight?.wrappedValue = height }
+        }
     }
 }
 

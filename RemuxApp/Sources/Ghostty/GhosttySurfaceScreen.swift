@@ -88,6 +88,8 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
     /// The group whose windows the window sheet lists, when the backend groups them; nil is the group on
     /// screen.
     @State private var shownWindowGroupID: UUID?
+    /// The height the open selection sheet's navigation bar takes, once it has been shown.
+    @State private var selectionSheetBarHeight: CGFloat = 0
     @State private var bottomChromeReservation = GhosttyBottomChromeReservation()
     @State private var softwareKeyboardOverlapHeight: CGFloat = 0
     @State private var lastSoftwareKeyboardOverlapHeight: CGFloat = 0
@@ -656,70 +658,87 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
             .sheet(item: selectionSheetBinding, onDismiss: {
                 if isFindPresented { findWantsKeyboard = true }
             }) { sheet in
-                let windowLayout = PanePreviewLayout.windowMetrics(
-                    availableSize: screenProxy.size
-                )
-                let navigationBarHeight = TerminalSelectionSheetLayout.nativeNavigationBarHeight(
-                    width: screenProxy.size.width
-                )
-                let windowProjection: GhosttyWindowSelectionSheetRenderProjection? = if case .windows = sheet {
-                    model.windowSelectionSheetRenderProjection(group: shownWindowGroupID)
-                } else {
-                    nil
-                }
-                let headerHeight = windowProjection?.grouping == nil
-                    ? TerminalSelectionSheetLayout.contextHeight
-                    : TerminalSelectionSheetLayout.groupPickerHeight
-                let hasActions = selectionSheetHasActions(sheet)
-                let maximumContentHeight = TerminalSelectionSheetLayout.maximumContentHeight(
-                    availableHeight: screenProxy.size.height,
-                    navigationBarHeight: navigationBarHeight,
-                    headerHeight: headerHeight,
-                    hasActions: hasActions
-                )
-                let paneTopologySize = PaneTopologyLayout.size(
-                    availableWidth: TerminalSelectionSheetLayout.contentWidth(
-                        availableWidth: screenProxy.size.width
-                    ),
-                    maximumHeight: maximumContentHeight
-                )
-                let contentHeight = selectionSheetContentHeight(
-                    for: sheet,
-                    windowProjection: windowProjection,
-                    windowLayout: windowLayout,
-                    paneTopologySize: paneTopologySize,
-                    maximumContentHeight: maximumContentHeight
-                )
-                let gridPresentation = selectionSheetGridPresentation(
-                    sheet,
-                    windowProjection: windowProjection,
-                    windowLayout: windowLayout,
-                    contentHeight: contentHeight
-                )
-                selectionSheetContent(
-                    sheet,
-                    windowProjection: windowProjection,
-                    windowLayout: windowLayout,
-                    paneTopologySize: paneTopologySize,
-                    contentHeight: contentHeight,
-                    hasActions: hasActions
-                )
-                    .presentationDetents(
-                        selectionSheetDetents(
-                            fitted: .height(TerminalSelectionSheetLayout.sheetHeight(
-                                contentHeight: contentHeight,
-                                navigationBarHeight: navigationBarHeight,
-                                headerHeight: headerHeight,
-                                hasActions: hasActions
-                            )),
-                            gridPresentation: gridPresentation
-                        )
+                // An iPhone Duo's inner display shows a sheet narrower and shorter than the screen.
+                GeometryReader { sheetProxy in
+                    let windowLayout = PanePreviewLayout.windowMetrics(
+                        availableSize: CGSize(width: sheetProxy.size.width, height: screenProxy.size.height)
                     )
-                    // A sheet that can be pulled taller grows before its grid scrolls.
-                    .presentationContentInteraction(gridPresentation == .fitted ? .scrolls : .automatic)
-                    .presentationDragIndicator(gridPresentation == .fitted ? .hidden : .visible)
-                    .remuxSheetPresentationBackground()
-                    .ghosttyTerminalChromePresentation(presentation.terminalTheme.terminalChromeColorScheme)
+                    // The bar says it needs less than it takes in a floating sheet on iOS 27.
+                    let navigationBarHeight = max(
+                        TerminalSelectionSheetLayout.nativeNavigationBarHeight(width: sheetProxy.size.width),
+                        selectionSheetBarHeight
+                    )
+                    let windowProjection: GhosttyWindowSelectionSheetRenderProjection? = if case .windows = sheet {
+                        model.windowSelectionSheetRenderProjection(group: shownWindowGroupID)
+                    } else {
+                        nil
+                    }
+                    let headerHeight = windowProjection?.grouping == nil
+                        ? TerminalSelectionSheetLayout.contextHeight
+                        : TerminalSelectionSheetLayout.groupPickerHeight
+                    let hasActions = selectionSheetHasActions(sheet)
+                    let maximumContentHeight = TerminalSelectionSheetLayout.maximumContentHeight(
+                        availableHeight: screenProxy.size.height,
+                        navigationBarHeight: navigationBarHeight,
+                        headerHeight: headerHeight,
+                        hasActions: hasActions
+                    )
+                    let paneTopologySize = PaneTopologyLayout.size(
+                        availableWidth: TerminalSelectionSheetLayout.contentWidth(
+                            availableWidth: sheetProxy.size.width
+                        ),
+                        maximumHeight: maximumContentHeight
+                    )
+                    let contentHeight = selectionSheetContentHeight(
+                        for: sheet,
+                        windowProjection: windowProjection,
+                        windowLayout: windowLayout,
+                        paneTopologySize: paneTopologySize,
+                        maximumContentHeight: maximumContentHeight
+                    )
+                    // What fits the sheet as it is. Its height is asked for with `contentHeight`, which doesn't depend on
+                    // that, so the two can't shrink each other.
+                    let fittedContentHeight = min(contentHeight, TerminalSelectionSheetLayout.maximumContentHeight(
+                        availableHeight: sheetProxy.size.height,
+                        navigationBarHeight: navigationBarHeight,
+                        headerHeight: headerHeight,
+                        hasActions: hasActions
+                    ))
+                    let gridPresentation = selectionSheetGridPresentation(
+                        sheet,
+                        windowProjection: windowProjection,
+                        windowLayout: windowLayout,
+                        contentHeight: contentHeight
+                    )
+                    selectionSheetContent(
+                        sheet,
+                        windowProjection: windowProjection,
+                        windowLayout: windowLayout,
+                        paneTopologySize: CGSize(
+                            width: paneTopologySize.width,
+                            height: min(paneTopologySize.height, fittedContentHeight)
+                        ),
+                        contentHeight: fittedContentHeight,
+                        hasActions: hasActions
+                    )
+                        .presentationDetents(
+                            selectionSheetDetents(
+                                fitted: .height(TerminalSelectionSheetLayout.sheetHeight(
+                                    contentHeight: contentHeight,
+                                    navigationBarHeight: navigationBarHeight,
+                                    headerHeight: headerHeight,
+                                    hasActions: hasActions
+                                )),
+                                gridPresentation: gridPresentation
+                            )
+                        )
+                        // A sheet that can be pulled taller grows before its grid scrolls.
+                        .presentationContentInteraction(gridPresentation == .fitted ? .scrolls : .automatic)
+                        .presentationDragIndicator(gridPresentation == .fitted ? .hidden : .visible)
+                        .environment(\.selectionSheetBarHeight, $selectionSheetBarHeight)
+                        .remuxSheetPresentationBackground()
+                        .ghosttyTerminalChromePresentation(presentation.terminalTheme.terminalChromeColorScheme)
+                }
             }
             .ghosttyCloseQuestionAlert(selectionSheet == nil ? askedCloseQuestion : nil)
             .sheet(isPresented: $isShortcutsSettingsPresented) {
