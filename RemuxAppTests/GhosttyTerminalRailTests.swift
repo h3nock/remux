@@ -1,4 +1,4 @@
-import CoreGraphics
+import SwiftUI
 import XCTest
 @testable import Remux
 
@@ -53,5 +53,46 @@ final class GhosttyTerminalControlsPlacementTests: XCTestCase {
         XCTAssertEqual(layout.terminalSize.height, 548)
         XCTAssertEqual(layout.heightUnderLastRow(cellPixelHeight: 48, scale: 3), 4, accuracy: 0.001)
         XCTAssertEqual(layout.heightUnderLastRow(cellPixelHeight: 0, scale: 3), 0)
+    }
+}
+
+final class GhosttyTerminalBottomEdgeTests: XCTestCase {
+    func testOnlyTheDuosLayoutsOfferTheBottomEdge() {
+        typealias Edge = GhosttyTerminalBottomEdge
+        XCTAssertTrue(Edge.isOffered(usesRail: true, isRegularWidth: false, isPortrait: true))
+        XCTAssertTrue(Edge.isOffered(usesRail: true, isRegularWidth: true, isPortrait: false))
+        XCTAssertTrue(Edge.isOffered(usesRail: false, isRegularWidth: true, isPortrait: true))
+        XCTAssertFalse(Edge.isOffered(usesRail: false, isRegularWidth: false, isPortrait: true))
+        // A large iPhone on its side is regular width too.
+        XCTAssertFalse(Edge.isOffered(usesRail: false, isRegularWidth: true, isPortrait: false))
+    }
+}
+
+@MainActor
+final class GhosttyTerminalSizeSettlerTests: XCTestCase {
+    /// The screen can be drawn at its final size without SwiftUI reporting the change.
+    func testWhatTheScreenShowsLastIsAppliedThoughItWasNeverReported() async throws {
+        let settler = GhosttyTerminalSizeSettler()
+        var applied: [String] = []
+        settler.updatePending(size: { applied.append("not settling") }, keyboardArea: {})
+        XCTAssertFalse(settler.isSettling)
+
+        settler.settleKeyboardArea { applied.append("keyboard 583") }
+        settler.settleSize { applied.append("size 583") }
+        settler.updatePending(size: { applied.append("size 669") }, keyboardArea: { applied.append("keyboard 669") })
+        XCTAssertTrue(settler.isSettling)
+        XCTAssertEqual(applied, [])
+
+        try await Task.sleep(for: GhosttyTerminalSizeSettler.quietPeriod + .milliseconds(200))
+        XCTAssertEqual(applied, ["size 669", "keyboard 669"])
+        XCTAssertFalse(settler.isSettling)
+    }
+
+    func testTheRailNeedsAnInsetWideEnoughToTouch() {
+        typealias Placement = GhosttyTerminalControlsPlacement
+        let wide = EdgeInsets(top: 0, leading: 0, bottom: 34, trailing: 84)
+        XCTAssertEqual(Placement.railEdge(barEdge: .trailing, insets: wide), .trailing)
+        XCTAssertNil(Placement.railEdge(barEdge: .leading, insets: wide))
+        XCTAssertNil(Placement.railEdge(barEdge: nil, insets: wide))
     }
 }

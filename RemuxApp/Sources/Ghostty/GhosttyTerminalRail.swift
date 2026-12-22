@@ -5,11 +5,104 @@ import UIKit
 /// on an iPhone Duo's outer display and its inner one in landscape.
 struct GhosttyTerminalControlsPlacement: Equatable {
     var railEdge: HorizontalEdge?
-    /// The toolbar sits in the inset under it, at the very bottom of the screen, as on an iPhone Duo's inner display in
-    /// portrait: the display is wide enough that the toolbar stays clear of its corners.
-    var toolbarUsesBottomInset = false
+    /// There is a choice of using the bottom inset, on an iPhone Duo; without one it stays empty.
+    var offersBottomEdge = false
+    /// The terminal reaches the very bottom of the screen beside a rail. Over a toolbar the toolbar does: the inner
+    /// display is wide enough that it stays clear of the corners.
+    var usesBottomEdge = false
+    /// The phone has more than one display. Folding, unfolding or turning it changes the screen, its insets and the
+    /// controls a step at a time, so a terminal waits for its size to settle (`GhosttyTerminalSizeSettler`).
+    var settlesSize = false
 
     var usesRail: Bool { railEdge != nil }
+
+    /// The narrowest side inset the rail's buttons can be touched in.
+    private static let minimumRailInset: CGFloat = 44
+
+    static func railEdge(barEdge: HorizontalEdge?, insets: EdgeInsets) -> HorizontalEdge? {
+        guard let barEdge else { return nil }
+        let width = barEdge == .leading ? insets.leading : insets.trailing
+        return width >= minimumRailInset ? barEdge : nil
+    }
+}
+
+/// Whether an iPhone Duo's terminal uses the bottom inset: one choice for both displays, whichever way they are held.
+enum GhosttyTerminalBottomEdge {
+    static let defaultsKey = "terminal.usesBottomEdge"
+
+    /// The layouts only an iPhone Duo has: a rail, or the inner display's toolbar in portrait.
+    static func isOffered(usesRail: Bool, isRegularWidth: Bool, isPortrait: Bool) -> Bool {
+        usesRail || (isRegularWidth && isPortrait)
+    }
+}
+
+/// The screen with the empty bar at its bottom: solid while the bar is kept, hatched while the terminal has its place.
+/// Drawn at the size and weight of the toolbar's symbols.
+private struct GhosttyTerminalBottomEdgeIcon: View {
+    let isBarHidden: Bool
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+            .strokeBorder(lineWidth: 1.8)
+            .frame(width: 22, height: 17)
+            .overlay(alignment: .bottom) {
+                let bar = RoundedRectangle(cornerRadius: 0.8)
+                Group {
+                    if isBarHidden {
+                        Hatching(spacing: 4).stroke(lineWidth: 1.5).clipShape(bar)
+                    } else {
+                        bar
+                    }
+                }
+                .frame(width: 16, height: 6)
+                .padding(.bottom, 3)
+            }
+    }
+
+    private struct Hatching: Shape {
+        let spacing: CGFloat
+
+        func path(in rect: CGRect) -> Path {
+            var path = Path()
+            for x in stride(from: rect.minX - rect.height, to: rect.maxX, by: spacing) {
+                path.move(to: CGPoint(x: x, y: rect.maxY))
+                path.addLine(to: CGPoint(x: x + rect.height, y: rect.minY))
+            }
+            return path
+        }
+    }
+}
+
+/// Chooses whether the bottom inset holds the terminal or stays empty. Only an iPhone Duo's
+/// layouts show it.
+struct GhosttyTerminalBottomEdgeButton: View {
+    @Environment(\.terminalControlsPlacement) private var placement
+    @AppStorage(GhosttyTerminalBottomEdge.defaultsKey) private var usesBottomEdge = true
+    let width: CGFloat
+    let height: CGFloat
+    var isEnabled = true
+    var clicksOnTap = false
+
+    var body: some View {
+        if placement.offersBottomEdge {
+            GhosttyKeyboardChromeDockButton(
+                systemName: "rectangle",
+                drawnIcon: AnyView(GhosttyTerminalBottomEdgeIcon(isBarHidden: usesBottomEdge)),
+                badge: nil,
+                width: width,
+                height: height,
+                accessibilityLabel: "Use bottom edge",
+                accessibilityValue: usesBottomEdge ? "On" : "Off",
+                accessibilityHint: usesBottomEdge
+                    ? "Leaves the bottom of the screen empty."
+                    : "Gives the terminal the bottom of the screen.",
+                accessibilityIdentifier: "terminal.bottom-edge",
+                isEnabled: isEnabled,
+                clicksOnTap: clicksOnTap,
+                action: { usesBottomEdge.toggle() }
+            )
+        }
+    }
 }
 
 extension EnvironmentValues {
@@ -24,65 +117,123 @@ extension View {
 
     /// The area a terminal and its controls share, as if no keyboard were up.
     func fillsTerminalContainer(_ placement: GhosttyTerminalControlsPlacement) -> some View {
-        ignoresSafeArea(.keyboard, edges: .bottom)
-            .usesToolbarInset(placement)
+        // Both at once: with the keyboard up its inset takes in the container's, which alone then has nothing to give.
+        ignoresSafeArea(placement.usesBottomEdge ? .all : .keyboard, edges: .bottom)
     }
 
-    /// The bottom inset the toolbar sits in, still above the keyboard.
-    func usesToolbarInset(_ placement: GhosttyTerminalControlsPlacement) -> some View {
-        ignoresSafeArea(.container, edges: placement.toolbarUsesBottomInset ? .bottom : [])
+    /// Fills the bottom inset, still above the keyboard.
+    func usesBottomInset(_ isUsed: Bool) -> some View {
+        ignoresSafeArea(.container, edges: isUsed ? .bottom : [])
     }
 }
 
+/// Works the placement out in the layout pass that shows it. Read into state a view at a time, it reached the final
+/// layout of an unfolding phone in more steps than SwiftUI reports in one frame, and the terminal kept an earlier one.
 private struct GhosttyTerminalControlsPlacementReader: ViewModifier {
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @State private var railEdge: HorizontalEdge?
-    @State private var isPortrait = true
-
-    private var placement: GhosttyTerminalControlsPlacement {
-        GhosttyTerminalControlsPlacement(
-            railEdge: railEdge,
-            toolbarUsesBottomInset: UIDevice.current.userInterfaceIdiom == .phone
-                && railEdge == nil && horizontalSizeClass == .regular && isPortrait
-        )
-    }
-
     func body(content: Content) -> some View {
-        content
-            .environment(\.terminalControlsPlacement, placement)
-            .background {
-                GeometryReader { proxy in
-                    Color.clear
-                        .onChange(of: proxy.size.height >= proxy.size.width, initial: true) { isPortrait = $1 }
-                    if #available(iOS 27.1, *) {
-                        GhosttyVerticalBarEdgeReader(insets: proxy.safeAreaInsets) { railEdge = $0 }
-                    }
-                }
-                // The keyboard can leave a portrait screen wider than it is tall.
-                .ignoresSafeArea(.keyboard)
-            }
+        if #available(iOS 27.1, *) {
+            GhosttyVerticalBarEdgeReader(content: content)
+        } else {
+            GhosttyTerminalControlsPlacementContainer(barEdge: nil, content: content)
+        }
     }
 }
 
 @available(iOS 27.1, *)
-private struct GhosttyVerticalBarEdgeReader: View {
-    /// The narrowest side inset the rail's buttons can be touched in.
-    private static let minimumInset: CGFloat = 44
-
+private struct GhosttyVerticalBarEdgeReader<Content: View>: View {
     @Environment(\.toolbarVerticalEdge) private var edge
-    let insets: EdgeInsets
-    let onChange: (HorizontalEdge?) -> Void
-
-    private var usableEdge: HorizontalEdge? {
-        guard let edge else { return nil }
-        let width = edge == .leading ? insets.leading : insets.trailing
-        return width >= Self.minimumInset ? edge : nil
-    }
+    let content: Content
 
     var body: some View {
-        Color.clear
-            .onAppear { onChange(usableEdge) }
-            .onChange(of: usableEdge) { _, edge in onChange(edge) }
+        GhosttyTerminalControlsPlacementContainer(barEdge: edge, content: content)
+    }
+}
+
+private struct GhosttyTerminalControlsPlacementContainer<Content: View>: View {
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    /// Kept once a layout only an iPhone Duo has was seen: the steps between two of them can look like another iPhone's.
+    @State private var hasSeveralDisplays = false
+    @AppStorage(GhosttyTerminalBottomEdge.defaultsKey) private var usesBottomEdge = true
+    /// The side iOS keeps for vertical bars.
+    let barEdge: HorizontalEdge?
+    let content: Content
+
+    var body: some View {
+        GeometryReader { proxy in
+            let placement = placement(size: proxy.size, insets: proxy.safeAreaInsets)
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .environment(\.terminalControlsPlacement, placement)
+                .onChange(of: placement.settlesSize, initial: true) { _, settles in
+                    if settles { hasSeveralDisplays = true }
+                }
+        }
+    }
+
+    private func placement(size: CGSize, insets: EdgeInsets) -> GhosttyTerminalControlsPlacement {
+        let railEdge = GhosttyTerminalControlsPlacement.railEdge(barEdge: barEdge, insets: insets)
+        // The insets count the keyboard, which can leave a portrait screen wider than it is tall.
+        let isPortrait = size.height + insets.top + insets.bottom >= size.width + insets.leading + insets.trailing
+        let offersBottomEdge = UIDevice.current.userInterfaceIdiom == .phone
+            && GhosttyTerminalBottomEdge.isOffered(
+                usesRail: railEdge != nil,
+                isRegularWidth: horizontalSizeClass == .regular,
+                isPortrait: isPortrait
+            )
+        return GhosttyTerminalControlsPlacement(
+            railEdge: railEdge,
+            offersBottomEdge: offersBottomEdge,
+            usesBottomEdge: offersBottomEdge && usesBottomEdge,
+            settlesSize: hasSeveralDisplays || offersBottomEdge
+        )
+    }
+}
+
+/// Holds a terminal's size back while the display it is on changes, and gives only the last one. A program redraws for
+/// every size it is sent: one that was briefly too short leaves blank rows under what it drew.
+@MainActor
+final class GhosttyTerminalSizeSettler {
+    /// The steps of a display change come up to 140 ms apart.
+    static let quietPeriod: Duration = .milliseconds(350)
+
+    private enum Change: CaseIterable {
+        case size
+        case keyboard
+    }
+
+    private var pending: [Change: () -> Void] = [:]
+    private var task: Task<Void, Never>?
+
+    var isSettling: Bool { task != nil }
+
+    func settleSize(_ apply: @escaping () -> Void) {
+        pending[.size] = apply
+        waitForQuiet()
+    }
+
+    /// The area over the keyboard, applied after the size it is part of.
+    func settleKeyboardArea(_ apply: @escaping () -> Void) {
+        pending[.keyboard] = apply
+        waitForQuiet()
+    }
+
+    /// Called as the screen is drawn, with what it shows now, so what is applied is never an earlier step: SwiftUI
+    /// reports only the first few changes of a value in a frame.
+    func updatePending(size: @escaping () -> Void, keyboardArea: @escaping () -> Void) {
+        if pending[.size] != nil { pending[.size] = size }
+        if pending[.keyboard] != nil { pending[.keyboard] = keyboardArea }
+    }
+
+    private func waitForQuiet() {
+        task?.cancel()
+        task = Task { [weak self] in
+            try? await Task.sleep(for: Self.quietPeriod)
+            guard !Task.isCancelled, let self else { return }
+            let changes = pending
+            pending = [:]
+            task = nil
+            for change in Change.allCases { changes[change]?() }
+        }
     }
 }
 
@@ -163,6 +314,12 @@ struct GhosttyTerminalRail: View {
                 status.paneAccessibilityLabel, icon: "square.split.2x1", identifier: "terminal.panes",
                 badge: status.paneBadge, hint: navigation.panesHint, isEnabled: navigation.isPanesEnabled,
                 action: onShowPanes
+            )
+            GhosttyTerminalBottomEdgeButton(
+                width: Self.buttonSize.width,
+                height: Self.buttonSize.height,
+                isEnabled: !isInteractionLocked,
+                clicksOnTap: true
             )
         }
     }

@@ -50,15 +50,16 @@ xcodebuild test \
 
 ### iPhone Duo
 
-The side rail needs the iOS 27.1 SDK. Its UI test runs on the iPhone Duo
-simulator's outer display, needs no SSH server, and skips other simulators:
+The side rail needs the iOS 27.1 SDK. The Duo UI tests run on the iPhone Duo
+simulator's outer display, need no SSH server, and skip other simulators:
 
 ```bash
 xcodebuild test \
   -project Remux.xcodeproj \
   -scheme RemuxUIOnly \
   -destination 'platform=iOS Simulator,name=iPhone Duo,OS=latest' \
-  -only-testing:RemuxUITests/RemuxAppUITests/testDuoRailStaysReachableAboveTheKeyboard
+  -only-testing:RemuxUITests/RemuxAppUITests/testDuoRailStaysReachableAboveTheKeyboard \
+  -only-testing:RemuxUITests/RemuxAppUITests/testDuoBottomEdgeButtonGivesTheTerminalTheInset
 ```
 
 To see the inner display's portrait layout there, open a terminal and resize it:

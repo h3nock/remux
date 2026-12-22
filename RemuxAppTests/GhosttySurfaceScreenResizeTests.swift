@@ -84,6 +84,22 @@ final class GhosttySurfaceScreenResizeTests: XCTestCase {
             XCTAssertFalse(updates.contains { $0.state.disconnectedReason != nil },
                 "resizing must not disconnect the session, even temporarily")
         }
+
+        // Unfolding the phone passes through sizes the terminal never has at rest: only the last one is sent.
+        let sentBefore = await transport.clientSizes.count
+        for size in [CGSize(width: 720, height: 600), CGSize(width: 1000, height: 480), landscape] {
+            window.frame = CGRect(origin: .zero, size: size)
+            host.view.frame = window.bounds
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(60))
+        }
+        try await waitUntil("the terminal did not resize after the display changed", in: host) {
+            (model.carriedClientSize?.cols ?? 0) > initialSize.cols
+        }
+        try await Task.sleep(for: .milliseconds(500))
+        let sent = await transport.clientSizes.dropFirst(sentBefore)
+        XCTAssertEqual(sent.count, 1, "sizes sent while the display changed: \(sent)")
         await model.stop()
     }
 
@@ -115,6 +131,7 @@ private actor ResizeTestTmuxTransport: TmuxControlTransport {
     private let continuation: AsyncThrowingStream<Data, Error>.Continuation
     private var partialLine = ""
     private var nextCommand = 2
+    private(set) var clientSizes: [String] = []
 
     init() {
         (receivedBytes, continuation) = AsyncThrowingStream.makeStream()
@@ -136,6 +153,7 @@ private actor ResizeTestTmuxTransport: TmuxControlTransport {
             for command in line.components(separatedBy: " ; ") {
                 let number = nextCommand
                 nextCommand += 1
+                if command.hasPrefix("refresh-client"), command.contains("-C") { clientSizes.append(command) }
                 let body: String
                 if command.contains("#{version}") {
                     body = "3.1\n"

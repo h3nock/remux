@@ -269,6 +269,12 @@ struct GhosttyKeyboardChrome<ComposerContent: View>: View {
                     isEnabled: navigation.isPanesEnabled,
                     action: onShowPanes
                 )
+
+                GhosttyTerminalBottomEdgeButton(
+                    width: dockButtonWidth,
+                    height: GhosttyKeyboardChromeSizing.dockButtonHeight,
+                    isEnabled: !isInteractionLocked
+                )
             }
         }
     }
@@ -612,6 +618,8 @@ struct GhosttyKeyboardChromeDockButton: View {
     private static let dotClearance: CGFloat = 1.5
 
     let systemName: String
+    /// Drawn instead of the symbol, for one SF Symbols doesn't have.
+    var drawnIcon: AnyView?
     let badge: String?
     /// An agent's state, shown as its dot where a count would be.
     var dot: TerminalAgentStatus?
@@ -633,11 +641,15 @@ struct GhosttyKeyboardChromeDockButton: View {
         } label: {
             ZStack {
                 ZStack {
-                    Image(systemName: systemName)
-                        .font(.system(size: GhosttyKeyboardChromeSizing.toolbarSymbolPointSize, weight: .semibold))
-                        .symbolRenderingMode(.monochrome)
-                        .contentTransition(.symbolEffect(.replace))
-                        .opticalOffset(GhosttyKeyboardChromeSizing.opticalOffset(forSymbol: systemName))
+                    if let drawnIcon {
+                        drawnIcon
+                    } else {
+                        Image(systemName: systemName)
+                            .font(.system(size: GhosttyKeyboardChromeSizing.toolbarSymbolPointSize, weight: .semibold))
+                            .symbolRenderingMode(.monochrome)
+                            .contentTransition(.symbolEffect(.replace))
+                            .opticalOffset(GhosttyKeyboardChromeSizing.opticalOffset(forSymbol: systemName))
+                    }
 
                     if dot != nil {
                         Circle()

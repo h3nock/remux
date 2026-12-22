@@ -92,6 +92,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
     @State private var softwareKeyboardOverlapHeight: CGFloat = 0
     @State private var lastSoftwareKeyboardOverlapHeight: CGFloat = 0
     @State private var terminalViewportCoordinator = GhosttyTerminalViewportCoordinator()
+    @State private var terminalSizeSettler = GhosttyTerminalSizeSettler()
     @State private var terminalCoverPhase = GhosttyTerminalCoverPhase.visible
     @State private var isTerminalResponderFirstResponder = false
     @State private var keyboardViewportTransitionCoordinator = GhosttyKeyboardViewportTransitionCoordinator()
@@ -231,11 +232,17 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
             }
             .overlayPreferenceValue(GhosttyTerminalContainerSizePreferenceKey.self) { containerSize in
                 terminalScreen(containerSize: containerSize)
-                    .usesToolbarInset(controlsPlacement)
+                    // Beside a rail the composer and the find bar stay above the inset, over a terminal that keeps
+                    // its size.
+                    .usesBottomInset(controlsPlacement.usesBottomEdge && !showsControlsBelowRail)
             }
             .onChange(of: isTerminalHidden, initial: true) { _, hidden in
                 model.setTerminalCovered(hidden)
             }
+    }
+
+    private var showsControlsBelowRail: Bool {
+        controlsPlacement.usesRail && (isActiveComposerPresented || isFindPresented)
     }
 
     private func terminalScreen(containerSize: CGSize) -> some View {
@@ -243,7 +250,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
             let renderedKeyboardMode = inputCoordinator.keyboardMode
             let chrome = GhosttyPhoneChromeLayout(screenSize: containerSize, usesRail: controlsPlacement.usesRail)
             // Beside a rail the bottom holds only the composer and the find bar.
-            let showsBottomChrome = !controlsPlacement.usesRail || isActiveComposerPresented || isFindPresented
+            let showsBottomChrome = !controlsPlacement.usesRail || showsControlsBelowRail
             let bottomChromeHeight = showsBottomChrome
                 ? bottomChromeReservation.layoutHeight(fallback: chrome.toolbarHeight)
                 : 0
@@ -296,6 +303,17 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                         transitionActive: terminalViewportCoordinator.isKeyboardTransitionActive,
                         transitionTarget: terminalViewportCoordinator.keyboardTransitionTarget,
                         awaitingSystemKeyboard: isAwaitingSystemKeyboardPresentation
+                    )
+
+                    let _ = terminalSizeSettler.updatePending(
+                        size: {
+                            updateTerminalViewportLiveSize(
+                                liveTerminalViewportSize,
+                                context: viewportTraceContext,
+                                reconcileStoredSize: true
+                            )
+                        },
+                        keyboardArea: { model.updateKeyboardViewport(keyboardViewportRequest) }
                     )
 
                     ZStack(alignment: .topLeading) {
@@ -458,10 +476,15 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                         )
                     }
                     .onChange(of: keyboardViewportRequest, initial: true) { _, request in
-                        model.updateKeyboardViewport(request)
+                        let isSizeChanging = terminalSizeSettler.isSettling
+                            || liveTerminalViewportSize != terminalViewportCoordinator.latestLiveSize
+                        guard controlsPlacement.settlesSize, isSizeChanging else {
+                            return model.updateKeyboardViewport(request)
+                        }
+                        terminalSizeSettler.settleKeyboardArea { model.updateKeyboardViewport(request) }
                     }
                     .onChange(of: liveTerminalViewportSize) { _, newValue in
-                        updateTerminalViewportLiveSize(
+                        settleTerminalViewportLiveSize(
                             newValue,
                             context: viewportTraceContext
                         )
@@ -483,9 +506,17 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                             liveSize: liveTerminalViewportSize
                         )
                     }
+                    .onChange(of: displayScale) { _, _ in
+                        // A size still settling is measured at the new display's scale.
+                        guard terminalSizeSettler.isSettling else { return }
+                        settleTerminalViewportLiveSize(
+                            liveTerminalViewportSize,
+                            context: viewportTraceContext
+                        )
+                    }
                     .onChange(of: scenePhase) { _, newPhase in
                         guard newPhase == .active else { return }
-                        updateTerminalViewportLiveSize(
+                        settleTerminalViewportLiveSize(
                             liveTerminalViewportSize,
                             context: viewportTraceContext,
                             reconcileStoredSize: true
@@ -845,7 +876,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
     /// At the very bottom of the screen the toolbar sits in the middle of the room under the terminal's last whole row,
     /// so what no row fills isn't all above it.
     private func toolbarLift(chrome: GhosttyPhoneChromeLayout, cell: GhosttyTerminalCellDisplayMetrics?) -> CGFloat {
-        guard controlsPlacement.toolbarUsesBottomInset, !isActiveComposerPresented, !isFindPresented,
+        guard controlsPlacement.usesBottomEdge, !controlsPlacement.usesRail, !isActiveComposerPresented, !isFindPresented,
               !inputCoordinator.isSoftwareKeyboardVisible, let cell
         else { return 0 }
         return chrome.heightUnderLastRow(cellPixelHeight: cell.pixelHeight, scale: cell.contentScale) / 2
@@ -2158,6 +2189,20 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
             if updatedCoordinator != inputCoordinator {
                 inputCoordinator = updatedCoordinator
             }
+        }
+    }
+
+    /// Applies a new size, once the display change it may be a step of is over (`settlesSize`).
+    private func settleTerminalViewportLiveSize(
+        _ size: CGSize,
+        context: GhosttyTerminalViewportTraceLayoutContext,
+        reconcileStoredSize: Bool = false
+    ) {
+        guard controlsPlacement.settlesSize else {
+            return updateTerminalViewportLiveSize(size, context: context, reconcileStoredSize: reconcileStoredSize)
+        }
+        terminalSizeSettler.settleSize {
+            updateTerminalViewportLiveSize(size, context: context, reconcileStoredSize: reconcileStoredSize)
         }
     }
 

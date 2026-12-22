@@ -540,6 +540,59 @@ final class RemuxAppUITests: XCTestCase {
         XCTAssertNotNil(waitForKeyboardPresence(false, label: "Rail hides keyboard"))
     }
 
+    func testDuoBottomEdgeButtonGivesTheTerminalTheInset() throws {
+        try requireDuoSimulator()
+        launchSeededSimulatorTerminal()
+        let button = app.buttons["terminal.bottom-edge"]
+        XCTAssertTrue(button.waitForExistence(timeout: 5), "Run this on the closed Duo simulator.")
+        // The choice is remembered between launches.
+        if button.value as? String == "Off" {
+            button.tap()
+            sleep(1)
+        }
+        XCTAssertEqual(button.value as? String, "On")
+        guard let used = waitForKeyboardContinuity(owner: "none") else { return }
+        attachScreenshot(named: "duo-bottom-edge-on")
+
+        // The composer covers the terminal and stays above the inset.
+        app.buttons["terminal.composer.toggle"].tap()
+        let composer = app.otherElements["terminal.composer.bounds"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 3))
+        XCTAssertLessThan(composer.frame.maxY, app.frame.maxY - 10)
+        guard let composing = waitForKeyboardContinuity(owner: "none") else { return }
+        XCTAssertEqual(composing.effectiveViewport, used.effectiveViewport)
+        attachScreenshot(named: "duo-bottom-edge-composer")
+        app.buttons.matching(identifier: "terminal.composer.toggle").allElementsBoundByIndex
+            .first { $0.label != "Open composer" }?.tap()
+        XCTAssertTrue(composer.waitForNonExistence(timeout: 3))
+
+        // So does the keyboard: a terminal that gave the inset up for it would be resized twice.
+        let keyboard = app.buttons["terminal.keyboard"]
+        keyboard.tap()
+        XCTAssertNotNil(waitForKeyboardPresence(true, label: "Keyboard over the bottom edge"))
+        sleep(1)
+        let marker = app.otherElements["terminal.keyboard.continuity"]
+        XCTAssertTrue(
+            (marker.value as? String ?? "").contains("effectiveViewport=\(used.effectiveViewport);"),
+            "The keyboard must not change the terminal's size: \(marker.value ?? "nil")"
+        )
+        keyboard.tap()
+        XCTAssertNotNil(waitForKeyboardPresence(false, label: "Keyboard hides"))
+
+        button.tap()
+        XCTAssertEqual(button.value as? String, "Off")
+        // The terminal takes its new size once it settles.
+        let usedSize = NSPredicate(format: "value CONTAINS %@", "effectiveViewport=\(used.effectiveViewport);")
+        let reserved = expectation(for: NSCompoundPredicate(notPredicateWithSubpredicate: usedSize), evaluatedWith: marker)
+        wait(for: [reserved], timeout: 3)
+        sleep(1)
+        attachScreenshot(named: "duo-bottom-edge-off")
+
+        button.tap()
+        XCTAssertEqual(button.value as? String, "On")
+        wait(for: [expectation(for: usedSize, evaluatedWith: marker)], timeout: 3)
+    }
+
     func testToolbarKeysUpdateRetainedSimulatorTerminalAndFirstSlotOpensShortcuts() {
         launchSeededSimulatorTerminal()
 
