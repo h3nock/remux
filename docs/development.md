@@ -4,7 +4,7 @@ Remux uses XcodeGen. The checked-in project definition is `project.yml`.
 
 ## Requirements
 
-- Xcode with iOS 18 SDK support
+- Xcode 27.1 or later (iOS 18 remains the minimum deployment target)
 - XcodeGen on `PATH`
 - Zig and the Ghostty source checkout at the relative path configured in
   [project.yml](../project.yml)
