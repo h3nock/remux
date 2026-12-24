@@ -1,0 +1,96 @@
+/* The backdrop continues the Dawn recording beyond the portrait frame. */
+:root {
+  color-scheme: dark;
+  --bg: #102537;
+  --accent: #98e6c3;
+  --text: #fff;
+  --bar-height: clamp(60px, 8svh, 88px);
+}
+body {
+  background: var(--bg);
+}
+main {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  align-items: center;
+  height: 100svh;
+  grid-template-columns: 100%;
+  grid-template-rows: minmax(0, 1fr) var(--bar-height);
+  overflow: hidden;
+  isolation: isolate;
+  container-type: size;
+}
+main::before {
+  content: "";
+  z-index: -1;
+  grid-area: 1 / 1;
+  width: max(100%, min(600vw, (100cqh - var(--bar-height)) * 3.375));
+  height: min(150%, 266.667vw);
+  background: url(dawn.webp) center / 100% 100%;
+}
+video {
+  grid-area: 1 / 1;
+  display: block;
+  width: min(100%, calc((100cqh - var(--bar-height)) * 9 / 16));
+  height: min(177.7778vw, 100%);
+  object-fit: contain;
+}
+video:not([controls]) {
+  cursor: pointer;
+  mask-image: linear-gradient(90deg, transparent, black 6%, black 94%, transparent),
+              linear-gradient(transparent, black 4%, black 96%, transparent);
+  mask-composite: intersect;
+}
+video:fullscreen { mask-image: none; }
+button {
+  color: inherit;
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+.transport {
+  width: min(600px, 100% - 48px);
+  align-items: center;
+  gap: 16px;
+  font-size: 13px;
+}
+.time { color: #d1dbe6; }
+.elapsed { color: white; }
+.transport:not([hidden]) { display: flex; }
+.transport button:not([hidden]) {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+}
+.transport button:hover { color: var(--accent); }
+.transport svg { width: 23px; fill: currentColor; }
+.play { margin-left: -10px; }
+.expand { margin-right: -10px; }
+.expand svg { fill: none; stroke: currentColor; stroke-width: 2; }
+.play:not(.playing) svg:last-child, .play.playing svg:first-child, [hidden] { display: none; }
+input {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  margin: 0;
+  cursor: pointer;
+  appearance: none;
+  background: linear-gradient(90deg, var(--accent) var(--progress, 0%), #ffffff50 0) center / 100% 3px no-repeat;
+}
+input::-webkit-slider-thumb {
+  appearance: none;
+  background: white;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+}
+input::-moz-range-thumb { border: 0; background: white; }
+@media (max-width: 640px) and (orientation: portrait) {
+  .transport { gap: 10px; }
+}
+@media (max-height: 480px) and (orientation: landscape) {
+  :root { --bar-height: 48px; }
+}

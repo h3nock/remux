@@ -4,8 +4,9 @@ The website for Remux, served at `getremux.app`. Plain HTML, CSS and JavaScript,
 
 ## Files
 
-- `index.html`: the page.
-- `styles.css`: every style, in page order: fonts, colour tokens, base, top line, buttons and keys, opening, features,
+- `index.html` is the homepage.
+- `demo.html` serves the 46-second Sessions recording at `/demo`. Its player, poster, background and link preview live in `assets/demo/`.
+- `styles.css`: shared styles and homepage rules, in page order: fonts, colour tokens, base, top line, buttons and keys, opening, features,
   install, footer, viewer, scan panel.
 - `script.js`: section keys, the opening recording, the full-size viewer and the scan panel.
 - `assets/fonts/` holds Inter and JetBrains Mono with Latin and Latin Extended coverage and their OFL licences.
@@ -59,4 +60,4 @@ The website for Remux, served at `getremux.app`. Plain HTML, CSS and JavaScript,
 python3 -m http.server 4175 --bind 127.0.0.1 --directory remux-site
 ```
 
-Then open <http://127.0.0.1:4175/>.
+Then open <http://127.0.0.1:4175/> or <http://127.0.0.1:4175/demo.html>.
