@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Remux demo — Your terminal on iPhone</title>
-  <meta name="description" content="Watch a 36-second demo of Remux, a native iOS client for tmux and herdr. Approve a command, preview a remote site, and send feedback to Claude Code.">
+  <meta name="description" content="Watch a 46-second demo of Remux, a native iOS client for tmux and herdr. Approve a command, preview a remote site, and send feedback to Claude Code.">
   <meta name="theme-color" content="#101925">
   <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
@@ -13,58 +13,37 @@
   <meta property="og:site_name" content="Remux">
   <meta property="og:url" content="https://getremux.app/demo">
   <meta property="og:title" content="Remux — Your terminal on iPhone">
-  <meta property="og:description" content="Watch the 36-second demo. Run a dev server, preview the site, and send feedback to Claude Code from your iPhone.">
+  <meta property="og:description" content="Watch the 46-second demo. Switch from tmux to herdr, preview a local site, and send feedback to Claude Code from your iPhone.">
   <meta property="og:image" content="https://getremux.app/assets/demo/preview.jpg">
   <meta property="og:image:type" content="image/jpeg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="Claude Code asks for permission to start a local server in Remux on iPhone.">
   <meta name="twitter:card" content="summary_large_image">
-  <link rel="preload" href="/assets/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/assets/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles.css?v=31">
   <link rel="stylesheet" href="/assets/demo/demo.css">
   <script src="/assets/demo/demo.js" defer></script>
 </head>
 <body>
-<div class="stage">
-  <header>
-    <a class="name" href="/" aria-label="Remux home">remux</a>
-    <a class="source" href="https://github.com/h3nock/remux">GitHub <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 12 12 4M5 4h7v7"/></svg></a>
-    <a class="btn pri" href="https://testflight.apple.com/join/fHqG1ruE">Join TestFlight</a>
-  </header>
   <main>
-    <section aria-labelledby="title">
-      <h1 id="title">Your terminal,<br>on iPhone.</h1>
-      <p id="summary">Remux connects to tmux and herdr over SSH. Start a dev server with Claude Code, preview the site, and send feedback from your phone.</p>
-      <nav hidden aria-label="Demo chapters">
-        <button data-time="0"><span>00:00</span>Approve a command</button>
-        <button data-time="9"><span>00:09</span>Preview localhost</button>
-        <button data-time="17"><span>00:17</span>Mark up a screenshot</button>
-        <button data-time="24"><span>00:24</span>Dictate feedback</button>
-        <button data-time="31"><span>00:31</span>Switch panes</button>
-      </nav>
-    </section>
-    <figure>
-      <video width="1080" height="1920" controls playsinline muted preload="metadata"
-        aria-label="Remux demo" aria-describedby="summary"
-        poster="/assets/demo/poster.webp" src="/assets/demo/dawn.mp4">
-        <a href="/assets/demo/dawn.mp4">Watch the demo</a>
-      </video>
-    </figure>
+    <video width="1080" height="1920" controls playsinline muted preload="metadata"
+      aria-label="Remux demo. Switch tmux windows and panes, open a herdr workspace, approve a command, preview localhost, mark up a screenshot, and dictate feedback."
+      poster="/assets/demo/poster.webp" src="/assets/demo/sessions.mp4">
+      <a href="/assets/demo/sessions.mp4">Watch the demo</a>
+    </video>
     <div class="transport" role="group" aria-label="Playback" hidden>
       <button class="play" aria-label="Play demo">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3 21 12 6 21Z"/></svg>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h5v16H5zM14 4h5v16h-5z"/></svg>
       </button>
-      <span class="elapsed">0:00</span>
-      <input type="range" aria-label="Seek" min="0" max="36" step="0.1" value="0">
-      <span class="duration">0:36</span>
+      <input type="range" aria-label="Seek" min="0" max="46" step="0.1" value="0">
+      <span class="time"><span class="elapsed">0:00</span> / <span class="duration">0:46</span></span>
       <button class="expand" aria-label="Full screen">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/></svg>
       </button>
     </div>
-    <a class="fallback" hidden href="/assets/demo/dawn.mp4">Open video file ↗</a>
+    <a class="fallback" hidden href="/assets/demo/sessions.mp4">Open video file ↗</a>
   </main>
-</div>
 </body>
 </html>
