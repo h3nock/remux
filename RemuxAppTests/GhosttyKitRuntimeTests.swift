@@ -7,6 +7,40 @@ import XCTest
 
 @MainActor
 final class GhosttyKitRuntimeTests: XCTestCase {
+    func testRendererBoundsKeepEveryPixelInSinglePrecision() {
+        for scale: CGFloat in [2, 3] {
+            for pixels in [1983, 1984, 1985, 2310] {
+                let extent = GhosttyKitSurfaceView.rendererPointExtent(points: CGFloat(pixels) / scale, scale: scale)
+                // As Core Animation stores the extent and Ghostty cuts it down to whole pixels.
+                XCTAssertEqual(Int(Double(Float(extent)) * Double(scale)), pixels)
+            }
+        }
+        let view = GhosttyKitSurfaceView(frame: CGRect(x: 0, y: 0, width: CGFloat(1984) / 3, height: 770))
+        view.contentScaleFactor = 3
+        let renderer = CALayer()
+        view.layer.addSublayer(renderer)
+        view.alignGhosttyRendererSublayers()
+        XCTAssertEqual(Int(Double(Float(renderer.bounds.width)) * renderer.contentsScale), 1984)
+        XCTAssertEqual(Int(Double(Float(renderer.bounds.height)) * renderer.contentsScale), 2310)
+    }
+
+    func testRendererFollowsTheScaleOfTheDisplayItIsOn() {
+        let view = GhosttyKitSurfaceView(frame: CGRect(x: 0, y: 0, width: 200, height: 300))
+        let window = UIWindow(frame: view.frame)
+        window.addSubview(view)
+        let renderer = CALayer()
+        view.layer.addSublayer(renderer)
+        for scale: CGFloat in [2, 3] {
+            view.traitOverrides.displayScale = scale
+            // The change alone moves the renderer's scale, before any layout.
+            view.updateTraitsIfNeeded()
+            XCTAssertEqual(view.contentScaleFactor, scale)
+            XCTAssertEqual(view.layer.contentsScale, scale)
+            XCTAssertEqual(renderer.contentsScale, scale)
+            XCTAssertEqual(renderer.frame, view.bounds)
+        }
+    }
+
     func testReleaseBuildModePolicyAcceptsReleaseFastGhosttyKit() {
         XCTAssertNil(
             GhosttyKitBuildModePolicy.releaseValidationFailure(

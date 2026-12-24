@@ -3763,7 +3763,7 @@ final class RemuxRootModelTests: XCTestCase {
         try await harness.credentialHelper.savePassword("secret", for: pair.server.id)
         await harness.model.load()
         if warmed {
-            GhosttyKitRuntime.prewarmTerminalRenderer(terminalSettings: harness.model.terminalSettings)
+            GhosttyKitRuntime.prewarmTerminalRenderer(terminalSettings: harness.model.terminalSettings, scale: 3)
         } else {
             await harness.model.updateTerminalSettings { $0.fontSize = 15.5 }
             XCTAssertNil(GhosttyKitRuntime.measureWarmed(size: area, scale: 3, terminalSettings: harness.model.terminalSettings))

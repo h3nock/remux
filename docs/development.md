@@ -4,7 +4,7 @@ Remux uses XcodeGen. The checked-in project definition is `project.yml`.
 
 ## Requirements
 
-- Xcode with iOS 18 SDK support
+- Xcode 27.1 or later (iOS 18 remains the minimum deployment target)
 - XcodeGen on `PATH`
 - Zig and the Ghostty source checkout at the relative path configured in
   [project.yml](../project.yml)
@@ -46,6 +46,26 @@ xcodebuild test \
   -project Remux.xcodeproj \
   -scheme Remux \
   -destination 'platform=iOS Simulator,name=iPhone 17,OS=latest'
+```
+
+### iPhone Duo
+
+The side rail needs the iOS 27.1 SDK. The Duo UI tests run on the iPhone Duo
+simulator's outer display, need no SSH server, and skip other simulators:
+
+```bash
+xcodebuild test \
+  -project Remux.xcodeproj \
+  -scheme RemuxUIOnly \
+  -destination 'platform=iOS Simulator,name=iPhone Duo,OS=latest' \
+  -only-testing:RemuxUITests/RemuxAppUITests/testDuoRailStaysReachableAboveTheKeyboard \
+  -only-testing:RemuxUITests/RemuxAppUITests/testDuoBottomEdgeButtonGivesTheTerminalTheInset
+```
+
+To see the inner display's portrait layout there, open a terminal and resize it:
+
+```bash
+xcrun devicectl device appResize start --device <simulator> --preferred-size 669x951
 ```
 
 ## Local Files

@@ -67,6 +67,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.terminalControlsPlacement) private var controlsPlacement
     @ObservedObject private var model: Model
     private let composer: GhosttyComposerModel
     private let presentation: GhosttySurfaceScreenPresentation
@@ -87,10 +88,13 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
     /// The group whose windows the window sheet lists, when the backend groups them; nil is the group on
     /// screen.
     @State private var shownWindowGroupID: UUID?
+    /// The height the open selection sheet's navigation bar takes, once it has been shown.
+    @State private var selectionSheetBarHeight: CGFloat = 0
     @State private var bottomChromeReservation = GhosttyBottomChromeReservation()
     @State private var softwareKeyboardOverlapHeight: CGFloat = 0
     @State private var lastSoftwareKeyboardOverlapHeight: CGFloat = 0
     @State private var terminalViewportCoordinator = GhosttyTerminalViewportCoordinator()
+    @State private var terminalSizeSettler = GhosttyTerminalSizeSettler()
     @State private var terminalCoverPhase = GhosttyTerminalCoverPhase.visible
     @State private var isTerminalResponderFirstResponder = false
     @State private var keyboardViewportTransitionCoordinator = GhosttyKeyboardViewportTransitionCoordinator()
@@ -226,23 +230,32 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                 GeometryReader { container in
                     Color.clear.preference(key: GhosttyTerminalContainerSizePreferenceKey.self, value: container.size)
                 }
-                .ignoresSafeArea(.keyboard, edges: .bottom)
+                .fillsTerminalContainer(controlsPlacement)
             }
             .overlayPreferenceValue(GhosttyTerminalContainerSizePreferenceKey.self) { containerSize in
                 terminalScreen(containerSize: containerSize)
+                    // Beside a rail the composer and the find bar stay above the inset, over a terminal that keeps
+                    // its size.
+                    .usesBottomInset(controlsPlacement.usesBottomEdge && !showsControlsBelowRail)
             }
             .onChange(of: isTerminalHidden, initial: true) { _, hidden in
                 model.setTerminalCovered(hidden)
             }
     }
 
+    private var showsControlsBelowRail: Bool {
+        controlsPlacement.usesRail && (isActiveComposerPresented || isFindPresented)
+    }
+
     private func terminalScreen(containerSize: CGSize) -> some View {
         GeometryReader { screenProxy in
             let renderedKeyboardMode = inputCoordinator.keyboardMode
-            let chrome = GhosttyPhoneChromeLayout(screenSize: containerSize)
-            let bottomChromeHeight = bottomChromeReservation.layoutHeight(
-                fallback: chrome.restingBottomChromeHeight
-            )
+            let chrome = GhosttyPhoneChromeLayout(screenSize: containerSize, usesRail: controlsPlacement.usesRail)
+            // Beside a rail the bottom holds only the composer and the find bar.
+            let showsBottomChrome = !controlsPlacement.usesRail || showsControlsBelowRail
+            let bottomChromeHeight = showsBottomChrome
+                ? bottomChromeReservation.layoutHeight(fallback: chrome.toolbarHeight)
+                : 0
             let screenProjection = model.terminalScreenPresentationProjection
             let readiness = screenProjection.readiness
             let interactionProjection = screenProjection.interaction
@@ -292,6 +305,17 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                         transitionActive: terminalViewportCoordinator.isKeyboardTransitionActive,
                         transitionTarget: terminalViewportCoordinator.keyboardTransitionTarget,
                         awaitingSystemKeyboard: isAwaitingSystemKeyboardPresentation
+                    )
+
+                    let _ = terminalSizeSettler.updatePending(
+                        size: {
+                            updateTerminalViewportLiveSize(
+                                liveTerminalViewportSize,
+                                context: viewportTraceContext,
+                                reconcileStoredSize: true
+                            )
+                        },
+                        keyboardArea: { model.updateKeyboardViewport(keyboardViewportRequest) }
                     )
 
                     ZStack(alignment: .topLeading) {
@@ -454,10 +478,15 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                         )
                     }
                     .onChange(of: keyboardViewportRequest, initial: true) { _, request in
-                        model.updateKeyboardViewport(request)
+                        let isSizeChanging = terminalSizeSettler.isSettling
+                            || liveTerminalViewportSize != terminalViewportCoordinator.latestLiveSize
+                        guard controlsPlacement.settlesSize, isSizeChanging else {
+                            return model.updateKeyboardViewport(request)
+                        }
+                        terminalSizeSettler.settleKeyboardArea { model.updateKeyboardViewport(request) }
                     }
                     .onChange(of: liveTerminalViewportSize) { _, newValue in
-                        updateTerminalViewportLiveSize(
+                        settleTerminalViewportLiveSize(
                             newValue,
                             context: viewportTraceContext
                         )
@@ -479,9 +508,17 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                             liveSize: liveTerminalViewportSize
                         )
                     }
+                    .onChange(of: displayScale) { _, _ in
+                        // A size still settling is measured at the new display's scale.
+                        guard terminalSizeSettler.isSettling else { return }
+                        settleTerminalViewportLiveSize(
+                            liveTerminalViewportSize,
+                            context: viewportTraceContext
+                        )
+                    }
                     .onChange(of: scenePhase) { _, newPhase in
                         guard newPhase == .active else { return }
-                        updateTerminalViewportLiveSize(
+                        settleTerminalViewportLiveSize(
                             liveTerminalViewportSize,
                             context: viewportTraceContext,
                             reconcileStoredSize: true
@@ -513,7 +550,9 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                     .frame(height: bottomChromeHeight)
                     .overlay(alignment: .bottom) {
                         Group {
-                            if isFindPresented {
+                            if !showsBottomChrome {
+                                EmptyView()
+                            } else if isFindPresented {
                                 TerminalFindBar(query: $findQuery, wantsKeyboard: $findWantsKeyboard,
                                     presentation: model.paneFindPresentation ?? TerminalFindPresentation(),
                                     onQuery: model.updateFind, onNavigate: model.navigateFind, onClose: closeFind)
@@ -567,8 +606,18 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .bottom)
+                    .offset(y: -toolbarLift(chrome: chrome, cell: screenProjection.viewport.cellMetrics))
+            }
+            .overlay {
+                terminalRail(
+                    insets: screenProxy.safeAreaInsets,
+                    interaction: interactionProjection,
+                    isHeldByPopup: screenProjection.viewport.popup != nil
+                )
             }
             .onPreferenceChange(GhosttyRenderedBottomChromeHeightPreferenceKey.self) { renderedHeight in
+                // Without the toolbar there is no height to keep: the composer takes its own when it opens.
+                guard showsBottomChrome else { return }
                 let previousHeight = bottomChromeReservation.settledHeight
                 guard bottomChromeReservation.observe(
                     renderedHeight: renderedHeight,
@@ -609,70 +658,87 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
             .sheet(item: selectionSheetBinding, onDismiss: {
                 if isFindPresented { findWantsKeyboard = true }
             }) { sheet in
-                let windowLayout = PanePreviewLayout.windowMetrics(
-                    availableSize: screenProxy.size
-                )
-                let navigationBarHeight = TerminalSelectionSheetLayout.nativeNavigationBarHeight(
-                    width: screenProxy.size.width
-                )
-                let windowProjection: GhosttyWindowSelectionSheetRenderProjection? = if case .windows = sheet {
-                    model.windowSelectionSheetRenderProjection(group: shownWindowGroupID)
-                } else {
-                    nil
-                }
-                let headerHeight = windowProjection?.grouping == nil
-                    ? TerminalSelectionSheetLayout.contextHeight
-                    : TerminalSelectionSheetLayout.groupPickerHeight
-                let hasActions = selectionSheetHasActions(sheet)
-                let maximumContentHeight = TerminalSelectionSheetLayout.maximumContentHeight(
-                    availableHeight: screenProxy.size.height,
-                    navigationBarHeight: navigationBarHeight,
-                    headerHeight: headerHeight,
-                    hasActions: hasActions
-                )
-                let paneTopologySize = PaneTopologyLayout.size(
-                    availableWidth: TerminalSelectionSheetLayout.contentWidth(
-                        availableWidth: screenProxy.size.width
-                    ),
-                    maximumHeight: maximumContentHeight
-                )
-                let contentHeight = selectionSheetContentHeight(
-                    for: sheet,
-                    windowProjection: windowProjection,
-                    windowLayout: windowLayout,
-                    paneTopologySize: paneTopologySize,
-                    maximumContentHeight: maximumContentHeight
-                )
-                let gridPresentation = selectionSheetGridPresentation(
-                    sheet,
-                    windowProjection: windowProjection,
-                    windowLayout: windowLayout,
-                    contentHeight: contentHeight
-                )
-                selectionSheetContent(
-                    sheet,
-                    windowProjection: windowProjection,
-                    windowLayout: windowLayout,
-                    paneTopologySize: paneTopologySize,
-                    contentHeight: contentHeight,
-                    hasActions: hasActions
-                )
-                    .presentationDetents(
-                        selectionSheetDetents(
-                            fitted: .height(TerminalSelectionSheetLayout.sheetHeight(
-                                contentHeight: contentHeight,
-                                navigationBarHeight: navigationBarHeight,
-                                headerHeight: headerHeight,
-                                hasActions: hasActions
-                            )),
-                            gridPresentation: gridPresentation
-                        )
+                // An iPhone Duo's inner display shows a sheet narrower and shorter than the screen.
+                GeometryReader { sheetProxy in
+                    let windowLayout = PanePreviewLayout.windowMetrics(
+                        availableSize: CGSize(width: sheetProxy.size.width, height: screenProxy.size.height)
                     )
-                    // A sheet that can be pulled taller grows before its grid scrolls.
-                    .presentationContentInteraction(gridPresentation == .fitted ? .scrolls : .automatic)
-                    .presentationDragIndicator(gridPresentation == .fitted ? .hidden : .visible)
-                    .remuxSheetPresentationBackground()
-                    .ghosttyTerminalChromePresentation(presentation.terminalTheme.terminalChromeColorScheme)
+                    // The bar says it needs less than it takes in a floating sheet on iOS 27.
+                    let navigationBarHeight = max(
+                        TerminalSelectionSheetLayout.nativeNavigationBarHeight(width: sheetProxy.size.width),
+                        selectionSheetBarHeight
+                    )
+                    let windowProjection: GhosttyWindowSelectionSheetRenderProjection? = if case .windows = sheet {
+                        model.windowSelectionSheetRenderProjection(group: shownWindowGroupID)
+                    } else {
+                        nil
+                    }
+                    let headerHeight = windowProjection?.grouping == nil
+                        ? TerminalSelectionSheetLayout.contextHeight
+                        : TerminalSelectionSheetLayout.groupPickerHeight
+                    let hasActions = selectionSheetHasActions(sheet)
+                    let maximumContentHeight = TerminalSelectionSheetLayout.maximumContentHeight(
+                        availableHeight: screenProxy.size.height,
+                        navigationBarHeight: navigationBarHeight,
+                        headerHeight: headerHeight,
+                        hasActions: hasActions
+                    )
+                    let paneTopologySize = PaneTopologyLayout.size(
+                        availableWidth: TerminalSelectionSheetLayout.contentWidth(
+                            availableWidth: sheetProxy.size.width
+                        ),
+                        maximumHeight: maximumContentHeight
+                    )
+                    let contentHeight = selectionSheetContentHeight(
+                        for: sheet,
+                        windowProjection: windowProjection,
+                        windowLayout: windowLayout,
+                        paneTopologySize: paneTopologySize,
+                        maximumContentHeight: maximumContentHeight
+                    )
+                    // What fits the sheet as it is. Its height is asked for with `contentHeight`, which doesn't depend on
+                    // that, so the two can't shrink each other.
+                    let fittedContentHeight = min(contentHeight, TerminalSelectionSheetLayout.maximumContentHeight(
+                        availableHeight: sheetProxy.size.height,
+                        navigationBarHeight: navigationBarHeight,
+                        headerHeight: headerHeight,
+                        hasActions: hasActions
+                    ))
+                    let gridPresentation = selectionSheetGridPresentation(
+                        sheet,
+                        windowProjection: windowProjection,
+                        windowLayout: windowLayout,
+                        contentHeight: contentHeight
+                    )
+                    selectionSheetContent(
+                        sheet,
+                        windowProjection: windowProjection,
+                        windowLayout: windowLayout,
+                        paneTopologySize: CGSize(
+                            width: paneTopologySize.width,
+                            height: min(paneTopologySize.height, fittedContentHeight)
+                        ),
+                        contentHeight: fittedContentHeight,
+                        hasActions: hasActions
+                    )
+                        .presentationDetents(
+                            selectionSheetDetents(
+                                fitted: .height(TerminalSelectionSheetLayout.sheetHeight(
+                                    contentHeight: contentHeight,
+                                    navigationBarHeight: navigationBarHeight,
+                                    headerHeight: headerHeight,
+                                    hasActions: hasActions
+                                )),
+                                gridPresentation: gridPresentation
+                            )
+                        )
+                        // A sheet that can be pulled taller grows before its grid scrolls.
+                        .presentationContentInteraction(gridPresentation == .fitted ? .scrolls : .automatic)
+                        .presentationDragIndicator(gridPresentation == .fitted ? .hidden : .visible)
+                        .environment(\.selectionSheetBarHeight, $selectionSheetBarHeight)
+                        .remuxSheetPresentationBackground()
+                        .ghosttyTerminalChromePresentation(presentation.terminalTheme.terminalChromeColorScheme)
+                }
             }
             .ghosttyCloseQuestionAlert(selectionSheet == nil ? askedCloseQuestion : nil)
             .sheet(isPresented: $isShortcutsSettingsPresented) {
@@ -825,6 +891,60 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
         }
     }
 #endif
+
+    /// At the very bottom of the screen the toolbar sits in the middle of the room under the terminal's last whole row,
+    /// so what no row fills isn't all above it.
+    private func toolbarLift(chrome: GhosttyPhoneChromeLayout, cell: GhosttyTerminalCellDisplayMetrics?) -> CGFloat {
+        guard controlsPlacement.usesBottomEdge, !controlsPlacement.usesRail, !isActiveComposerPresented, !isFindPresented,
+              !inputCoordinator.isSoftwareKeyboardVisible, let cell
+        else { return 0 }
+        return chrome.heightUnderLastRow(cellPixelHeight: cell.pixelHeight, scale: cell.contentScale) / 2
+    }
+
+    @ViewBuilder
+    private func terminalRail(
+        insets: EdgeInsets,
+        interaction: GhosttyTerminalInteractionProjection,
+        isHeldByPopup: Bool
+    ) -> some View {
+        if #available(iOS 27.1, *), let edge = controlsPlacement.railEdge {
+            GhosttyTerminalRail(
+                edge: edge,
+                inset: edge == .leading ? insets.leading : insets.trailing,
+                status: GhosttyKeyboardChromeStatus(
+                    topLevelNoun: model.topLevelNoun,
+                    selectedWindowIndex: interaction.selectedWindowIndex,
+                    windowCount: interaction.windowCount,
+                    paneCount: interaction.paneCount
+                ),
+                navigation: GhosttyKeyboardChromeNavigation(
+                    isEnabled: interaction.isNavigationAvailable && !composer.isSubmitting,
+                    isHeldByPopup: isHeldByPopup,
+                    windowCount: interaction.windowCount,
+                    paneCount: interaction.paneCount
+                ),
+                keyboardMode: inputCoordinator.keyboardMode,
+                keyboardOwner: inputCoordinator.keyboardOwner,
+                isInputEnabled: interaction.isInputAvailable,
+                areKeysEnabled: interaction.isInputAvailable && !composer.isSubmitting
+                    && !isReadingAfterFind && !isFindPresented,
+                isInteractionLocked: composer.isSubmitting,
+                toolbarKeys: presentation.toolbarKeys,
+                armedModifiers: terminalInputController.armedModifiers,
+                waitingAgentStatus: waitingAgentStatus,
+                onShowSessions: onShowSessions,
+                onShowWindows: { showWindows() },
+                onShowPanes: showPanes,
+                onShowLibrary: onShowLibrary,
+                onOpenComposer: openComposer,
+                onToggleKeyboard: toggleKeyboardChrome,
+                onShowShortcuts: showShortcutPalette,
+                onToggleModifier: toggleModifier,
+                sendKey: performToolbarKey,
+                sendText: performToolbarText
+            )
+        }
+    }
 
     private var shouldHandleTerminalKeyboardNotification: Bool {
         isSelected
@@ -2091,6 +2211,20 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
         }
     }
 
+    /// Applies a new size, once the display change it may be a step of is over (`settlesSize`).
+    private func settleTerminalViewportLiveSize(
+        _ size: CGSize,
+        context: GhosttyTerminalViewportTraceLayoutContext,
+        reconcileStoredSize: Bool = false
+    ) {
+        guard controlsPlacement.settlesSize else {
+            return updateTerminalViewportLiveSize(size, context: context, reconcileStoredSize: reconcileStoredSize)
+        }
+        terminalSizeSettler.settleSize {
+            updateTerminalViewportLiveSize(size, context: context, reconcileStoredSize: reconcileStoredSize)
+        }
+    }
+
     private func updateTerminalViewportLiveSize(
         _ size: CGSize,
         context: GhosttyTerminalViewportTraceLayoutContext,
@@ -2911,6 +3045,8 @@ struct GhosttyTerminalViewportTraceLayoutContext: Equatable {
 
 struct GhosttyPhoneChromeLayout: Equatable {
     let screenSize: CGSize
+    /// The controls are in a rail beside the terminal, not in a toolbar under it.
+    var usesRail = false
 
     var isLandscape: Bool {
         screenSize.width > screenSize.height
@@ -2933,6 +3069,10 @@ struct GhosttyPhoneChromeLayout: Equatable {
     /// The bottom chrome's height with only the toolbar (or the find bar, as tall) in it: the space the terminal
     /// leaves for it. The composer and the keyboard cover more of the terminal instead.
     var restingBottomChromeHeight: CGFloat {
+        usesRail ? 0 : toolbarHeight
+    }
+
+    var toolbarHeight: CGFloat {
         GhosttyKeyboardChromeSizing.baselineHeight + Self.topPadding + bottomPadding
     }
 
@@ -2941,6 +3081,13 @@ struct GhosttyPhoneChromeLayout: Equatable {
         GhosttyTerminalViewportCoordinator.normalized(
             CGSize(width: screenSize.width, height: screenSize.height - restingBottomChromeHeight)
         )
+    }
+
+    /// The part of the terminal's height that no whole row of cells fills.
+    func heightUnderLastRow(cellPixelHeight: UInt32, scale: Double) -> CGFloat {
+        guard cellPixelHeight > 0, scale.isFinite, scale > 0 else { return 0 }
+        let pixels = (terminalSize.height * scale).rounded()
+        return pixels.truncatingRemainder(dividingBy: CGFloat(cellPixelHeight)) / scale
     }
 }
 

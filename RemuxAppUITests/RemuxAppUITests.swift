@@ -516,6 +516,83 @@ final class RemuxAppUITests: XCTestCase {
         XCTAssertGreaterThan(luminance, 0.5, "Home should be light, like the system.")
     }
 
+    func testDuoRailStaysReachableAboveTheKeyboard() throws {
+        try requireDuoSimulator()
+        launchSeededSimulatorTerminal()
+        let rail = app.scrollViews["terminal.rail"]
+        XCTAssertTrue(rail.waitForExistence(timeout: 5), "Run this on the closed Duo simulator.")
+        attachScreenshot(named: "duo-rail")
+        let control = app.buttons["terminal.toolbar-key.0"]
+        let keyboard = app.buttons["terminal.keyboard"]
+        rail.swipeDown()
+        XCTAssertTrue(control.isHittable)
+        control.tap()
+        XCTAssertNotNil(waitForKeyboardPresence(true, label: "Control opens keyboard"))
+        XCTAssertTrue(keyboard.isHittable, "Opening the keyboard must scroll its button into view.")
+        XCTAssertTrue(app.buttons["terminal.home"].isHittable)
+        XCTAssertTrue(app.buttons["terminal.composer.toggle"].isHittable)
+        attachScreenshot(named: "duo-rail-keyboard")
+        rail.swipeDown()
+        XCTAssertTrue(app.buttons["terminal.sessions"].isHittable, "The rail must still scroll to its first buttons.")
+        rail.swipeUp()
+        XCTAssertTrue(keyboard.isHittable)
+        keyboard.tap()
+        XCTAssertNotNil(waitForKeyboardPresence(false, label: "Rail hides keyboard"))
+    }
+
+    func testDuoBottomEdgeButtonGivesTheTerminalTheInset() throws {
+        try requireDuoSimulator()
+        launchSeededSimulatorTerminal()
+        let button = app.buttons["terminal.bottom-edge"]
+        XCTAssertTrue(button.waitForExistence(timeout: 5), "Run this on the closed Duo simulator.")
+        // The choice is remembered between launches.
+        if button.value as? String == "Off" {
+            button.tap()
+            sleep(1)
+        }
+        XCTAssertEqual(button.value as? String, "On")
+        guard let used = waitForKeyboardContinuity(owner: "none") else { return }
+        attachScreenshot(named: "duo-bottom-edge-on")
+
+        // The composer covers the terminal and stays above the inset.
+        app.buttons["terminal.composer.toggle"].tap()
+        let composer = app.otherElements["terminal.composer.bounds"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 3))
+        XCTAssertLessThan(composer.frame.maxY, app.frame.maxY - 10)
+        guard let composing = waitForKeyboardContinuity(owner: "none") else { return }
+        XCTAssertEqual(composing.effectiveViewport, used.effectiveViewport)
+        attachScreenshot(named: "duo-bottom-edge-composer")
+        app.buttons.matching(identifier: "terminal.composer.toggle").allElementsBoundByIndex
+            .first { $0.label != "Open composer" }?.tap()
+        XCTAssertTrue(composer.waitForNonExistence(timeout: 3))
+
+        // So does the keyboard: a terminal that gave the inset up for it would be resized twice.
+        let keyboard = app.buttons["terminal.keyboard"]
+        keyboard.tap()
+        XCTAssertNotNil(waitForKeyboardPresence(true, label: "Keyboard over the bottom edge"))
+        sleep(1)
+        let marker = app.otherElements["terminal.keyboard.continuity"]
+        XCTAssertTrue(
+            (marker.value as? String ?? "").contains("effectiveViewport=\(used.effectiveViewport);"),
+            "The keyboard must not change the terminal's size: \(marker.value ?? "nil")"
+        )
+        keyboard.tap()
+        XCTAssertNotNil(waitForKeyboardPresence(false, label: "Keyboard hides"))
+
+        button.tap()
+        XCTAssertEqual(button.value as? String, "Off")
+        // The terminal takes its new size once it settles.
+        let usedSize = NSPredicate(format: "value CONTAINS %@", "effectiveViewport=\(used.effectiveViewport);")
+        let reserved = expectation(for: NSCompoundPredicate(notPredicateWithSubpredicate: usedSize), evaluatedWith: marker)
+        wait(for: [reserved], timeout: 3)
+        sleep(1)
+        attachScreenshot(named: "duo-bottom-edge-off")
+
+        button.tap()
+        XCTAssertEqual(button.value as? String, "On")
+        wait(for: [expectation(for: usedSize, evaluatedWith: marker)], timeout: 3)
+    }
+
     func testToolbarKeysUpdateRetainedSimulatorTerminalAndFirstSlotOpensShortcuts() {
         launchSeededSimulatorTerminal()
 
@@ -7120,6 +7197,12 @@ final class RemuxAppUITests: XCTestCase {
             transitionActive,
             awaitingSystemKeyboard
         )
+    }
+
+    private func requireDuoSimulator() throws {
+        guard ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] == "iPhone19,4" else {
+            throw XCTSkip("Requires an iPhone Duo simulator on its outer display.")
+        }
     }
 
     private func launchSimulatorApp() {

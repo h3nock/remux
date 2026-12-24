@@ -169,12 +169,13 @@ private struct GhosttyTerminalRendererWarmupKey: Hashable {
         self.contentSizeCategory = contentSizeCategory.rawValue
     }
 
-    /// For `terminalSettings` on this screen at the current text size, which a runtime made now takes its font size from.
+    /// For `terminalSettings` at a display's `scale` and the current text size, which a runtime made now takes its font
+    /// size from.
     @MainActor
-    init(currentFor terminalSettings: TerminalSettings) {
+    init(currentFor terminalSettings: TerminalSettings, scale: CGFloat) {
         self.init(
             terminalSettings: terminalSettings,
-            screenScale: UIScreen.main.scale,
+            screenScale: scale,
             contentSizeCategory: UIApplication.shared.preferredContentSizeCategory
         )
     }
@@ -185,6 +186,7 @@ final class GhosttyKitSurfaceView: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        alignGhosttyRendererSublayers()
         onWindowAttachmentChange?()
     }
 
@@ -206,12 +208,31 @@ final class GhosttyKitSurfaceView: UIView {
     }
 
     func alignGhosttyRendererSublayers() {
-        let scale = max(window?.screen.scale ?? contentScaleFactor, 1)
+        // Out of a window the view keeps the scale it was made with; in one it follows the display it is on.
+        let scale = max(window == nil ? contentScaleFactor : traitCollection.displayScale, 1)
+        contentScaleFactor = scale
         layer.contentsScale = scale
         for sublayer in layer.sublayers ?? [] {
             sublayer.frame = bounds
+            sublayer.bounds.size = CGSize(
+                width: Self.rendererPointExtent(points: bounds.width, scale: scale),
+                height: Self.rendererPointExtent(points: bounds.height, scale: scale)
+            )
             sublayer.contentsScale = scale
         }
+    }
+
+    /// `points` as the renderer's layer must hold it to draw every pixel of it. Core Animation keeps a layer's bounds in
+    /// single precision, and Ghostty cuts bounds × scale down to whole pixels, so an extent rounded down, such as 1984
+    /// pixels at 3x, would draw one pixel short and never match the size the first frame is waited for at.
+    static func rendererPointExtent(points: CGFloat, scale: CGFloat) -> CGFloat {
+        guard points.isFinite, scale.isFinite, points > 0, scale > 0 else { return points }
+        let pixels = (points * scale).rounded()
+        var extent = Float(pixels / scale)
+        if Double(extent) * Double(scale) < Double(pixels) {
+            extent = extent.nextUp
+        }
+        return CGFloat(extent)
     }
 
     func applyTerminalTheme(_ theme: TerminalTheme) {
@@ -222,7 +243,10 @@ final class GhosttyKitSurfaceView: UIView {
         applyTerminalTheme(.ghosttyDefault)
         clipsToBounds = true
         isOpaque = true
-        contentScaleFactor = max(UIScreen.main.scale, 1)
+        contentScaleFactor = max(traitCollection.displayScale, 1)
+        registerForTraitChanges([UITraitDisplayScale.self]) { (view: GhosttyKitSurfaceView, _: UITraitCollection) in
+            view.alignGhosttyRendererSublayers()
+        }
     }
 }
 
@@ -266,8 +290,8 @@ final class GhosttyKitRuntime {
         ghostty_terminal_surface_config_new()
     }
 
-    static func prewarmTerminalRenderer(terminalSettings: TerminalSettings) {
-        let key = GhosttyTerminalRendererWarmupKey(currentFor: terminalSettings)
+    static func prewarmTerminalRenderer(terminalSettings: TerminalSettings, scale: CGFloat) {
+        let key = GhosttyTerminalRendererWarmupKey(currentFor: terminalSettings, scale: scale)
         guard warmed?.key != key else { return }
         warmed = nil
 
@@ -275,7 +299,7 @@ final class GhosttyKitRuntime {
             let runtime = try GhosttyKitRuntime(terminalSettings: terminalSettings)
             _ = try runtime.measureTmuxViewport(
                 size: CGSize(width: 96, height: 96),
-                scale: UIScreen.main.scale
+                scale: scale
             )
             warmed = (key, runtime, try? runtime.terminalColors())
         } catch {
@@ -286,14 +310,14 @@ final class GhosttyKitRuntime {
     }
 
     /// A terminal area `size` measured, and the colours, for `terminalSettings`, before the terminal's screen exists: by
-    /// the runtime the renderer was warmed with for them at the current screen scale and text size, as a screen made now
+    /// the runtime the renderer was warmed with for them at `scale` and the current text size, as a screen made now
     /// measures; nil if it wasn't (`prewarmTerminalRenderer`), as none is made here.
     static func measureWarmed(
         size: CGSize,
         scale: CGFloat,
         terminalSettings: TerminalSettings
     ) -> (measurement: GhosttyTerminalViewportMeasurement, colors: GhosttyTerminalColors?)? {
-        guard let warmed, warmed.key == GhosttyTerminalRendererWarmupKey(currentFor: terminalSettings),
+        guard let warmed, warmed.key == GhosttyTerminalRendererWarmupKey(currentFor: terminalSettings, scale: scale),
               let measured = try? warmed.runtime.measureTmuxViewportLayout(size: size, scale: scale)
         else { return nil }
         return (measured, warmed.colors)

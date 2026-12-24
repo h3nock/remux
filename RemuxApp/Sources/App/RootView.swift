@@ -107,9 +107,27 @@ private final class SetupDiscardQuestion {
     var asksAgainOnceClosed = false
 }
 
+private struct TerminalAreaReader: View {
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.terminalControlsPlacement) private var controlsPlacement
+    let onChange: (CGSize, CGFloat) -> Void
+
+    var body: some View {
+        GeometryReader { container in
+            let area = GhosttyPhoneChromeLayout(
+                screenSize: container.size,
+                usesRail: controlsPlacement.usesRail
+            ).terminalSize
+            Color.clear
+                .onChange(of: area, initial: true) { _, area in onChange(area, displayScale) }
+                .onChange(of: displayScale) { _, scale in onChange(area, scale) }
+        }
+        .fillsTerminalContainer(controlsPlacement)
+    }
+}
+
 private struct RemuxWorkspaceShell: View {
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.displayScale) private var displayScale
     @ObservedObject var model: RemuxRootModel
     let composer: GhosttyComposerModel
     let shortcutStore: ShortcutStore
@@ -732,18 +750,11 @@ private struct RemuxWorkspaceShell: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // A terminal's area, read from the container a terminal's screen reads its own from, whatever is on screen.
         .background {
-            GeometryReader { container in
-                let area = GhosttyPhoneChromeLayout(screenSize: container.size).terminalSize
-                Color.clear
-                    .onChange(of: area, initial: true) { _, area in
-                        model.updateTerminalArea(size: area, scale: displayScale)
-                    }
-                    .onChange(of: displayScale) { _, scale in
-                        model.updateTerminalArea(size: area, scale: scale)
-                    }
+            TerminalAreaReader { size, scale in
+                model.updateTerminalArea(size: size, scale: scale)
             }
-            .ignoresSafeArea(.keyboard, edges: .bottom)
         }
+        .readsTerminalControlsPlacement()
     }
 
     @ViewBuilder
@@ -1170,6 +1181,7 @@ struct ServerDeletionConfirmation: Equatable {
 }
 
 private struct ConnectionLibraryView: View {
+    @Environment(\.displayScale) private var displayScale
     private static let collapsedConnectedSessionCount = 3
     private static let collapsedRecentSessionCount = 5
 
@@ -1267,7 +1279,7 @@ private struct ConnectionLibraryView: View {
         .task(id: terminalRendererWarmupID) {
             try? await Task.sleep(for: .milliseconds(150))
             guard !Task.isCancelled else { return }
-            GhosttyKitRuntime.prewarmTerminalRenderer(terminalSettings: terminalSettings)
+            GhosttyKitRuntime.prewarmTerminalRenderer(terminalSettings: terminalSettings, scale: displayScale)
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             if isOffline { OfflineNotice() }
@@ -1329,6 +1341,7 @@ private struct ConnectionLibraryView: View {
         [
             terminalSettings.theme.rawValue,
             terminalSettings.fontSize.map(String.init(describing:)) ?? "default",
+            String(describing: displayScale),
         ].joined(separator: ":")
     }
 

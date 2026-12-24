@@ -248,10 +248,10 @@ struct GhosttyKeyboardChrome<ComposerContent: View>: View {
 
                 GhosttyKeyboardChromeDockButton(
                     systemName: "rectangle.on.rectangle",
-                    badge: windowBadge,
+                    badge: status.windowBadge,
                     width: dockButtonWidth,
                     height: GhosttyKeyboardChromeSizing.dockButtonHeight,
-                    accessibilityLabel: windowAccessibilityLabel,
+                    accessibilityLabel: status.windowAccessibilityLabel,
                     accessibilityHint: navigation.tabsHint,
                     accessibilityIdentifier: "terminal.windows",
                     isEnabled: navigation.isTabsEnabled,
@@ -260,14 +260,20 @@ struct GhosttyKeyboardChrome<ComposerContent: View>: View {
 
                 GhosttyKeyboardChromeDockButton(
                     systemName: "square.split.2x1",
-                    badge: paneBadge,
+                    badge: status.paneBadge,
                     width: dockButtonWidth,
                     height: GhosttyKeyboardChromeSizing.dockButtonHeight,
-                    accessibilityLabel: paneAccessibilityLabel,
+                    accessibilityLabel: status.paneAccessibilityLabel,
                     accessibilityHint: navigation.panesHint,
                     accessibilityIdentifier: "terminal.panes",
                     isEnabled: navigation.isPanesEnabled,
                     action: onShowPanes
+                )
+
+                GhosttyTerminalBottomEdgeButton(
+                    width: dockButtonWidth,
+                    height: GhosttyKeyboardChromeSizing.dockButtonHeight,
+                    isEnabled: !isInteractionLocked
                 )
             }
         }
@@ -343,13 +349,13 @@ struct GhosttyKeyboardChrome<ComposerContent: View>: View {
                 accessoryKey(
                     label: key.toolbarLabel,
                     accessibilityLabel: key.spokenName,
-                    accessibilityHint: toolbarKeyAccessibilityHint(key),
+                    accessibilityHint: key.toolbarAccessibilityHint,
                     accessibilityIdentifier: "terminal.toolbar-key.\(pageIndex * page.values.count + slot)",
                     accessibilityValue: isArmed ? "Armed" : nil,
                     isArmed: isArmed,
                     onLongPress: slot == 0 ? onShowShortcuts : nil
                 ) {
-                    activateToolbarKey(key)
+                    key.activate(onToggleModifier: onToggleModifier, sendKey: sendKey, sendText: sendText)
                 }
             }
         }
@@ -504,25 +510,6 @@ struct GhosttyKeyboardChrome<ComposerContent: View>: View {
         )
     }
 
-    private func activateToolbarKey(_ key: TerminalToolbarKey) -> Bool {
-        switch key.action {
-        case .arm(let modifier):
-            onToggleModifier(modifier)
-            return true
-        case .key(let shortcutKey, let modifiers):
-            return sendKey(.init(keyCode: shortcutKey.ghosttyKeyCode, mods: modifiers.ghosttyModifiers))
-        case .text(let text, let modifiers):
-            return sendText(text, modifiers)
-        }
-    }
-
-    private func toolbarKeyAccessibilityHint(_ key: TerminalToolbarKey) -> String {
-        if key.modifier != nil {
-            return "Arms \(key.spokenName) for the next terminal input."
-        }
-        return "Sends \(key.spokenName) to the terminal."
-    }
-
     private var dockButtonWidth: CGFloat {
         isCompact
             ? GhosttyKeyboardChromeSizing.compactDockButtonWidth
@@ -538,29 +525,69 @@ struct GhosttyKeyboardChrome<ComposerContent: View>: View {
         )
     }
 
-    private var windowAccessibilityLabel: String {
+    private var status: GhosttyKeyboardChromeStatus {
+        GhosttyKeyboardChromeStatus(
+            topLevelNoun: topLevelNoun,
+            selectedWindowIndex: selectedWindowIndex,
+            windowCount: windowCount,
+            paneCount: paneCount
+        )
+    }
+}
+
+extension TerminalToolbarKey {
+    var toolbarAccessibilityHint: String {
+        modifier != nil
+            ? "Arms \(spokenName) for the next terminal input."
+            : "Sends \(spokenName) to the terminal."
+    }
+
+    @MainActor
+    func activate(
+        onToggleModifier: (ShortcutModifiers) -> Void,
+        sendKey: (GhosttySurfaceKeyEvent) -> Bool,
+        sendText: (String, ShortcutModifiers) -> Bool
+    ) -> Bool {
+        switch action {
+        case .arm(let modifier):
+            onToggleModifier(modifier)
+            return true
+        case .key(let shortcutKey, let modifiers):
+            return sendKey(.init(keyCode: shortcutKey.ghosttyKeyCode, mods: modifiers.ghosttyModifiers))
+        case .text(let text, let modifiers):
+            return sendText(text, modifiers)
+        }
+    }
+}
+
+/// What the Tabs and Panes buttons show of the session, on the toolbar and the rail.
+struct GhosttyKeyboardChromeStatus: Equatable {
+    let topLevelNoun: GhosttyTopLevelNoun
+    let selectedWindowIndex: Int?
+    let windowCount: Int
+    let paneCount: Int
+
+    var windowAccessibilityLabel: String {
         guard windowCount > 0 else { return topLevelNoun.plural }
-        return "\(topLevelNoun.singular) \(displayIndex(selectedWindowIndex, count: windowCount)) of \(windowCount)"
+        return "\(topLevelNoun.singular) \(windowNumber) of \(windowCount)"
     }
 
-    private var windowBadge: String? {
-        guard windowCount > 1 else { return nil }
-        return "\(displayIndex(selectedWindowIndex, count: windowCount))"
+    var windowBadge: String? {
+        windowCount > 1 ? "\(windowNumber)" : nil
     }
 
-
-    private var paneBadge: String? {
+    var paneBadge: String? {
         guard paneCount > 1 else { return nil }
         return paneCount < 100 ? "\(paneCount)" : "99+"
     }
 
-    private var paneAccessibilityLabel: String {
+    var paneAccessibilityLabel: String {
         guard paneCount > 0 else { return "Panes" }
         return "Panes, \(paneCount) \(paneCount == 1 ? "pane" : "panes")"
     }
 
-    private func displayIndex(_ index: Int?, count: Int) -> Int {
-        min(max((index ?? 0) + 1, 1), max(count, 1))
+    private var windowNumber: Int {
+        min(max((selectedWindowIndex ?? 0) + 1, 1), max(windowCount, 1))
     }
 }
 
@@ -583,7 +610,7 @@ struct GhosttyKeyboardChromeNavigation: Equatable {
     }
 }
 
-private struct GhosttyKeyboardChromeDockButton: View {
+struct GhosttyKeyboardChromeDockButton: View {
     /// The dot is the size of the agent dot on a tab's tile, in the place of a button's count.
     private static let dotDiameter: CGFloat = 7
     private static let dotBox: CGFloat = 12.5
@@ -591,6 +618,8 @@ private struct GhosttyKeyboardChromeDockButton: View {
     private static let dotClearance: CGFloat = 1.5
 
     let systemName: String
+    /// Drawn instead of the symbol, for one SF Symbols doesn't have.
+    var drawnIcon: AnyView?
     let badge: String?
     /// An agent's state, shown as its dot where a count would be.
     var dot: TerminalAgentStatus?
@@ -601,17 +630,26 @@ private struct GhosttyKeyboardChromeDockButton: View {
     let accessibilityHint: String?
     let accessibilityIdentifier: String
     let isEnabled: Bool
+    /// Clicks as a tap lands rather than at touch-down, for a button in a scroll view, where a touch can be a scroll.
+    var clicksOnTap = false
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            if clicksOnTap { Haptic.chromeControlPress() }
+            action()
+        } label: {
             ZStack {
                 ZStack {
-                    Image(systemName: systemName)
-                        .font(.system(size: GhosttyKeyboardChromeSizing.toolbarSymbolPointSize, weight: .semibold))
-                        .symbolRenderingMode(.monochrome)
-                        .contentTransition(.symbolEffect(.replace))
-                        .opticalOffset(GhosttyKeyboardChromeSizing.opticalOffset(forSymbol: systemName))
+                    if let drawnIcon {
+                        drawnIcon
+                    } else {
+                        Image(systemName: systemName)
+                            .font(.system(size: GhosttyKeyboardChromeSizing.toolbarSymbolPointSize, weight: .semibold))
+                            .symbolRenderingMode(.monochrome)
+                            .contentTransition(.symbolEffect(.replace))
+                            .opticalOffset(GhosttyKeyboardChromeSizing.opticalOffset(forSymbol: systemName))
+                    }
 
                     if dot != nil {
                         Circle()
@@ -637,7 +675,8 @@ private struct GhosttyKeyboardChromeDockButton: View {
         .buttonStyle(GhosttyChromeDockButtonStyle(
             isEnabled: isEnabled,
             width: width,
-            height: height
+            height: height,
+            clicksOnPress: !clicksOnTap
         ))
         .disabled(!isEnabled)
         .accessibilityLabel(accessibilityLabel)
@@ -724,7 +763,7 @@ struct TerminalToolbarKeyLabelView: View {
     }
 }
 
-private struct GhosttyKeyboardKeyButton: View {
+struct GhosttyKeyboardKeyButton: View {
     /// How long a key is held to open Shortcuts: as long as iOS's own controls that act on a tap and open a menu on a
     /// hold, such as a button with a menu.
     static let holdDuration = 0.4
@@ -739,6 +778,8 @@ private struct GhosttyKeyboardKeyButton: View {
     var isArmed = false
     let isEnabled: Bool
     var onLongPress: (() -> Void)?
+    /// Clicks as a tap lands rather than at touch-down, for a key in a scroll view, where a touch can be a scroll.
+    var clicksOnTap = false
     let action: () -> Bool
 
     @State private var isPressed = false
@@ -783,7 +824,7 @@ private struct GhosttyKeyboardKeyButton: View {
                 }
                 // A key that opens Shortcuts when held clicks as its tap lands, not at touch-down, so a hold plays a
                 // single beat as Shortcuts opens, the way iOS's own tap-or-hold buttons give nothing at touch-down.
-                if onLongPress != nil {
+                if onLongPress != nil || clicksOnTap {
                     Haptic.keyboardPress()
                 }
                 _ = action()
@@ -800,9 +841,9 @@ private struct GhosttyKeyboardKeyButton: View {
                     }
                     if pressing {
                         didHold = false
-                        if onLongPress == nil {
+                        if onLongPress == nil, !clicksOnTap {
                             Haptic.keyboardPress()
-                        } else {
+                        } else if onLongPress != nil {
                             Haptic.prepareKeyHold()
                         }
                     }
@@ -905,12 +946,13 @@ private struct GhosttyChromeDockButtonStyle: ButtonStyle {
     let isEnabled: Bool
     let width: CGFloat
     let height: CGFloat
+    let clicksOnPress: Bool
 
     func makeBody(configuration: Configuration) -> some View {
         GhosttyChromePressBody(
             isPressed: configuration.isPressed,
             isEnabled: isEnabled,
-            onPressDown: { Haptic.chromeControlPress() }
+            onPressDown: { if clicksOnPress { Haptic.chromeControlPress() } }
         ) {
             configuration.label
                 .foregroundStyle(GhosttyPhoneChromePalette.chromeForeground)
