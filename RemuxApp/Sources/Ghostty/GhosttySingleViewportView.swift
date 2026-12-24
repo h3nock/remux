@@ -261,6 +261,7 @@ private final class GhosttyCompositeViewportHostView: UIView {
         if let gridHeight, gridHeight > size.height { size.height = gridHeight }
         let pan = updateSlide(canvasHeight: size.height, reason: "layout")
         viewport.frame = CGRect(origin: CGPoint(x: 0, y: -pan), size: size)
+        viewport.layoutSelectionHandles()
         // The input surface only moves the canvas while the area covers part of it.
         let isCovered = bounds.height < size.height
         if isCovered != (viewport.onSlideInputChange != nil) {
@@ -289,6 +290,7 @@ private final class GhosttyCompositeViewportHostView: UIView {
                 viewport.frame.origin.y = -pan
             }
         }
+        viewport.layoutSelectionHandles()
     }
 
     /// The system keyboard's own show and hide time.
@@ -381,6 +383,30 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     private var selectionMenuPreparation: Task<Void, Never>?
     private var selectionGeneration: UInt64 = 0
     private var preparedSelection: (context: SelectionMenuContext, text: String)?
+    private var selectionDrag: SelectionDrag?
+    private struct SelectionDrag {
+        /// The end the finger moves: past the other end, the finger moves that one instead.
+        var endpoint: ghostty_terminal_surface_selection_endpoint_e
+        /// Window points stay put while the keyboard slides this view under a still finger.
+        let start: CGPoint
+        var finger: CGPoint
+        /// From the finger to the boundary between characters that the dragged bar marks.
+        let grabOffset: CGVector
+        /// How far past that boundary, into the cell on the selection's side, the end is set.
+        let inset: CGFloat
+        let loupe: UITextLoupeSession?
+    }
+    /// While a handle is held at its pane's top or bottom, the pane's history scrolls under it.
+    private var selectionEdgeScroll: SelectionEdgeScroll?
+    private struct SelectionEdgeScroll {
+        let link: CADisplayLink
+        weak var container: GhosttyPaneScrollContainerView?
+        var lastTime: CFTimeInterval?
+        /// Rows owed by the rate that don't make a whole row yet.
+        var carry: Double = 0
+        /// The pane's scroll the dragged end was last set for.
+        var shownState: GhosttySurfaceScrollState
+    }
 
     /// History endpoints identify a server selection; the visible text also protects local selections
     /// and the explicit hyperlink context from being reused after output or an edit.
@@ -471,15 +497,15 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        let inset = (GhosttySelectionHandleView.hitTargetSize - startSelectionHandle.bounds.width) / 2
+        // A handle's frame is its touch area.
         guard !startSelectionHandle.isHidden,
               !endSelectionHandle.isHidden,
-              startSelectionHandle.frame.insetBy(dx: -inset, dy: -inset).contains(point),
-              endSelectionHandle.frame.insetBy(dx: -inset, dy: -inset).contains(point)
+              startSelectionHandle.frame.contains(point),
+              endSelectionHandle.frame.contains(point)
         else { return super.hitTest(point, with: event) }
 
-        let startDistance = point.squaredDistance(to: startSelectionHandle.center)
-        let endDistance = point.squaredDistance(to: endSelectionHandle.center)
+        let startDistance = point.squaredDistance(to: startSelectionHandle.knobCenter)
+        let endDistance = point.squaredDistance(to: endSelectionHandle.knobCenter)
         let handle = startDistance <= endDistance
             ? startSelectionHandle
             : endSelectionHandle
@@ -1322,6 +1348,7 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     }
 
     private func cancelLocalSelectionInteraction() {
+        endSelectionDrag()
         invalidateSelectionMenu()
         localSelectionSurface?.onLocalSelectionGeometryChange = nil
         selectionEditMenuInteraction.dismissMenu()
@@ -1359,21 +1386,196 @@ private final class GhosttyCompositeViewportContainerView: UIView,
             invalidateSelectionMenu()
             previewSelectionContext.selectionDidChange()
             selectionEditMenuInteraction.dismissMenu()
-        }
-        if recognizer.state == .changed {
-            applySelectionOutcome(
-                surface.setSelectionEndpoint(
-                    handle.endpoint,
-                    at: recognizer.location(in: surface.view)
-                ),
-                presentMenu: false
+            // From where the finger came down: the pan begins only after it has moved a little.
+            let point = recognizer.location(in: self)
+            let touchDown = handle.touchDown ?? point
+            var grabOffset = CGVector.zero
+            var inset: CGFloat = 0
+            if let cell = handle.cell(in: selectionSnapshot) {
+                let rect = surface.view.convert(cell, to: self)
+                inset = min(1, rect.width / 4)
+                let x = handle.isStart ? rect.minX : rect.maxX
+                grabOffset = CGVector(dx: x - touchDown.x, dy: rect.midY - touchDown.y)
+            }
+            selectionDrag = SelectionDrag(
+                endpoint: handle.endpoint,
+                start: convert(touchDown, to: nil),
+                finger: recognizer.location(in: nil),
+                grabOffset: grabOffset,
+                inset: inset,
+                loupe: UITextLoupeSession.begin(at: point, fromSelectionWidgetView: nil, in: self)
             )
+            // The finger has already moved by the time the drag begins.
+            dragSelectionEndpoint(in: surface)
+            followSelectionEdge(in: surface)
+        } else if recognizer.state == .changed {
+            selectionDrag?.finger = recognizer.location(in: nil)
+            dragSelectionEndpoint(in: surface)
+            followSelectionEdge(in: surface)
         } else if recognizer.state == .ended || recognizer.state == .cancelled {
+            endSelectionDrag()
             presentSelectionCopyMenu()
         }
     }
 
-    private func layoutSelectionHandles() {
+    private func endSelectionDrag() {
+        stopSelectionEdgeScroll()
+        selectionDrag?.loupe?.invalidate()
+        selectionDrag = nil
+    }
+
+    /// Moves the dragged end to the boundary between characters the finger holds, by the offset where the drag took
+    /// hold, kept on the pane's rows. Past the other end's boundary, the finger moves the other end instead, as iOS's
+    /// handles do: the crossed character drops out and the start stays first.
+    private func dragSelectionEndpoint(in surface: GhosttyManagedSurface) {
+        guard var drag = selectionDrag else { return }
+        let finger = convert(drag.finger, from: nil)
+        let pane = shownContainer(for: surface.id).flatMap(shownSelectionPaneFrame)
+        /// The point `inset` after the boundary the finger holds, kept on the pane's rows, in the surface's points.
+        func point(_ inset: CGFloat) -> CGPoint {
+            var edge = CGPoint(x: finger.x + drag.grabOffset.dx + inset, y: finger.y + drag.grabOffset.dy)
+            if let pane {
+                edge.x = min(max(edge.x, pane.minX), pane.maxX - 0.5)
+                edge.y = min(max(edge.y, pane.minY + 0.5), pane.maxY - 0.5)
+            }
+            return convert(edge, to: surface.view)
+        }
+        /// The middle of a cell's part on the surface, whose rows can sit part of a row past its top or bottom.
+        func middle(_ cell: CGRect) -> CGPoint {
+            let shown = cell.intersection(surface.view.bounds)
+            return shown.isNull ? CGPoint(x: cell.midX, y: cell.midY) : CGPoint(x: shown.midX, y: shown.midY)
+        }
+        /// Where a point sits against a cell: rows from the cell's row, then across.
+        func place(_ point: CGPoint, against cell: CGRect) -> (CGFloat, CGFloat) {
+            (((point.y - cell.minY) / cell.height).rounded(.down), point.x)
+        }
+        var isStart = drag.endpoint == GHOSTTY_TERMINAL_SURFACE_SELECTION_ENDPOINT_START
+        // The other end stays put. It marks the boundary after its cell for the end and before it for the start.
+        guard case .snapshot(let current) = surface.selectionSnapshot() else { return }
+        var other = isStart ? current.end : current.start
+        if let cell = other {
+            let boundary = place(point(0), against: cell)
+            if isStart ? boundary > (0, cell.maxX) : boundary < (0, cell.minX) {
+                // Past it, this end takes the cell beside it on the finger's side, over a row's end, and the finger
+                // moves the other end on from there. A cell the surface can't take leaves the ends as they are.
+                let rowEnd = CGFloat(surface.controlSurface.viewportSize.columns) * cell.width
+                var beside = cell.offsetBy(dx: isStart ? cell.width : -cell.width, dy: 0)
+                if beside.midX > rowEnd { beside = cell.offsetBy(dx: -cell.minX, dy: cell.height) }
+                if beside.midX < 0 { beside = cell.offsetBy(dx: rowEnd - cell.maxX, dy: -cell.height) }
+                if case .snapshot(let moved) = surface.setSelectionEndpoint(drag.endpoint, at: middle(beside)),
+                   let movedCell = isStart ? moved.start : moved.end,
+                   movedCell.intersects(beside.insetBy(dx: 1, dy: 1)) {
+                    drag.endpoint = isStart
+                        ? GHOSTTY_TERMINAL_SURFACE_SELECTION_ENDPOINT_END
+                        : GHOSTTY_TERMINAL_SURFACE_SELECTION_ENDPOINT_START
+                    selectionDrag = drag
+                    isStart.toggle()
+                    other = movedCell
+                }
+            }
+        }
+        var target = point(isStart ? drag.inset : -drag.inset)
+        // Never past the other end's cell: the selection keeps at least that character.
+        if let cell = other,
+           isStart ? place(target, against: cell) >= (0, cell.maxX) : place(target, against: cell) < (0, cell.minX) {
+            target = middle(cell)
+        }
+        applySelectionOutcome(surface.setSelectionEndpoint(drag.endpoint, at: target), presentMenu: false)
+        moveSelectionLoupe(to: finger, in: surface)
+    }
+
+    /// The part of this view the terminal area shows, which clips it: less than all of it while the keyboard or the
+    /// composer covers the area's bottom.
+    private var shownBounds: CGRect {
+        guard let superview else { return bounds }
+        return bounds.intersection(convert(superview.bounds, from: superview))
+    }
+
+    /// The part of a pane the terminal area shows, in this view's points; nil for a pane wholly under the keyboard.
+    private func shownSelectionPaneFrame(_ container: GhosttyPaneScrollContainerView) -> CGRect? {
+        let pane = container.convert(container.bounds, to: self).intersection(shownBounds)
+        return pane.isEmpty ? nil : pane
+    }
+
+    /// Scroll 3 to 30 rows per second, negative toward older rows. Require travel toward the
+    /// edge so moving a handle sideways on the first or last row doesn't scroll.
+    private func selectionEdgeScrollRate(beside container: GhosttyPaneScrollContainerView) -> Double {
+        guard let drag = selectionDrag, let pane = shownSelectionPaneFrame(container) else { return 0 }
+        let y = convert(drag.finger, from: nil).y
+        let travel = y - convert(drag.start, from: nil).y
+        guard abs(travel) >= 12 else { return 0 }
+        let band = min(28, pane.height / 4)
+        let depth = travel < 0 ? pane.minY + band - y : y - (pane.maxY - band)
+        guard depth > 0 else { return 0 }
+        let rate = 3 + 27 * min(Double(depth / (2 * band)), 1)
+        return travel < 0 ? -rate : rate
+    }
+
+    /// Starts the history scrolling while the finger is at the pane's top or bottom, and stops it once it leaves.
+    private func followSelectionEdge(in surface: GhosttyManagedSurface) {
+        guard let container = shownContainer(for: surface.id),
+              selectionEdgeScrollRate(beside: container) != 0
+        else { return stopSelectionEdgeScroll() }
+        guard selectionEdgeScroll == nil else { return }
+        let link = CADisplayLink(target: self, selector: #selector(selectionEdgeScrollTick(_:)))
+        selectionEdgeScroll = SelectionEdgeScroll(link: link, container: container, shownState: surface.scrollState)
+        link.add(to: .main, forMode: .common)
+    }
+
+    @objc
+    private func selectionEdgeScrollTick(_ link: CADisplayLink) {
+        guard var scroll = selectionEdgeScroll,
+              let container = scroll.container,
+              let (surface, _) = exactLocalSelectionSurface(),
+              shownContainer(for: surface.id) === container
+        else { return stopSelectionEdgeScroll() }
+        let rate = selectionEdgeScrollRate(beside: container)
+        guard rate != 0 else { return stopSelectionEdgeScroll() }
+        scroll.carry += rate * (scroll.lastTime.map { min(link.timestamp - $0, 0.1) } ?? 0)
+        scroll.lastTime = link.timestamp
+        let rows = Int(scroll.carry)
+        scroll.carry -= Double(rows)
+        let before = surface.scrollState
+        // Kept before the scroll and the selection move, which can end the selection and this scroll with it.
+        selectionEdgeScroll = scroll
+        if rows != 0 {
+            if container.scrollHistoryForSelection(byRows: rows) {
+                // "Latest Output" goes, as for a person's scroll toward older rows, and isn't offered toward the live
+                // rows: it would show over the dragged end at the pane's bottom. The keyboard stays up, as it does
+                // while the system's own handles scroll.
+                offerLiveRows(false)
+            } else {
+                selectionEdgeScroll?.carry = 0
+            }
+        }
+        // The dragged end takes the rows the scroll brought once they are on screen: at once for the pane's own
+        // history, when the server's scroll comes back for history the server keeps.
+        guard before != scroll.shownState || surface.scrollState != before, selectionEdgeScroll != nil else { return }
+        selectionEdgeScroll?.shownState = surface.scrollState
+        dragSelectionEndpoint(in: surface)
+    }
+
+    private func stopSelectionEdgeScroll() {
+        guard let scroll = selectionEdgeScroll else { return }
+        selectionEdgeScroll = nil
+        scroll.link.invalidate()
+        scroll.container?.endSelectionScroll()
+    }
+
+    /// The magnifier follows the dragged end's edge of its cell, or the finger while that end is off screen.
+    private func moveSelectionLoupe(to point: CGPoint, in surface: GhosttyManagedSurface) {
+        guard let drag = selectionDrag, let loupe = drag.loupe else { return }
+        let isStart = drag.endpoint == GHOSTTY_TERMINAL_SURFACE_SELECTION_ENDPOINT_START
+        guard let cell = isStart ? selectionSnapshot.start : selectionSnapshot.end else {
+            loupe.move(to: point, withCaretRect: .null, trackingCaret: false)
+            return
+        }
+        let edge = isStart ? cell.minX : cell.maxX
+        let caret = CGRect(x: edge - 1, y: cell.minY, width: 2, height: cell.height)
+        loupe.move(to: point, withCaretRect: surface.view.convert(caret, to: self), trackingCaret: true)
+    }
+
+    func layoutSelectionHandles() {
         guard selectionSnapshot.isActive,
               let (surface, _) = exactLocalSelectionSurface()
         else {
@@ -1392,21 +1594,16 @@ private final class GhosttyCompositeViewportContainerView: UIView,
         _ handle: GhosttySelectionHandleView,
         surface: GhosttyManagedSurface
     ) {
-        let isStart = handle.endpoint == GHOSTTY_TERMINAL_SURFACE_SELECTION_ENDPOINT_START
-        let rect = isStart ? selectionSnapshot.start : selectionSnapshot.end
-        guard let rect else {
+        guard let cell = handle.cell(in: selectionSnapshot) else {
             handle.isHidden = true
             return
         }
-        let anchor = isStart
-            ? CGPoint(x: rect.minX, y: rect.minY)
-            : CGPoint(x: rect.maxX, y: rect.maxY)
-        let rawCenter = surface.view.convert(anchor, to: self)
-        let inset = handle.bounds.width / 2
-        handle.center = CGPoint(
-            x: min(max(rawCenter.x, bounds.minX + inset), bounds.maxX - inset),
-            y: min(max(rawCenter.y, bounds.minY + inset), bounds.maxY - inset)
-        )
+        let rect = surface.view.convert(cell, to: self)
+        // The bar stays on screen at the first and last columns, and the knob on the first and last rows shown. An end
+        // in rows the keyboard covers keeps its knob there, under it.
+        let edgeX = min(max(handle.isStart ? rect.minX : rect.maxX, bounds.minX + 1), bounds.maxX - 1)
+        let shown = shownBounds
+        handle.place(edgeX: edgeX, top: rect.minY, bottom: rect.maxY, within: rect.intersects(shown) ? shown : bounds)
         handle.isHidden = false
     }
 
@@ -1576,17 +1773,39 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     }
 }
 
+/// A selection handle as iOS draws one, measured from the system's own in a text field on the same simulator: a 2 pt
+/// bar the height of the edge cell, with a 16 pt knob over the end of the bar, above the start's and below the end's,
+/// so the letters at the edge stay in sight. Its colour is the flat blue the system's handles were drawn in there, in
+/// dark mode, darker than the app's accent. Its touch area is the half of the bar on the knob's side and around the
+/// knob, so the two handles of a narrow selection don't take each other's touches.
 private final class GhosttySelectionHandleView: UIView {
-    static let hitTargetSize: CGFloat = 44
+    private static let barWidth: CGFloat = 2
+    private static let knobDiameter: CGFloat = 16
+    /// How far the knob reaches over the end of its bar.
+    private static let knobOverlap: CGFloat = 2
+    private static let color = UIColor(red: 20 / 255, green: 111 / 255, blue: 225 / 255, alpha: 1).cgColor
+    /// The touch area's width, and its reach past the knob.
+    private static let touchWidth: CGFloat = 44
+    private static let touchReach: CGFloat = 14
+
     let endpoint: ghostty_terminal_surface_selection_endpoint_e
+    /// Where the last touch on the handle came down, in the superview's points.
+    private(set) var touchDown: CGPoint?
+    private let bar = CALayer()
+    private let knob = CALayer()
+    var isStart: Bool { endpoint == GHOSTTY_TERMINAL_SURFACE_SELECTION_ENDPOINT_START }
+
+    func cell(in selection: GhosttyLocalSelectionSnapshot) -> CGRect? {
+        isStart ? selection.start : selection.end
+    }
 
     init(endpoint: ghostty_terminal_surface_selection_endpoint_e) {
         self.endpoint = endpoint
-        super.init(frame: CGRect(x: 0, y: 0, width: 18, height: 18))
-        backgroundColor = RemuxAccent.uiFill
-        layer.borderColor = RemuxAccent.uiOnFill.cgColor
-        layer.borderWidth = 1
-        layer.cornerRadius = 9
+        super.init(frame: .zero)
+        layer.addSublayer(bar)
+        layer.addSublayer(knob)
+        bar.cornerRadius = Self.barWidth / 2
+        knob.cornerRadius = Self.knobDiameter / 2
     }
 
     @available(*, unavailable)
@@ -1594,10 +1813,52 @@ private final class GhosttySelectionHandleView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        _ = event
-        let inset = (Self.hitTargetSize - bounds.width) / 2
-        return bounds.insetBy(dx: -inset, dy: -inset).contains(point)
+    /// The knob's centre, in the superview's points: where two handles' touch areas overlap, a touch goes to the
+    /// nearer knob.
+    var knobCenter: CGPoint {
+        CGPoint(x: frame.midX, y: frame.minY + knob.frame.midY)
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        touchDown = touches.first?.location(in: superview)
+        super.touchesBegan(touches, with: event)
+    }
+
+    /// Places the handle on the edge at `edgeX` of a cell from `top` to `bottom`, in the superview's points. The knob
+    /// stays inside `area`, the terminal's, which clips what lies outside it and takes no touch there: on its first
+    /// or last row the knob overlaps the cell.
+    func place(edgeX: CGFloat, top: CGFloat, bottom: CGFloat, within area: CGRect) {
+        let knobY = isStart
+            ? max(top - Self.knobDiameter + Self.knobOverlap, area.minY)
+            : min(bottom - Self.knobOverlap, area.maxY - Self.knobDiameter)
+        // From past the knob to the cell's middle, and over the knob where it overlaps the cell.
+        let touchTop = isStart ? knobY - Self.touchReach : min((top + bottom) / 2, knobY)
+        let touchBottom = isStart
+            ? max((top + bottom) / 2, knobY + Self.knobDiameter)
+            : knobY + Self.knobDiameter + Self.touchReach
+        frame = CGRect(
+            x: edgeX - Self.touchWidth / 2,
+            y: touchTop,
+            width: Self.touchWidth,
+            height: touchBottom - touchTop
+        )
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        bar.backgroundColor = Self.color
+        knob.backgroundColor = Self.color
+        bar.frame = CGRect(
+            x: Self.touchWidth / 2 - Self.barWidth / 2,
+            y: top - touchTop,
+            width: Self.barWidth,
+            height: bottom - top
+        )
+        knob.frame = CGRect(
+            x: Self.touchWidth / 2 - Self.knobDiameter / 2,
+            y: knobY - touchTop,
+            width: Self.knobDiameter,
+            height: Self.knobDiameter
+        )
+        CATransaction.commit()
     }
 }
 

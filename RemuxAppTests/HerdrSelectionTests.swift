@@ -245,6 +245,44 @@ final class HerdrSelectionTests: XCTestCase {
         XCTAssertEqual(copied, "history")
     }
 
+    /// Herdr's viewport can jump past the whole selection under a handle held at the pane's edge, when its scroll
+    /// arrives late. The endpoint the handle then moves takes the cell under it, and the selection is drawn again
+    /// from there, instead of ending.
+    func testAnEndpointMovedWhileTheSelectionIsOffScreenBringsItBack() async throws {
+        let session = try await shownSession(scroll: (0, 40, 3))
+        let surface = try session.surface()
+        XCTAssertTrue(isActive(surface.selectWord(at: session.point(row: 1, column: 1))))
+
+        try await session.serveScroll(fromBottom: 3, revision: 3)
+        XCTAssertEqual(surface.selectionSnapshot(), .snapshot(.offScreen))
+
+        XCTAssertTrue(isActive(surface.setSelectionEndpoint(
+            GHOSTTY_TERMINAL_SURFACE_SELECTION_ENDPOINT_START,
+            at: session.point(row: 0, column: 0)
+        )), "the selection ended")
+        XCTAssertEqual(surface.historySelection, GhosttyHistorySelection(start: cell(37, 0), end: cell(41, 4)))
+        XCTAssertEqual(try session.localCells(), [cell(0, 0), cell(2, 9)], "the rows on screen weren't drawn")
+        XCTAssertEqual(try session.shownCells(), [cell(0, 0)], "the end below the viewport showed a handle")
+    }
+
+    /// The end held past the pane's bottom, below the grid's last row, takes that row as it brings the selection back.
+    func testAnEndMovedBelowTheGridWhileTheSelectionIsOffScreenTakesTheLastRow() async throws {
+        let session = try await shownSession(scroll: (2, 40, 3))
+        let surface = try session.surface()
+        XCTAssertTrue(isActive(surface.selectWord(at: session.point(row: 0, column: 1))))
+
+        try await session.serveScroll(fromBottom: 0, revision: 3)
+        XCTAssertEqual(surface.selectionSnapshot(), .snapshot(.offScreen))
+
+        XCTAssertTrue(isActive(surface.setSelectionEndpoint(
+            GHOSTTY_TERMINAL_SURFACE_SELECTION_ENDPOINT_END,
+            at: session.point(row: 3, column: 4)
+        )), "the selection ended")
+        XCTAssertEqual(surface.historySelection, GhosttyHistorySelection(start: cell(38, 0), end: cell(42, 4)))
+        XCTAssertEqual(try session.localCells(), [cell(0, 0), cell(2, 4)], "the rows on screen weren't drawn")
+        XCTAssertEqual(try session.shownCells(), [cell(2, 4)], "the start above the viewport showed a handle")
+    }
+
     /// A read Herdr refuses copies nothing and says so, as Herdr's client does; content that changed
     /// meanwhile says nothing.
     func testARefusedReadSaysCopyFailed() async throws {
