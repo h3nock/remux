@@ -25,7 +25,7 @@ function update() {
 
 function showState() {
   play.classList.toggle('playing', !film.paused);
-  play.setAttribute('aria-label', film.paused ? 'Play demo' : 'Pause demo');
+  play.setAttribute('aria-label', film.paused ? 'Play' : 'Pause');
 }
 
 function start() {
