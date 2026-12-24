@@ -1,0 +1,230 @@
+:root {
+  color-scheme: dark;
+  --bg: #0d1622;
+  --text: #fcfcff;
+  --accent: #94e8c5;
+  --width: min(1152px, 88vw);
+  --head: clamp(68px, 10svh, 100px);
+  --foot: clamp(70px, 11svh, 106px);
+}
+.stage {
+  min-height: 100svh;
+  background: var(--bg);
+  overflow: clip;
+  isolation: isolate;
+}
+header, main {
+  width: var(--width);
+  margin-inline: auto;
+}
+header {
+  display: flex;
+  align-items: center;
+  height: var(--head);
+  gap: 28px;
+  position: relative;
+  z-index: 1;
+}
+header a {
+  text-decoration: none;
+}
+.name {
+  margin-right: auto;
+  font-size: 24px;
+  letter-spacing: -.05em;
+}
+.source {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #0c192c;
+  font: 600 15px var(--sans);
+  padding-block: 12px;
+}
+.source svg {
+  width: 16px;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  fill: none;
+}
+header .btn.pri {
+  background: #101b2d;
+  color: white;
+  font-size: 14px;
+  min-height: 40px;
+  padding-inline: 17px;
+}
+header .btn.pri:hover { background: #1e304b; }
+main {
+  display: grid;
+  grid-template-columns: 52% 48%;
+  align-items: center;
+  grid-template-areas: "copy film" "controls controls";
+  min-height: calc(100svh - var(--head));
+  grid-template-rows: 1fr var(--foot);
+}
+section {
+  grid-area: copy;
+  padding: 24px 0;
+  position: relative;
+  z-index: 1;
+}
+h1 {
+  font: 600 clamp(46px, 5.3vw, 82px)/1.04 var(--sans);
+  letter-spacing: -.05em;
+}
+p {
+  margin: 24px 0 clamp(24px, 5svh, 52px);
+  max-width: min(432px, 90%);
+  font: 400 clamp(16px, 1.3vw, 19px)/1.52 var(--sans);
+  letter-spacing: -.016em;
+  color: #d1d8e0;
+  text-wrap: pretty;
+}
+button {
+  color: inherit;
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+nav button {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  min-height: clamp(40px, 5.2svh, 52px);
+  font: 500 16px var(--sans);
+  letter-spacing: -.015em;
+  color: #bfc9d5;
+  transition: color .16s;
+}
+nav button span {
+  font: 400 13px var(--mono);
+  color: #a7b4c5;
+}
+nav button[aria-current], nav button[aria-current] span { color: var(--accent); }
+nav button:hover, nav button:hover span { color: white; }
+figure {
+  container-type: size;
+  grid-area: film;
+  align-self: stretch;
+  position: relative;
+}
+/* Continue the recording’s sky and hills past the edges of its portrait frame. */
+figure::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: 50%;
+  left: 50%;
+  translate: -50% -50%;
+  width: max(200vw, min(600cqw, 337.5cqh));
+  height: min(200cqh, 355.5556cqw);
+  background: linear-gradient(90deg, #09121d calc(50% - 900px), #0d192aed calc(50% - min(37vw, 540px)), #102036bf calc(50% - min(28vw, 370px)), transparent calc(50% - min(43cqw, 24cqh))),
+              url(dawn.webp) center / 100% 100% no-repeat;
+}
+video {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  display: block;
+  width: min(100cqw, 56.25cqh);
+  height: min(100cqh, 177.7778cqw);
+  object-fit: contain;
+}
+video:not([controls]) {
+  cursor: pointer;
+  mask-image: linear-gradient(90deg,transparent,#000 6%,#000 94%,transparent),
+              linear-gradient(transparent,#000 4%,#000 96%,transparent);
+  mask-composite: intersect;
+}
+video:fullscreen { mask-image: none; }
+.transport {
+  position: relative;
+  grid-area: controls;
+  align-items: center;
+  gap: 16px;
+  font-size: 13px;
+}
+.transport:not([hidden]) { display: flex; }
+.transport button:not([hidden]) {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+}
+.transport button:hover { color: var(--accent); }
+.transport svg { width: 23px; fill: currentColor; }
+.play { margin-left: -10px; }
+.expand { margin-right: -10px; }
+.expand svg { fill: none; stroke: currentColor; stroke-width: 2; }
+.play:not(.playing) svg:last-child, .play.playing svg:first-child, [hidden] { display: none; }
+input {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  margin: 0;
+  cursor: pointer;
+  appearance: none;
+  background: linear-gradient(90deg, var(--accent) var(--progress, 0%), #ffffff50 0) center / 100% 3px no-repeat;
+}
+input::-webkit-slider-thumb {
+  appearance: none;
+  background: white;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+}
+input::-moz-range-thumb { border: 0; background: white; }
+.fallback { grid-area: controls; }
+@media (prefers-reduced-motion: no-preference) {
+  .source svg { transition: transform .18s; }
+  .source:hover svg { transform: translate(2px,-2px); }
+  section { animation: enter .5s ease-out; }
+  @keyframes enter { from { opacity: 0; transform: translateY(8px); } }
+}
+@media (max-height: 720px) {
+  h1 { font-size: clamp(42px, 9svh, 64px); }
+  section { padding: 10px 0; }
+  p { margin-block: 16px 20px; font-size: 16px; }
+}
+@media (max-width: 760px) and (orientation: portrait), (max-width: 580px) {
+  :root { --width: calc(100vw - 40px); --head: 68px; --foot: 64px; }
+  figure::before {
+    width: min(600cqw, 337.5cqh);
+    background: url(dawn.webp) center / 100% 100% no-repeat;
+    mask-image: linear-gradient(black 72%, transparent 80%);
+  }
+  header { gap: 16px; }
+  .name { font-size: 20px; color: #0c192c; }
+  .name::after { background: #184b3a; }
+  header .btn.pri { padding-inline: 12px; }
+  .source { font-size: 14px; }
+  main {
+    grid-template-columns: 100%;
+    grid-template-areas: "film" "controls" "copy";
+    grid-template-rows: min(178vw, calc(100svh - var(--head) - var(--foot))) var(--foot) auto;
+  }
+  section { padding: 38px 0; }
+  h1 { font-size: min(13vw, 56px); }
+  p { max-width: 100%; margin-top: 18px; }
+  .transport { gap: 8px; }
+  nav button { min-height: 44px; }
+}
+@media (max-width: 360px) {
+  header { gap: 10px; }
+  header .btn.pri { padding-inline: 9px; font-size: 13px; }
+  .name { font-size: 18px; }
+}
+@media (min-width: 581px) and (max-height: 560px) and (orientation: landscape) {
+  :root { --head: 56px; --foot: 54px; }
+  main {
+    grid-template-areas: "copy film" "controls controls" "chapters chapters";
+    grid-template-rows: minmax(calc(100svh - var(--head) - var(--foot)), auto) var(--foot) auto;
+  }
+  section { display: contents; }
+  h1 { grid-area: copy; font-size: min(6vw, 12svh); }
+  p { display: none; }
+  nav { grid-area: chapters; padding-block: 18px; }
+  figure::before { mask-image: linear-gradient(black 75%, transparent 84%); }
+}
